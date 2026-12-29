@@ -461,6 +461,7 @@ mod tests {
         IssueText {
             identifier: format!("CLM-{n}"),
             title: format!("Title {n}"),
+            state: String::new(),
             description: format!("Description {n}"),
             labels: labels.iter().map(|l| l.to_string()).collect(),
             comments: vec![comment("a person's comment")],

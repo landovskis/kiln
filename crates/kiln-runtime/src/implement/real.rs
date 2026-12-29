@@ -1037,6 +1037,7 @@ mod tests {
         IssueText {
             identifier: "CLM-7".to_string(),
             title: "Docs".to_string(),
+            state: String::new(),
             description: "Write it".to_string(),
             labels: vec![],
             comments: vec![

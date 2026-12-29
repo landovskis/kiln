@@ -195,7 +195,7 @@ impl TeamLister for LinearClient {
     }
 }
 
-const TEXT_FIELDS: &str = "id identifier title description labels { nodes { name } }";
+const TEXT_FIELDS: &str = "id identifier title state { name } description labels { nodes { name } }";
 
 impl LinearClient {
     /// An issue node as a station is shown it, with every page of its comments.
@@ -210,6 +210,7 @@ impl LinearClient {
         Ok(IssueText {
             identifier: text("/identifier").ok_or_else(|| missing("identifier"))?,
             title: text("/title").ok_or_else(|| missing("title"))?,
+            state: text("/state/name").unwrap_or_default(),
             description: text("/description").unwrap_or_default(),
             labels: node
                 .pointer("/labels/nodes")
@@ -886,6 +887,20 @@ mod tests {
         assert_eq!(issue.labels, ["bug", "S-feasible"]);
         assert_eq!(issue.comments.len(), 60);
         assert_eq!(issue.comments[59].body, "comment 59");
+    }
+
+    #[test]
+    fn an_issue_is_read_with_its_state_and_asked_for_it() {
+        let url = serve(|_, req| {
+            let query = req["query"].as_str().unwrap();
+            assert!(query.contains("state { name }"), "{query}");
+            let mut node = text_node(7, &[], one_page(vec![]));
+            node["state"] = json!({"name": "Done"});
+            (200, json!({"data": {"issue": node}}).to_string())
+        });
+        assert_eq!(client(url).work_item("CLM-7").unwrap().state, "Done");
+        let url = serve(|_, _| (200, json!({"data": {"issue": text_node(7, &[], one_page(vec![]))}}).to_string()));
+        assert_eq!(client(url).work_item("CLM-7").unwrap().state, "", "an answer with no state reads as an unknown one");
     }
 
     #[test]

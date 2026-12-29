@@ -284,7 +284,28 @@ Exit codes:
 - Without `--apply` it is a dry run. With `--apply` it acts, and refuses (exit 2) unless the configuration has
   `[deploy] enabled = true` (default off); a `[deploy]` section with a bad key refuses too. The daemon's live deploy
   runs need the same key.
+- `[deploy] timeout_minutes` (default 120, 1 or more) is how long after a merge its deploy may take to appear and finish;
+  a run still going or missing after that is a failed deploy. Any other key in `[deploy]` is refused.
 - Schedule it with `deploy/kiln.deploy.plist.example`.
+
+### A failed deploy
+
+A failed deploy hands its work items back as before: each gets the label `linear.labels.deployFailed`, the record
+`**Factory · handed back** (deploy)` with the reasons, and a move back to the working state. The merge loop then
+dispatches nothing while a merged work item carries the label; a person clears it by removing the label. No stop is
+recorded for a deploy failure.
+
+The deploy loop also files **one Urgent fix work item** for the batch: priority Urgent, in the intake state, so it goes
+through the whole line (triage, plan approval and the rest) like any work item, related to every work item of the batch. Its
+title names the merge commit and the batch's first work item, and its description lists the batch and why the deploy failed.
+The loop finds an earlier filing by title and relation, so a rerun or another pass files it once. It then posts
+`**Factory · deploy-fix** <fix identifier>` on each work item of the batch.
+
+When a work item has that record and the fix is Done in the tracker, the loop moves the work item to Done, removes the
+feasible label and removes its worktree. A fix that is Canceled (or any closed state other than Done), or that cannot be
+found, leaves the batch for a person and says which in the pass's errors; it is never closed silently. A fix whose state
+cannot be read waits for the next pass. Removing the label still clears a failure by hand, and the loop then watches the
+deploy again.
 
 ### The loop switches
 

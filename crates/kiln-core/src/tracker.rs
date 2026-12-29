@@ -102,11 +102,14 @@ pub trait TeamLister {
     fn list_team_work_items(&self, team: &str) -> Result<Vec<TeamWorkItem>, SourceError>;
 }
 
-/// A work item as a station is shown it: its text and labels, nothing about where it is in the factory's flow.
+/// A work item as a station is shown it: its text and labels, and the state the tracker has it in (nothing of where it is
+/// in the factory's flow).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkItemText {
     pub identifier: String,
     pub title: String,
+    /// The tracker's state name; empty when the answer carried none.
+    pub state: String,
     /// Empty when the work item has no description.
     pub description: String,
     pub labels: Vec<String>,
@@ -160,7 +163,24 @@ pub trait WorkItemWriter {
     fn remove_label(&self, identifier: &str, label: &str) -> Result<(), SourceError>;
 }
 
-/// Files a bug found while building a work item, in the team's Triage, related to that work item.
+/// A work item Kiln files itself, in a state it names, related to every work item it was filed for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixRequest<'a> {
+    pub team: &'a str,
+    /// Empty for a work item in no project.
+    pub project_id: &'a str,
+    /// The state it is filed in: the team's intake state, so it goes through the whole line like any work item.
+    pub state: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    /// Full identifiers; the new work item is related to each. Never empty.
+    pub related_to: &'a [String],
+    /// The tracker's priority: 0 none, 1 urgent to 4 low.
+    pub priority: u8,
+}
+
+/// Files a bug found while building a work item, in the team's Triage, related to that work item; and a fix for a failed
+/// deploy, in the intake state.
 pub trait WorkItemCreator {
     /// Files the bug in the team's Triage state, in the project, and relates it to
     /// `related_to` (a full identifier). Returns the new work item's identifier.
@@ -168,6 +188,9 @@ pub trait WorkItemCreator {
     fn create_in_triage(&self, team: &str, project_id: &str, title: &str, description: &str, related_to: &str) -> Result<String, SourceError>;
     /// The identifier of the bug of that title Kiln already filed for `related_to`, if any.
     fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError>;
+    /// Files the work item in `req.state` with `req.priority` and relates it to every work item of `req.related_to`.
+    /// Returns its identifier. A failure to relate, after the work item was created, is an error naming it.
+    fn create_fix(&self, req: &FixRequest) -> Result<String, SourceError>;
 }
 
 /// Creates a work item the ideate loop proposes: in the named state of the team, in a project if one is given.
@@ -285,6 +308,9 @@ mod tests {
         }
         fn find_filed(&self, _related_to: &str, _title: &str) -> Result<Option<String>, SourceError> {
             Ok(None)
+        }
+        fn create_fix(&self, _req: &FixRequest) -> Result<String, SourceError> {
+            Ok("T-4".into())
         }
     }
     impl ProposalWriter for Memory {

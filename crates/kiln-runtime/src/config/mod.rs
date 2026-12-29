@@ -338,6 +338,8 @@ pub struct MergeConfig {
 pub struct DeployConfig {
     /// Whether the deploy loop may act. Absent means off, so the off switch needs no key.
     pub enabled: bool,
+    /// How long after a merge its deploy may take to appear and finish, in minutes. Default 120.
+    pub timeout_minutes: u32,
 }
 
 /// The intake loop's settings (`[intake]` in Kiln's TOML).
@@ -795,18 +797,40 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
     }
 }
 
+/// How long a deploy may take after its merge, unless `[deploy] timeout_minutes` says otherwise.
+pub const DEFAULT_DEPLOY_TIMEOUT_MINUTES: u32 = 120;
+
+const DEPLOY_KEYS: [&str; 2] = ["enabled", "timeout_minutes"];
+
 /// Reads `[deploy]`: every key is optional, one problem per bad key.
 fn parse_deploy(section: Option<&toml::Value>) -> Result<DeployConfig, Vec<String>> {
-    let enabled = match section {
-        None => None,
-        Some(toml::Value::Table(t)) => t.get("enabled"),
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
         Some(_) => return Err(vec!["deploy must be a table".to_string()]),
     };
-    match enabled {
-        None => Ok(DeployConfig { enabled: false }),
-        Some(toml::Value::Boolean(enabled)) => Ok(DeployConfig { enabled: *enabled }),
-        Some(_) => Err(vec!["deploy.enabled must be true or false".to_string()]),
+    for key in table.keys().filter(|k| !DEPLOY_KEYS.contains(&k.as_str())) {
+        problems.push(format!("deploy.{key} is not a setting of the deploy loop"));
     }
+    let enabled = match table.get("enabled") {
+        None => false,
+        Some(toml::Value::Boolean(enabled)) => *enabled,
+        Some(_) => {
+            problems.push("deploy.enabled must be true or false".to_string());
+            false
+        }
+    };
+    let timeout_minutes = match table.get("timeout_minutes") {
+        None => DEFAULT_DEPLOY_TIMEOUT_MINUTES,
+        Some(toml::Value::Integer(n)) if *n >= 1 && u32::try_from(*n).is_ok() => *n as u32,
+        Some(_) => {
+            problems.push("deploy.timeout_minutes must be a whole number of 1 or more".to_string());
+            DEFAULT_DEPLOY_TIMEOUT_MINUTES
+        }
+    };
+    if problems.is_empty() { Ok(DeployConfig { enabled, timeout_minutes }) } else { Err(problems) }
 }
 
 /// Reads `[intake]`: every key is optional, one problem per bad key.
@@ -2416,6 +2440,22 @@ mod tests {
         assert!(load(dir.path(), &toml_with("[deploy]\nenabled = true\n")).unwrap().deploy().unwrap().enabled);
         let cfg = load(dir.path(), &toml_with("[deploy]\nenabled = \"yes\"\n")).expect("a bad [deploy] stops no other command");
         assert_eq!(cfg.deploy().unwrap_err(), ["deploy.enabled must be true or false"]);
+    }
+
+    #[test]
+    fn timeout_minutes_defaults_to_120_and_must_be_positive() {
+        let (dir, token) = setup();
+        let toml_with = |deploy: &str| toml_for(dir.path(), &format!("{}\n[deploy]\n{deploy}", good_toml(&token)));
+        let none = toml_for(dir.path(), &good_toml(&token));
+        assert_eq!(load(dir.path(), &none).unwrap().deploy().unwrap().timeout_minutes, 120);
+        assert_eq!(load(dir.path(), &toml_with("")).unwrap().deploy().unwrap().timeout_minutes, 120);
+        assert_eq!(load(dir.path(), &toml_with("timeout_minutes = 45\n")).unwrap().deploy().unwrap().timeout_minutes, 45);
+        for bad in ["0", "-1", "\"90\"", "2.5", "true"] {
+            let cfg = load(dir.path(), &toml_with(&format!("timeout_minutes = {bad}\n"))).unwrap();
+            assert_eq!(cfg.deploy().unwrap_err(), ["deploy.timeout_minutes must be a whole number of 1 or more"], "{bad}");
+        }
+        let cfg = load(dir.path(), &toml_with("timeout_minute = 5\n")).unwrap();
+        assert_eq!(cfg.deploy().unwrap_err(), ["deploy.timeout_minute is not a setting of the deploy loop"], "a misspelt key is refused");
     }
 
     #[test]

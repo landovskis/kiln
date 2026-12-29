@@ -86,6 +86,10 @@ pub enum RecordKind {
     Walkthrough {
         sha: String,
     },
+    /// The Urgent work item filed after this item's deploy failed.
+    DeployFix {
+        fix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +138,7 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
             }
             RecordKind::HandedBack { station: station.to_string() }
         }
+        "deploy-fix" => RecordKind::DeployFix { fix: tail.split_whitespace().next()?.to_string() },
         "reminder" => {
             let state = tail.strip_prefix('(')?.strip_suffix(')')?;
             if state.is_empty() {
@@ -246,6 +251,13 @@ mod tests {
         );
         assert_eq!(parse("**Factory \u{b7} handed back** (build)\nwhy"), Some(RecordKind::HandedBack { station: s("build") }));
         assert_eq!(parse("**Factory \u{b7} walkthrough** `abc123`\nbody"), Some(RecordKind::Walkthrough { sha: s("abc123") }));
+    }
+
+    #[test]
+    fn a_deploy_fix_record_names_the_fix() {
+        assert_eq!(parse("**Factory \u{b7} deploy-fix** CLM-150"), Some(RecordKind::DeployFix { fix: s("CLM-150") }));
+        assert_eq!(parse("**Factory \u{b7} deploy-fix** CLM-150\nwhy"), Some(RecordKind::DeployFix { fix: s("CLM-150") }));
+        assert_eq!(parse("**Factory \u{b7} deploy-fix**"), None, "a fix with no identifier is no record");
     }
 
     const CLM95_DEPLOYED: &str = "**Factory \u{b7} deployed** https://github.com/alandovskis/cityloom/actions/runs/46292014168 (nothing to deploy)\n\n#344 merged as `3b9266b1`; its Postsubmit run passed every check and skipped Build for deploy and Deploy to Railway, as nothing the site is built from changed (tests and the version only). https://cityloom.app/ answers 200, and `/api/me` answers 401 `{\"error\":\"signed-out\"}`.";

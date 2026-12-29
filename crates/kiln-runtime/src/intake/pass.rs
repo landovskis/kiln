@@ -1210,7 +1210,7 @@ mod tests {
     }
 
     fn issue(comments: Vec<Comment>) -> IssueText {
-        IssueText { identifier: "CLM-7".into(), title: "T".into(), description: "D".into(), labels: vec![], comments }
+        IssueText { identifier: "CLM-7".into(), title: "T".into(), state: String::new(), description: "D".into(), labels: vec![], comments }
     }
 
     fn issue_with_labels(labels: &[&str], comments: Vec<Comment>) -> IssueText {

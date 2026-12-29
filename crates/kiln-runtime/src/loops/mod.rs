@@ -524,8 +524,8 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
     let now = i64::try_from(now).map_err(|e| e.to_string())?;
-    let reads = Reads { cfg: &cfg, issues: &linear, prs: &prs, deploys: &deploys, site: &site };
-    let writes = Writes { issues: &linear, worktrees: &worktrees, store: store.as_ref() };
+    let reads = Reads { cfg: &cfg, issues: &linear, reader: &linear, prs: &prs, deploys: &deploys, site: &site };
+    let writes = Writes { issues: &linear, creator: &linear, worktrees: &worktrees, store: store.as_ref() };
     let report = deploy_once(&reads, &writes, dry_run, now);
     let (text, ok) = render_pass(&report, dry_run);
     let _ = write!(out, "{text}");

@@ -95,6 +95,9 @@ paused = false
 # [deploy]
 # Leave out, or false, to keep the loop off.
 # enabled = true
+# How long after a merge its deploy may take to appear and finish, in minutes (1 or more). Past it the deploy has failed:
+# the batch is handed back and one Urgent fix work item is filed for it. Default 120.
+# timeout_minutes = 120
 
 # The intake loop. Optional: `kiln-runtime intake once` is live by default and refuses unless enabled is true here. It triages
 # only: a feasible work item waits in the working state for the plan loop.

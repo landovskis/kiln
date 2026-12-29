@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use crate::deploy::rules::{Candidate, DeployVerdict, Deployed, Group, MergeFacts, WINDOW_SECONDS, judge, judged_at, partition};
+use crate::deploy::rules::{Candidate, DeployVerdict, Deployed, Group, MergeFacts, judge, judged_at, partition};
 use kiln_core::facts::{IssueKey, RawIssue};
 use kiln_core::record::{Record, RecordKind};
 use kiln_core::trust::Trust;
@@ -16,9 +16,9 @@ use crate::deploy::site::{self, SiteFailure, SiteProbe};
 use crate::deploy::tasks;
 use crate::git::github::GhRunner;
 use crate::linear::projects::Projects;
-use crate::linear::write::IssueWriter;
+use crate::linear::write::{IssueCreator, IssueWriter};
 use crate::sandbox::db::WorkItemDatabases;
-use crate::shared::source::{BranchPrs, IssueSource, PrSource, SourceError, to_facts};
+use crate::shared::source::{BranchPrs, IssueReader, IssueSource, PrSource, SourceError, to_facts};
 use crate::store::{DeployAction, Store};
 
 /// The deploy-side reads, behind one trait so tests need no GitHub.
@@ -63,10 +63,43 @@ impl Worktrees for LocalWorktrees<'_> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    PostDeployed { identifier: String, branch: String, merge_sha: String, body: String, nothing_to_deploy: bool },
-    HandBack { identifier: String, merge_sha: String, body: String },
-    Finish { identifier: String, branch: String, merge_sha: String },
-    Wait { merge_sha: String, why: String },
+    PostDeployed {
+        identifier: String,
+        branch: String,
+        merge_sha: String,
+        body: String,
+        nothing_to_deploy: bool,
+    },
+    HandBack {
+        identifier: String,
+        merge_sha: String,
+        body: String,
+    },
+    Finish {
+        identifier: String,
+        branch: String,
+        merge_sha: String,
+    },
+    Wait {
+        merge_sha: String,
+        why: String,
+    },
+    /// File one Urgent work item for a batch whose deploy failed, relate it to `batch` and record it on each of them. `title`
+    /// is fixed by the whole batch, so the item is found again by it; `reasons` is what failed.
+    FileFix {
+        batch: Vec<String>,
+        merge_sha: String,
+        title: String,
+        project_id: String,
+        reasons: String,
+    },
+    /// Close a work item whose batch's fix is Done in the tracker.
+    CloseWithFix {
+        identifier: String,
+        branch: String,
+        merge_sha: String,
+        fix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -79,6 +112,8 @@ pub struct Plan {
 pub struct Reads<'a> {
     pub cfg: &'a Config,
     pub issues: &'a dyn IssueSource,
+    /// Reads one work item, for the state of a deploy's fix.
+    pub reader: &'a dyn IssueReader,
     pub prs: &'a dyn PrSource,
     pub deploys: &'a dyn DeployReader,
     pub site: &'a dyn SiteProbe,
@@ -86,6 +121,8 @@ pub struct Reads<'a> {
 
 pub struct Writes<'a> {
     pub issues: &'a dyn IssueWriter,
+    /// Files the fix of a failed deploy.
+    pub creator: &'a dyn IssueCreator,
     pub worktrees: &'a dyn Worktrees,
     /// `None` in a dry run, which must not create or touch the database.
     pub store: Option<&'a Store>,
@@ -108,6 +145,11 @@ struct Seen {
     /// The issue's own PR: from its `merged` record, else its `PR` record, else GitHub's.
     own_pr: Option<u64>,
     handed_back_deploy: bool,
+    project_id: Option<String>,
+    /// The fix the issue's trusted `deploy-fix` record names (the newest).
+    deploy_fix: Option<String>,
+    /// What its newest trusted deploy hand-back says failed (the record's text after its header).
+    failure: Option<String>,
 }
 
 /// What reading one issue decides.
@@ -148,6 +190,20 @@ fn see(raw: &RawIssue, cfg: &Config, trust: &Trust, prs: &dyn PrSource) -> Resul
         .map(|found| found.0);
     let deployed = counted.iter().any(|r| matches!(r.kind, RecordKind::Deployed { .. }));
     let handed_back_deploy = counted.iter().any(|r| matches!(&r.kind, RecordKind::HandedBack { station } if station == "deploy"));
+    let deploy_fix = counted
+        .iter()
+        .filter_map(|r| match &r.kind {
+            RecordKind::DeployFix { fix } => Some((fix.as_str(), r.created_at)),
+            _ => None,
+        })
+        .max_by_key(|found| found.1)
+        .map(|found| found.0.to_string());
+    let failure = counted
+        .iter()
+        .filter(|r| matches!(&r.kind, RecordKind::HandedBack { station } if station == "deploy"))
+        .max_by_key(|r| r.created_at)
+        .and_then(|r| raw.comments.iter().find(|c| c.id == r.comment_id))
+        .map(|c| c.body.lines().skip(1).collect::<Vec<_>>().join("\n"));
     let waiting = raw.labels.iter().any(|l| cfg.place.wait_labels.contains(l));
     let is_merged = merged || merged_record.is_some();
 
@@ -158,6 +214,9 @@ fn see(raw: &RawIssue, cfg: &Config, trust: &Trust, prs: &dyn PrSource) -> Resul
         merged_record: merged_record.map(|(_, sha, at)| (sha.to_string(), at / 1000)),
         own_pr: merged_record.and_then(|m| pr_number(m.0)).or_else(|| pr_url.and_then(pr_number)).or(branch_pr),
         handed_back_deploy,
+        project_id: raw.project_id.clone(),
+        deploy_fix,
+        failure,
     };
     Ok(match (deployed, is_merged) {
         // A new open PR on the branch is rework: its issue is not closed out.
@@ -173,6 +232,14 @@ fn see(raw: &RawIssue, cfg: &Config, trust: &Trust, prs: &dyn PrSource) -> Resul
 const DONE_WINDOW_SECS: i64 = 7 * 86_400;
 
 const HANDED_BACK: &str = "**Factory \u{b7} handed back** (deploy)";
+/// The record on a failed deploy's work items that names its fix.
+const DEPLOY_FIX: &str = "**Factory \u{b7} deploy-fix**";
+
+/// How long after a merge its deploy may take, from `[deploy] timeout_minutes` (the default when the section is unusable).
+fn window_seconds(cfg: &Config) -> i64 {
+    let minutes = cfg.deploy().map_or(crate::config::DEFAULT_DEPLOY_TIMEOUT_MINUTES, |d| d.timeout_minutes);
+    i64::from(minutes) * 60
+}
 
 /// PR reads of one pass, each made once.
 struct PrReads<'a> {
@@ -276,9 +343,11 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
     }
 
     // 4. Judge each group, once.
+    let window_secs = window_seconds(cfg);
     let (watched, held) = partition(&candidates, &cfg.deploy_failed_label, &cfg.place.wait_labels);
     // Held groups are named in the plan (a dry run shows them) and written nowhere.
     plan.actions.extend(held.into_iter().map(|h| Action::Wait { merge_sha: h.merge_sha, why: h.why }));
+    plan_failed_batches(r, &candidates, &members, &mut plan);
     for group in watched {
         let issues: Vec<&Seen> = group.issues.iter().filter_map(|k| members.get(k)).collect();
         let merged_at = match group_merged_at(&group, &issues, batches.is_some(), &mut prs) {
@@ -295,7 +364,7 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
                 continue;
             }
         };
-        let verdict = match judge(&facts, now) {
+        let verdict = match judge(&facts, now, window_secs) {
             DeployVerdict::Pending(why) => {
                 plan.actions.push(Action::Wait { merge_sha: group.merge_sha.clone(), why });
                 continue;
@@ -310,7 +379,7 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
                     Err(SiteFailure::Answered(answer)) => Some(answer),
                     // Nothing is known of a site that did not answer: try again next
                     // pass, until it has not answered for as long as a deploy may take.
-                    Err(SiteFailure::Unreachable(why)) if now >= judged_at(&facts) + WINDOW_SECONDS => Some(format!("no answer: {why}")),
+                    Err(SiteFailure::Unreachable(why)) if now >= judged_at(&facts) + window_secs => Some(format!("no answer: {why}")),
                     Err(SiteFailure::Unreachable(why)) => {
                         plan.errors.push(format!("{}: the live site could not be reached ({why})", group.merge_sha));
                         continue;
@@ -325,6 +394,10 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
                 }
             }
         };
+        let fix = match &verdict {
+            Err(reasons) => file_fix_for(&issues, &group.merge_sha, reasons),
+            Ok(_) => None,
+        };
         for issue in issues {
             let (identifier, merge_sha) = (issue.key.identifier.clone(), group.merge_sha.clone());
             plan.actions.push(match &verdict {
@@ -338,8 +411,95 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
                 Err(reasons) => Action::HandBack { identifier, merge_sha, body: format!("{HANDED_BACK}\n{reasons}") },
             });
         }
+        // After the hand-backs: the fix is filed for the batch once they are made.
+        plan.actions.extend(fix);
     }
     plan
+}
+
+/// How the tracker has a deploy's fix.
+enum FixState {
+    Done,
+    /// Closed, but not done: Canceled, Duplicate.
+    Closed(String),
+    /// Still going through the line.
+    Open,
+    /// There is no such work item.
+    Missing(String),
+    Unreadable(String),
+}
+
+fn fix_state(cfg: &Config, reader: &dyn IssueReader, fix: &str) -> FixState {
+    match reader.work_item(fix) {
+        Ok(item) if item.state == cfg.done_state => FixState::Done,
+        Ok(item) if cfg.place.closed.contains(&item.state) || matches!(item.state.as_str(), "Canceled" | "Cancelled") => FixState::Closed(item.state),
+        Ok(item) if item.state.is_empty() => FixState::Unreadable("its answer names no state".to_string()),
+        Ok(_) => FixState::Open,
+        Err(SourceError::NotFound(why)) => FixState::Missing(why),
+        Err(SourceError::Malformed(why)) if why.contains("not found") => FixState::Missing(why),
+        Err(e) => FixState::Unreadable(e.to_string()),
+    }
+}
+
+/// The title of a batch's fix: its merge commit and its first work item, so the same batch is always found by it.
+fn fix_title(merge_sha: &str, batch: &[&str]) -> String {
+    let short: String = merge_sha.chars().take(8).collect();
+    let first = batch.iter().min().copied().unwrap_or_default();
+    format!("Fix the failed deploy of {short} ({first} and its batch)")
+}
+
+/// The fix to file for the issues of a merge whose deploy failed, if any of them lacks the record of one. Its batch is the
+/// issues that lack it, and its title is fixed by all of them.
+fn file_fix_for(issues: &[&Seen], merge_sha: &str, reasons: &str) -> Option<Action> {
+    let lacking: Vec<String> = issues.iter().filter(|i| i.deploy_fix.is_none()).map(|i| i.key.identifier.clone()).collect();
+    let first = issues.iter().find(|i| i.deploy_fix.is_none())?;
+    let all: Vec<&str> = issues.iter().map(|i| i.key.identifier.as_str()).collect();
+    Some(Action::FileFix {
+        batch: lacking,
+        merge_sha: merge_sha.to_string(),
+        title: fix_title(merge_sha, &all),
+        project_id: first.project_id.clone().unwrap_or_default(),
+        reasons: reasons.to_string(),
+    })
+}
+
+/// The batches handed back and held by the label: close each issue whose fix is Done, say why one is left for a person, and
+/// file the fix of a batch whose hand-back was made but whose fix was not (a pass that stopped between the two).
+fn plan_failed_batches(r: &Reads, candidates: &[Candidate], members: &HashMap<IssueKey, Seen>, plan: &mut Plan) {
+    let cfg = r.cfg;
+    let mut shas: Vec<&str> = Vec::new();
+    for c in candidates {
+        if !shas.contains(&c.merge_sha.as_str()) {
+            shas.push(&c.merge_sha);
+        }
+    }
+    let mut states: HashMap<String, FixState> = HashMap::new();
+    for sha in shas {
+        let group: Vec<&Seen> = candidates.iter().filter(|c| c.merge_sha == sha).filter_map(|c| members.get(&c.key)).collect();
+        // What failed, and so what is held: the issues a deploy hand-back labelled.
+        let failed: Vec<&Seen> = group.iter().copied().filter(|i| i.handed_back_deploy && i.labels.contains(&cfg.deploy_failed_label)).collect();
+        for issue in &failed {
+            let Some(fix) = &issue.deploy_fix else { continue };
+            let id = &issue.key.identifier;
+            let state = states.entry(fix.clone()).or_insert_with(|| fix_state(cfg, r.reader, fix));
+            match state {
+                FixState::Done => plan.actions.push(Action::CloseWithFix {
+                    identifier: id.clone(),
+                    branch: issue.branch.clone(),
+                    merge_sha: sha.to_string(),
+                    fix: fix.clone(),
+                }),
+                FixState::Open => {}
+                FixState::Closed(state) => plan.errors.push(format!("{id}: the fix {fix} is {state}, not Done: the batch is left for a person")),
+                FixState::Missing(why) => plan.errors.push(format!("{id}: the fix {fix} was not found ({why}): the batch is left for a person")),
+                FixState::Unreadable(why) => plan.errors.push(format!("{id}: the fix {fix} could not be read ({why}): the batch waits for the next pass")),
+            }
+        }
+        // The hand-back is made and its fix is not recorded on every issue of it.
+        if let Some(reasons) = failed.iter().find_map(|i| i.failure.as_deref()) {
+            plan.actions.extend(file_fix_for(&failed, sha, reasons));
+        }
+    }
 }
 
 /// When the group's merge happened, in epoch seconds: the PR's `mergedAt` (the
@@ -366,6 +526,54 @@ fn deployed_body(d: &Deployed) -> String {
 /// The item of the run a pass records when it writes nothing.
 const PASS_ITEM: &str = "pass";
 
+/// One work item's writes of an action, with what is stored of them.
+struct Step<'a> {
+    identifier: &'a str,
+    merge_sha: &'a str,
+    /// The stored action's name.
+    kind: &'a str,
+    writes: &'a [tasks::Write],
+    branch: &'a str,
+    body: &'a str,
+    filing: Option<tasks::Filing<'a>>,
+}
+
+/// Makes the writes of one step and stores the run and the action; failures are added to `failures`, each naming the work
+/// item. The fix it filed, if it did.
+fn step(s: Step, cfg: &Config, w: &Writes, store: &Store, now: i64, failures: &mut Vec<String>) -> Option<String> {
+    let Step { identifier, merge_sha, kind, writes, branch, body, filing } = s;
+    let mut cx = tasks::Cx { cfg, w, identifier, branch, body, filing, written: Vec::new() };
+    let mut recorded = Ok(());
+    let (detail, failure) = tasks::make_writes(writes, &mut cx, |run| recorded = store.record_loop_run(&cfg.repo, "deploy", now, &run.view()).map(drop));
+    if let Some(failure) = failure {
+        failures.push(format!("{identifier}: {failure}"));
+    }
+    if let Err(e) = recorded {
+        failures.push(format!("{identifier}: the run could not be stored: {e}"));
+    }
+    let row = DeployAction {
+        repo: cfg.repo.clone(),
+        identifier: identifier.to_string(),
+        merge_sha: merge_sha.to_string(),
+        action: kind.to_string(),
+        detail,
+        at: now,
+    };
+    if let Err(e) = store.record_deploy_action(&row) {
+        failures.push(format!("{identifier}: the action could not be stored: {e}"));
+    }
+    cx.filing.and_then(|f| f.fix)
+}
+
+/// The fix's description: the batch and why its deploy failed. The tracker's client redacts it before it is filed.
+fn fix_description(merge_sha: &str, batch: &[String], reasons: &str) -> String {
+    let items: Vec<String> = batch.iter().map(|id| format!("- {id}")).collect();
+    format!(
+        "The deploy of `{merge_sha}` failed, and its work items were handed back with the label that holds the merge loop.\n\nWork items:\n{}\n\nWhy it failed:\n{reasons}\n\nMake `main` deploy. When this work item is Done the batch is closed.",
+        items.join("\n")
+    )
+}
+
 /// Applies the actions, each issue's steps in order; a step that fails stops
 /// that issue only. Every action is also stored, with its run. A pass that writes
 /// nothing (no action, or only waits) records one finished run of its own, item
@@ -384,28 +592,69 @@ pub fn apply(actions: &[Action], cfg: &Config, w: &Writes, now: i64) -> Result<(
         }
     }
     for action in actions {
-        let (identifier, merge_sha, kind, writes, branch, body) = match action {
-            Action::Wait { .. } => continue,
+        match action {
+            Action::Wait { .. } => {}
             Action::PostDeployed { identifier, branch, merge_sha, body, nothing_to_deploy } => {
                 let kind = if *nothing_to_deploy { "nothing_to_deploy" } else { "deployed" };
-                (identifier, merge_sha, kind, tasks::DEPLOYED, branch.as_str(), body.as_str())
+                step(Step { identifier, merge_sha, kind, writes: tasks::DEPLOYED, branch, body, filing: None }, cfg, w, store, now, &mut failures);
             }
-            Action::Finish { identifier, branch, merge_sha } => (identifier, merge_sha, "finished", tasks::FINISHED, branch.as_str(), ""),
-            Action::HandBack { identifier, merge_sha, body } => (identifier, merge_sha, "handed_back", tasks::HANDED_BACK, "", body.as_str()),
-        };
-        let mut cx = tasks::Cx { cfg, w, identifier, branch, body, written: Vec::new() };
-        let mut recorded = Ok(());
-        let (detail, failure) = tasks::make_writes(writes, &mut cx, |run| recorded = store.record_loop_run(&cfg.repo, "deploy", now, &run.view()).map(drop));
-        if let Some(failure) = failure {
-            failures.push(format!("{identifier}: {failure}"));
-        }
-        if let Err(e) = recorded {
-            failures.push(format!("{identifier}: the run could not be stored: {e}"));
-        }
-        let row =
-            DeployAction { repo: cfg.repo.clone(), identifier: identifier.clone(), merge_sha: merge_sha.clone(), action: kind.to_string(), detail, at: now };
-        if let Err(e) = store.record_deploy_action(&row) {
-            failures.push(format!("{identifier}: the action could not be stored: {e}"));
+            Action::Finish { identifier, branch, merge_sha } => {
+                step(
+                    Step { identifier, merge_sha, kind: "finished", writes: tasks::FINISHED, branch, body: "", filing: None },
+                    cfg,
+                    w,
+                    store,
+                    now,
+                    &mut failures,
+                );
+            }
+            Action::HandBack { identifier, merge_sha, body } => {
+                step(
+                    Step { identifier, merge_sha, kind: "handed_back", writes: tasks::HANDED_BACK, branch: "", body, filing: None },
+                    cfg,
+                    w,
+                    store,
+                    now,
+                    &mut failures,
+                );
+            }
+            Action::CloseWithFix { identifier, branch, merge_sha, fix: _ } => {
+                step(
+                    Step { identifier, merge_sha, kind: "closed_with_fix", writes: tasks::FINISHED, branch, body: "", filing: None },
+                    cfg,
+                    w,
+                    store,
+                    now,
+                    &mut failures,
+                );
+            }
+            Action::FileFix { batch, merge_sha, title, project_id, reasons } => {
+                let Some(first) = batch.first() else { continue };
+                let description = fix_description(merge_sha, batch, reasons);
+                let filing = tasks::Filing { batch, title, description: &description, project_id, fix: None };
+                let Some(fix) = step(
+                    Step { identifier: first, merge_sha, kind: "fix_filed", writes: tasks::FIX_FILED, branch: "", body: "", filing: Some(filing) },
+                    cfg,
+                    w,
+                    store,
+                    now,
+                    &mut failures,
+                ) else {
+                    continue;
+                };
+                // The record on each work item says which fix to wait for: a pass that fails here finds the fix again.
+                let record = format!("{DEPLOY_FIX} {fix}");
+                for identifier in batch {
+                    step(
+                        Step { identifier, merge_sha, kind: "fix_recorded", writes: tasks::FIX_RECORDED, branch: "", body: &record, filing: None },
+                        cfg,
+                        w,
+                        store,
+                        now,
+                        &mut failures,
+                    );
+                }
+            }
         }
     }
     if failures.is_empty() { Ok(()) } else { Err(failures) }
@@ -427,6 +676,7 @@ mod tests {
     use crate::shared::testutil::{FakeIssues, FakeOthers, config, issue, project};
     use kiln_core::facts::{PrFacts, RawIssue};
     use kiln_core::record::Comment;
+    use kiln_core::tracker::FixRequest;
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -548,6 +798,8 @@ mod tests {
         calls: RefCell<Vec<String>>,
         /// A call that fails, as `"<method> <identifier>"`.
         fail: Option<String>,
+        /// The fixes filed.
+        filed: RefCell<Vec<FiledFix>>,
     }
 
     impl Recorder {
@@ -581,12 +833,72 @@ mod tests {
         }
     }
 
+    /// What the fake tracker holds of a fix filed.
+    #[derive(Debug, Clone)]
+    struct FiledFix {
+        key: String,
+        title: String,
+        description: String,
+        related_to: Vec<String>,
+    }
+
+    impl IssueCreator for Recorder {
+        fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
+            unreachable!("the deploy loop files no bug")
+        }
+        fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError> {
+            Ok(self.filed.borrow().iter().find(|f| f.title == title && f.related_to.iter().any(|r| r == related_to)).map(|f| f.key.clone()))
+        }
+        fn create_fix(&self, req: &FixRequest) -> Result<String, SourceError> {
+            self.note(
+                "create",
+                "fix",
+                &format!("{} {} priority {} in {} related to {}", req.team, req.project_id, req.priority, req.state, req.related_to.join(",")),
+            )?;
+            let key = format!("CLM-{}", 100 + self.filed.borrow().len());
+            self.filed.borrow_mut().push(FiledFix {
+                key: key.clone(),
+                title: req.title.to_string(),
+                description: req.description.to_string(),
+                related_to: req.related_to.to_vec(),
+            });
+            Ok(key)
+        }
+    }
+
+    /// Reads a work item by identifier: what the tracker holds of the fixes.
+    #[derive(Default)]
+    struct FakeReader {
+        states: HashMap<String, Result<String, SourceError>>,
+    }
+
+    impl IssueReader for FakeReader {
+        fn work_item(&self, identifier: &str) -> Result<kiln_core::tracker::WorkItemText, SourceError> {
+            match self.states.get(identifier) {
+                Some(Ok(state)) => Ok(kiln_core::tracker::WorkItemText {
+                    identifier: identifier.into(),
+                    title: "fix".into(),
+                    state: state.clone(),
+                    description: String::new(),
+                    labels: vec![],
+                    comments: vec![],
+                }),
+                Some(Err(e)) => Err(e.clone()),
+                None => Err(SourceError::Malformed(format!("issue {identifier} was not found"))),
+            }
+        }
+        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<kiln_core::tracker::WorkItemText>, SourceError> {
+            unreachable!("the deploy loop reads no list of work items")
+        }
+    }
+
     struct World {
         cfg: Config,
         issues: FakeIssues,
         others: FakeOthers,
         deploys: FakeDeploys,
         site: FakeSite,
+        reader: FakeReader,
         recorder: Recorder,
         store: Store,
         _dir: tempfile::TempDir,
@@ -604,15 +916,15 @@ mod tests {
             issues.by_team.insert("Cityloom".into(), Ok(raws));
             let dir = tempfile::tempdir().unwrap();
             let store = Store::open(&dir.path().join("t.db")).unwrap();
-            World { cfg, issues, others, deploys, site: healthy_site(), recorder: Recorder::default(), store, _dir: dir }
+            World { cfg, issues, others, deploys, site: healthy_site(), reader: FakeReader::default(), recorder: Recorder::default(), store, _dir: dir }
         }
 
         fn reads(&self) -> Reads<'_> {
-            Reads { cfg: &self.cfg, issues: &self.issues, prs: &self.others, deploys: &self.deploys, site: &self.site }
+            Reads { cfg: &self.cfg, issues: &self.issues, reader: &self.reader, prs: &self.others, deploys: &self.deploys, site: &self.site }
         }
 
         fn writes(&self) -> Writes<'_> {
-            Writes { issues: &self.recorder, worktrees: &self.recorder, store: Some(&self.store) }
+            Writes { issues: &self.recorder, creator: &self.recorder, worktrees: &self.recorder, store: Some(&self.store) }
         }
 
         fn plan(&self) -> Plan {
@@ -645,7 +957,7 @@ mod tests {
             .iter()
             .filter_map(|a| match a {
                 Action::PostDeployed { identifier, .. } | Action::HandBack { identifier, .. } | Action::Finish { identifier, .. } => Some(identifier.clone()),
-                Action::Wait { .. } => None,
+                Action::Wait { .. } | Action::FileFix { .. } | Action::CloseWithFix { .. } => None,
             })
             .collect();
         ids.sort();
@@ -728,7 +1040,7 @@ mod tests {
         let report = deploy_once(&w.reads(), &w.writes(), false, NOW);
         assert!(report.failures.is_empty(), "{report:?}");
         let calls = w.calls();
-        assert_eq!(calls.len(), 6, "{calls:?}");
+        assert_eq!(calls.len(), 9, "the six writes of the hand-back, then the fix and its two records: {calls:?}");
         assert_eq!(calls[0], "label CLM-11 S-deploy-failed");
         assert!(calls[1].starts_with("post CLM-11 **Factory \u{b7} handed back** (deploy)\n"), "{calls:?}");
         assert!(calls[1].contains("Deploy to Railway: failure"), "the reason is in the record: {calls:?}");
@@ -744,6 +1056,152 @@ mod tests {
             body: calls[1]["post CLM-11 ".len()..].to_string(),
         });
         assert!(matches!(record.map(|r| r.kind), Some(kiln_core::record::RecordKind::HandedBack { station }) if station == "deploy"));
+    }
+
+    const FIX: &str = "CLM-100";
+
+    fn failed_run() -> RunFacts {
+        run(RunStatus::Completed, vec![job("Build for deploy", "success"), job("Deploy to Railway", "failure")])
+    }
+
+    fn deploy_fix_body(fix: &str) -> String {
+        format!("**Factory \u{b7} deploy-fix** {fix}")
+    }
+
+    /// An issue whose deploy failed: merged, handed back, held by the label, and, if `fix` is given, with its record.
+    fn failed_issue(n: u32, fix: Option<&str>) -> RawIssue {
+        let mut i = with_comment(merged_issue(n, SHA), "**Factory \u{b7} handed back** (deploy)\nFAILED: Deploy to Railway: failure, https://runs/1");
+        i.labels.push("S-deploy-failed".into());
+        i.state = "In Progress".into();
+        match fix {
+            Some(fix) => with_comment(i, &deploy_fix_body(fix)),
+            None => i,
+        }
+    }
+
+    fn with_fix_state(mut w: World, state: Result<&str, SourceError>) -> World {
+        w.reader.states.insert(FIX.into(), state.map(str::to_string));
+        w
+    }
+
+    #[test]
+    fn a_failed_deploy_files_one_urgent_fix_and_records_it() {
+        let w = batch_world(failed_run());
+        let report = deploy_once(&w.reads(), &w.writes(), false, NOW);
+        assert!(report.failures.is_empty(), "{report:?}");
+        let calls = w.calls();
+        // The hand-back is made first, then the fix, then its record on each item.
+        assert_eq!(calls[0], "label CLM-11 S-deploy-failed");
+        assert!(calls[1].starts_with("post CLM-11 **Factory \u{b7} handed back** (deploy)\n"), "{calls:?}");
+        assert_eq!(calls[2], "state CLM-11 In Progress");
+        assert_eq!(calls[3], "label CLM-12 S-deploy-failed");
+        assert_eq!(calls[6], "create fix Cityloom p1 priority 1 in Todo related to CLM-11,CLM-12", "{calls:?}");
+        assert_eq!(calls[7], format!("post CLM-11 {}", deploy_fix_body(FIX)));
+        assert_eq!(calls[8], format!("post CLM-12 {}", deploy_fix_body(FIX)));
+        assert_eq!(calls.len(), 9, "{calls:?}");
+        let filed = w.recorder.filed.borrow();
+        let [fix] = filed.as_slice() else { panic!("{filed:?}") };
+        assert!(fix.title.contains("abc123") && fix.title.contains("CLM-11"), "{}", fix.title);
+        for needed in ["CLM-11", "CLM-12", "Deploy to Railway: failure", SHA] {
+            assert!(fix.description.contains(needed), "{needed}: {}", fix.description);
+        }
+        let actions: Vec<String> = w.store.deploy_actions().into_iter().map(|a| a.action).collect();
+        assert_eq!(actions, ["handed_back", "handed_back", "fix_filed", "fix_recorded", "fix_recorded"]);
+        // The record reads back as the fix, from Kiln's own account.
+        let record = kiln_core::record::parse_record(&Comment { id: "c".into(), author: "u1".into(), created_at: 1, body: deploy_fix_body(FIX) });
+        assert_eq!(record.map(|r| r.kind), Some(RecordKind::DeployFix { fix: FIX.into() }));
+    }
+
+    #[test]
+    fn the_fix_is_filed_once_across_passes() {
+        // The world does not change between the passes: the second finds the fix by its title and relation.
+        let w = batch_world(failed_run());
+        deploy_once(&w.reads(), &w.writes(), false, NOW);
+        deploy_once(&w.reads(), &w.writes(), false, NOW + 60);
+        assert_eq!(w.calls().iter().filter(|c| c.starts_with("create fix")).count(), 1, "{:?}", w.calls());
+        assert_eq!(w.calls().iter().filter(|c| c.contains("deploy-fix")).count(), 4, "each pass records it: {:?}", w.calls());
+
+        // Held items whose hand-back was made, whose fix was never filed (a pass died between): another pass files it, once.
+        let w = World::new(vec![failed_issue(11, None), failed_issue(12, None)], FakeDeploys::batch(facts(failed_run())));
+        let plan = w.plan();
+        let [Action::Wait { .. }, Action::FileFix { batch, merge_sha, .. }] = plan.actions.as_slice() else { panic!("{plan:?}") };
+        assert_eq!((batch.as_slice(), merge_sha.as_str()), (["CLM-11".to_string(), "CLM-12".to_string()].as_slice(), SHA));
+        deploy_once(&w.reads(), &w.writes(), false, NOW);
+        deploy_once(&w.reads(), &w.writes(), false, NOW + 60);
+        assert_eq!(w.calls().iter().filter(|c| c.starts_with("create fix")).count(), 1, "{:?}", w.calls());
+        assert!(w.calls().iter().all(|c| !c.starts_with("label") && !c.starts_with("state")), "no second hand-back: {:?}", w.calls());
+    }
+
+    #[test]
+    fn a_batch_that_has_its_fix_recorded_files_no_second_one() {
+        let w = World::new(vec![failed_issue(11, Some(FIX)), failed_issue(12, Some(FIX))], FakeDeploys::batch(facts(failed_run())));
+        let w = with_fix_state(w, Ok("In Progress"));
+        let plan = w.plan();
+        assert!(plan.actions.iter().all(|a| matches!(a, Action::Wait { .. })), "{plan:?}");
+        assert!(plan.errors.is_empty(), "an open fix is simply waited for: {plan:?}");
+        // One item of the batch lacks the record: it gets it, from the fix already filed.
+        let w = World::new(vec![failed_issue(11, Some(FIX)), failed_issue(12, None)], FakeDeploys::batch(facts(failed_run())));
+        let w = with_fix_state(w, Ok("In Progress"));
+        let plan = w.plan();
+        assert!(matches!(plan.actions.as_slice(), [_, Action::FileFix { batch, .. }] if batch == &["CLM-12".to_string()]), "{plan:?}");
+    }
+
+    #[test]
+    fn a_done_fix_closes_the_batch() {
+        let w = World::new(vec![failed_issue(11, Some(FIX)), failed_issue(12, Some(FIX))], FakeDeploys::batch(facts(failed_run())));
+        let w = with_fix_state(w, Ok("Done"));
+        let report = deploy_once(&w.reads(), &w.writes(), false, NOW);
+        assert!(report.failures.is_empty() && report.plan.errors.is_empty(), "{report:?}");
+        assert_eq!(
+            w.calls(),
+            [
+                "state CLM-11 Done",
+                "unlabel CLM-11 S-feasible",
+                "worktree CLM-11 factory/clm-11",
+                "state CLM-12 Done",
+                "unlabel CLM-12 S-feasible",
+                "worktree CLM-12 factory/clm-12",
+            ]
+        );
+        assert_eq!(w.store.deploy_actions()[0].action, "closed_with_fix");
+        assert!(w.deploys.calls.borrow().iter().all(|c| !c.starts_with("merge_facts")), "the group stays held: nothing is judged again");
+    }
+
+    #[test]
+    fn a_cancelled_or_missing_fix_leaves_the_batch_for_a_person_and_says_which() {
+        for (state, says) in
+            [(Ok("Canceled"), "Canceled"), (Ok("Duplicate"), "Duplicate"), (Err(SourceError::Malformed(format!("issue {FIX} was not found"))), "not found")]
+        {
+            let w = World::new(vec![failed_issue(11, Some(FIX))], FakeDeploys::batch(facts(failed_run())));
+            let w = with_fix_state(w, state);
+            let report = deploy_once(&w.reads(), &w.writes(), false, NOW);
+            let [error] = report.plan.errors.as_slice() else { panic!("{report:?}") };
+            assert!(error.starts_with("CLM-11: ") && error.contains(FIX) && error.contains(says) && error.contains("left for a person"), "{error}");
+            assert!(report.plan.actions.iter().all(|a| matches!(a, Action::Wait { .. })), "{report:?}");
+            assert!(w.calls().is_empty(), "never closed silently: {:?}", w.calls());
+        }
+    }
+
+    #[test]
+    fn an_unreadable_fix_state_waits() {
+        let w = World::new(vec![failed_issue(11, Some(FIX))], FakeDeploys::batch(facts(failed_run())));
+        let w = with_fix_state(w, Err(SourceError::Transport("timed out".into())));
+        let report = deploy_once(&w.reads(), &w.writes(), false, NOW);
+        let [error] = report.plan.errors.as_slice() else { panic!("{report:?}") };
+        assert!(error.starts_with("CLM-11: ") && error.contains(FIX) && error.contains("timed out") && error.contains("next pass"), "{error}");
+        assert!(report.plan.actions.iter().all(|a| matches!(a, Action::Wait { .. })), "{report:?}");
+        assert!(w.calls().is_empty(), "{:?}", w.calls());
+    }
+
+    #[test]
+    fn the_deploy_window_is_the_configured_timeout() {
+        // A deploy run still going 30 minutes after the merge: pending under the default, failed under a 20 minute window.
+        let w = batch_world(run(RunStatus::InProgress, vec![]));
+        assert!(matches!(w.plan().actions.as_slice(), [Action::Wait { .. }]));
+        let mut w = batch_world(run(RunStatus::InProgress, vec![]));
+        w.cfg.deploy = Ok(crate::config::DeployConfig { enabled: true, timeout_minutes: 20 });
+        let plan = plan_pass(&w.reads(), MERGED_AT + 30 * 60);
+        assert!(matches!(plan.actions.first(), Some(Action::HandBack { body, .. }) if body.contains("timed out")), "{plan:?}");
     }
 
     #[test]
@@ -876,7 +1334,7 @@ mod tests {
         let mut w = batch_world(deployed_run());
         w.site = FakeSite(Ok((500, 401, String::new())));
         let plan = w.plan();
-        let [Action::HandBack { identifier, body, .. }, Action::HandBack { .. }] = plan.actions.as_slice() else { panic!("{plan:?}") };
+        let [Action::HandBack { identifier, body, .. }, Action::HandBack { .. }, Action::FileFix { .. }] = plan.actions.as_slice() else { panic!("{plan:?}") };
         assert_eq!(identifier, "CLM-11");
         assert!(body.starts_with("**Factory \u{b7} handed back** (deploy)\n"));
         assert!(body.contains("> site /: 500"), "{body}");
@@ -1033,8 +1491,9 @@ mod tests {
         // Without it the own run's failure stands and is handed back.
         let w = World::new(vec![merged_issue(11, SHA)], FakeDeploys::batch(facts_with()));
         let plan = w.plan();
-        let [Action::HandBack { body, .. }] = plan.actions.as_slice() else { panic!("{plan:?}") };
+        let [Action::HandBack { body, .. }, Action::FileFix { batch, .. }] = plan.actions.as_slice() else { panic!("{plan:?}") };
         assert!(body.contains("Deploy to Railway: failure, https://runs/1"), "{body}");
+        assert_eq!(batch, &["CLM-11".to_string()], "the failure is handed back and its fix filed");
     }
 
     #[test]

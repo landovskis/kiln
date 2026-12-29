@@ -272,6 +272,8 @@ fn describe(action: &Action) -> String {
         Action::HandBack { identifier, merge_sha, .. } => format!("hand back {identifier} (deploy failed, {merge_sha})"),
         Action::Finish { identifier, merge_sha, .. } => format!("finish {identifier}: close and remove its worktree ({merge_sha})"),
         Action::Wait { merge_sha, why } => format!("wait {merge_sha}: {why}"),
+        Action::FileFix { batch, merge_sha, .. } => format!("file an Urgent fix for the failed deploy of {} ({merge_sha})", batch.join(", ")),
+        Action::CloseWithFix { identifier, merge_sha, fix, .. } => format!("close {identifier}: its fix {fix} is Done ({merge_sha})"),
     }
 }
 
@@ -813,7 +815,7 @@ mod tests {
 
     fn cfg_with_deploy(enabled: bool) -> Config {
         let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        cfg.deploy = Ok(config::DeployConfig { enabled });
+        cfg.deploy = Ok(config::DeployConfig { enabled, timeout_minutes: 120 });
         cfg
     }
 
@@ -884,16 +886,26 @@ mod tests {
             Action::HandBack { identifier: "CLM-2".into(), merge_sha: "def".into(), body: String::new() },
             Action::Finish { identifier: "CLM-3".into(), branch: "b3".into(), merge_sha: "abc".into() },
             Action::Wait { merge_sha: "fed".into(), why: "the deploy is still running".into() },
+            Action::FileFix {
+                batch: vec!["CLM-2".into(), "CLM-4".into()],
+                merge_sha: "def".into(),
+                title: "t".into(),
+                project_id: "p".into(),
+                reasons: "r".into(),
+            },
+            Action::CloseWithFix { identifier: "CLM-5".into(), branch: "b5".into(), merge_sha: "def".into(), fix: "CLM-9".into() },
         ];
         let (text, ok) = render_pass(&pass(actions.clone(), &[], &[]), true);
         assert!(ok);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 5, "{text}");
+        assert_eq!(lines.len(), 7, "{text}");
         assert!(lines[0].starts_with("would post deployed") && lines[0].contains("CLM-1"));
         assert!(lines[1].starts_with("would hand back CLM-2"));
         assert!(lines[2].starts_with("would finish CLM-3"));
         assert_eq!(lines[3], "wait fed: the deploy is still running");
-        assert!(lines[4].starts_with("dry run: nothing was changed in Linear, the worktrees or the Kiln database"));
+        assert_eq!(lines[4], "would file an Urgent fix for the failed deploy of CLM-2, CLM-4 (def)");
+        assert_eq!(lines[5], "would close CLM-5: its fix CLM-9 is Done (def)");
+        assert!(lines[6].starts_with("dry run: nothing was changed in Linear, the worktrees or the Kiln database"));
 
         let (text, ok) = render_pass(&pass(actions, &["abc: the live site could not be reached (timed out)"], &[]), true);
         assert!(!ok);

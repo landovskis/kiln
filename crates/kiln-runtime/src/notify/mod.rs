@@ -287,7 +287,7 @@ pub(crate) mod testkit {
     }
     impl WorkItemReader for Scripted {
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
-            Ok(WorkItemText { identifier: id.into(), title: String::new(), description: String::new(), labels: vec![], comments: vec![] })
+            Ok(WorkItemText { identifier: id.into(), title: String::new(), state: String::new(), description: String::new(), labels: vec![], comments: vec![] })
         }
         fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<WorkItemText>, SourceError> {
             Ok(vec![])
@@ -418,7 +418,14 @@ mod tests {
     }
     impl WorkItemReader for Fake {
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
-            Ok(WorkItemText { identifier: id.into(), title: String::new(), description: String::new(), labels: vec![], comments: self.reminders.clone() })
+            Ok(WorkItemText {
+                identifier: id.into(),
+                title: String::new(),
+                state: String::new(),
+                description: String::new(),
+                labels: vec![],
+                comments: self.reminders.clone(),
+            })
         }
         fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<WorkItemText>, SourceError> {
             Ok(vec![])

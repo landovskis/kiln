@@ -420,6 +420,7 @@ impl IssueReader for World {
         Ok(IssueText {
             identifier: identifier.into(),
             title: "Document the page".into(),
+            state: String::new(),
             description: "Please.".into(),
             labels: s.labels.clone(),
             comments: s.comments.clone(),
@@ -527,6 +528,10 @@ impl IssueCreator for World {
         let key = format!("CLM-{}", 100 + s.bugs.len());
         s.bugs.push((title.to_string(), key.clone()));
         Ok(key)
+    }
+
+    fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<String, SourceError> {
+        unreachable!("the implement loop files no fix")
     }
 
     fn find_filed(&self, _: &str, title: &str) -> Result<Option<String>, SourceError> {
