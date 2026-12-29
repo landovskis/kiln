@@ -77,23 +77,18 @@ fn commit(output: &str) -> Result<String, String> {
     }
 }
 
-/// Runs `git` with an argument vector and returns its stdout; a failure names the verb, the status and the first
-/// line of stderr and, where it is another, the first `fatal:` or `error:` line.
+/// Runs `git` with an argument vector and returns its stdout; a failure names the verb, the status and the the
+/// lines of stderr up to the first `fatal:` or `error:` one, else its first line.
 fn git(runner: &dyn CommandRunner, args: &[&str], timeout: Duration) -> Result<String, String> {
     let verb = args.iter().find(|a| matches!(**a, "clone" | "fetch" | "rev-parse" | "checkout" | "config")).copied().unwrap_or("git");
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let output = runner.run_interruptible("git", &args, None, timeout).map_err(|e| format!("git {verb} did not finish: {e:?}"))?;
     if output.status != 0 {
-        // The first line, past a clone's "Cloning into", which only says that it began; and git's own verdict where it
-        // is another line: ssh says why before it.
-        let mut lines = output.stderr.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("Cloning into"));
-        let mut line = lines.next().unwrap_or("").to_string();
-        let verdict = |l: &str| l.starts_with("fatal:") || l.starts_with("error:");
-        if !verdict(&line)
-            && let Some(more) = lines.find(|l| verdict(l))
-        {
-            line = format!("{line} {more}");
-        }
+        // What git and ssh said, up to git's own verdict: ssh says why before it. A clone's "Cloning into" only says
+        // that it began.
+        let said: Vec<&str> = output.stderr.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("Cloning into")).collect();
+        let verdict = said.iter().position(|l| l.starts_with("fatal:") || l.starts_with("error:"));
+        let line = said[..verdict.map_or(said.len().min(1), |at| at + 1)].join(" ");
         return Err(format!("git {verb} exited {}: {line}", output.status));
     }
     Ok(output.stdout)
@@ -292,7 +287,7 @@ mod tests {
     #[test]
     fn a_failed_fetch_over_ssh_keeps_the_line_that_says_why() {
         let dir = tempfile::tempdir().unwrap();
-        let stderr = "git@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n";
+        let stderr = "Cloning into '/x'...\nWarning: Permanently added a host.\ngit@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n";
         let failing = Fake { fail_with: Some(ExecOutput { status: 128, stdout: String::new(), stderr: stderr.into() }), ..Fake::new() };
         let error = refresh(&dir.path().join("repo"), REMOTE, &failing).unwrap_err();
         assert!(error.contains("Permission denied") && error.contains("Could not read"), "{error}");
