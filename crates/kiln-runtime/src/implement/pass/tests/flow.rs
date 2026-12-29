@@ -520,6 +520,8 @@ fn a_fault_that_was_not_run_is_an_unknown_of_the_pr_and_never_a_proof() {
     let report = format!(
         "{}\n  did not compile: a.rs: one\n  did not compile: a.rs: two\n  hung: a.rs: three (a_test)\n  not run, the target was skipped: a.rs: four\n  \
          not run, no test matched the selector: a_test under a.rs: five\n  left out by the limit: 2 faults: a.rs: six; a.rs: seven\n  \
+         failed once and passed on a re-run: a.rs: eight (a_test)\n  crashed: a.rs: nine (a_test)\n  \
+         not run, no new test is in the crate of: a.rs: ten\n  not run, it is in a test file: a.rs: eleven\n  \
          not run, every new test had caught three: 4 faults",
         full_report()
     );
@@ -533,6 +535,10 @@ fn a_fault_that_was_not_run_is_an_unknown_of_the_pr_and_never_a_proof() {
         "Not shown by the proof, not run, the target was skipped: 1 fault, the first: a.rs: four",
         "Not shown by the proof, not run, no test matched the selector: 1 fault, the first: a.rs: five",
         "Not shown by the proof, left out by the limit: 2 faults, the first: a.rs: six",
+        "Not shown by the proof, failed once and passed on a re-run: 1 fault, the first: a.rs: eight",
+        "Not shown by the proof, crashed: 1 fault, the first: a.rs: nine",
+        "Not shown by the proof, not run, no new test is in the crate of: 1 fault, the first: a.rs: ten",
+        "Not shown by the proof, not run, it is in a test file: 1 fault, the first: a.rs: eleven",
         "Not shown by the proof, not run, every new test had caught three: 4 faults",
     ] {
         assert!(input.contains(unknown), "{unknown}: {input}");
