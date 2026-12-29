@@ -16,7 +16,10 @@ pub enum Gate {
     )]
     Answers,
     /// A feature's specification waiting for approval (`Spec review`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "stage 2's task 4 moves a feature to Spec review; the compiler then fails this expectation: remove it"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the feature loop is run by the daemon from stage 2's task 6; the compiler then fails this expectation: remove it")
+    )]
     Spec,
 }
 

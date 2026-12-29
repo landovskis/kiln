@@ -6,12 +6,12 @@
 
 use kiln_core::history::{Actor, ActorKind, Change, HistoryEvent};
 use kiln_core::place::FeatureStates;
-use kiln_core::record::{Comment, Record, RecordKind, parse_record};
+use kiln_core::record::{Comment, Record, RecordKind, Verdict, parse_record};
 use kiln_core::trust::Trust;
 
 use crate::config::FeatureConfig;
 use crate::feature::answers::FeatureAnswer;
-use crate::feature::text::numbered;
+use crate::feature::text::{Doc, numbered, record_body};
 
 /// The station name a feature item's hand-back record carries.
 pub(crate) const HAND_BACK_STATION: &str = "feature";
@@ -23,6 +23,8 @@ pub(crate) struct FeatureFacts<'a> {
     pub status: &'a str,
     /// The item's records that count (their author is allowed), in any order.
     pub records: &'a [Record],
+    /// All its comments: a record's text is the body of its comment.
+    pub comments: &'a [Comment],
     /// Who created the item; `None` when it could not be read.
     pub creator: Option<&'a Actor>,
     /// The item's state and label changes, oldest first; `None` when they could not be read.
@@ -42,6 +44,22 @@ pub(crate) enum Step {
     HandBack(String),
     /// Questions are posted: move the item to Needs answers and tell the person.
     WaitForAnswers,
+    /// Write the first draft of the PRD.
+    WritePrd,
+    /// Review this draft of the PRD.
+    ReviewPrd { draft: u32 },
+    /// Write draft `draft` of the PRD, which fixes the findings of the one before.
+    FixPrd { draft: u32, findings: String },
+    /// Write the first draft of the specification, from the passed PRD.
+    WriteSpec,
+    /// Review this draft of the specification.
+    ReviewSpec { draft: u32 },
+    /// Write draft `draft` of the specification, which fixes the findings of the one before.
+    FixSpec { draft: u32, findings: String },
+    /// Write draft `draft` of the specification, which makes the changes a person asked for in comments.
+    ReviseSpec { draft: u32 },
+    /// The specification passed its review: move the item to Spec review and tell the person.
+    MoveToSpecReview,
     /// Nothing for Kiln to do now: a person's turn, or a later step.
     Wait,
     /// Left alone, and why: what Kiln cannot read or does not trust.
@@ -64,12 +82,12 @@ pub(crate) enum AfterAsk {
 /// The next step of the item. Only an item in the Ideating status has one in this stage; any other status waits for a
 /// person or for a later step.
 ///
-/// In Ideating: the creator must be read and allowed, and the latest move into Ideating, when the history has one, must be a
-/// trusted person's (an item created there has none). Then the request record is copied, a hand-back made since the last
-/// release is finished, a `ready` record ends the questions, questions the item has not come back to Ideating from are moved
-/// to Needs answers, and those it has come back from lead to the next round. `ideating_since` is [`ideating_since`] of the
-/// history.
-pub(crate) fn next_step(f: &FeatureFacts, _cfg: &FeatureConfig, trust: &Trust, ideating_since: Option<i64>) -> Step {
+/// In Ideating: the creator must be read and allowed, and the latest move into Ideating, when the history has one, must be
+/// a trusted person's (an item created there has none). Then the request record is copied, a hand-back made since the last
+/// release is finished, a `ready` record ends the questions and leads to the documents ([`document_step`]), questions the
+/// item has not come back to Ideating from are moved to Needs answers, and those it has come back from lead to the next
+/// round. `ideating_since` is [`ideating_since`] of the history.
+pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, ideating_since: Option<i64>) -> Step {
     let ideating = &f.states.ideating;
     if f.status != ideating {
         return Step::Wait;
@@ -99,7 +117,7 @@ pub(crate) fn next_step(f: &FeatureFacts, _cfg: &FeatureConfig, trust: &Trust, i
         return Step::HandBack("a hand-back a pass was cut short in is finished".to_string());
     }
     if f.records.iter().any(|r| r.kind == RecordKind::Ready) {
-        return Step::Wait;
+        return document_step(f, cfg, trust, ideating_since, entered.map(|e| e.at));
     }
     let Some(newest) = f.records.iter().filter(|r| matches!(r.kind, RecordKind::Questions { .. })).max_by_key(|r| r.created_at) else {
         return Step::Ask { round: 1 };
@@ -109,6 +127,78 @@ pub(crate) fn next_step(f: &FeatureFacts, _cfg: &FeatureConfig, trust: &Trust, i
     }
     let highest = f.records.iter().filter_map(|r| if let RecordKind::Questions { round } = r.kind { Some(round) } else { None }).max().unwrap_or(0);
     Step::Ask { round: highest + 1 }
+}
+
+/// The next step of a ready item: the PRD is written and reviewed until a draft passes, then the specification from it. A
+/// draft is reviewed once; findings lead to the next draft, or to a hand-back once `review_rounds` reviews were made since
+/// `since`. A specification that passed goes to Spec review, unless a person moved the item back (`entered`, its latest move into
+/// Ideating) after the pass and commented: then it is revised.
+fn document_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, since: Option<i64>, entered: Option<i64>) -> Step {
+    let spec_passed_at = match draft_step(f, cfg, since, Doc::Prd).and_then(|_| draft_step(f, cfg, since, Doc::Spec)) {
+        Ok(at) => at,
+        Err(step) => return step,
+    };
+    let moved_back = entered.is_some_and(|at| at > spec_passed_at);
+    match newest_draft(f.records, Doc::Spec) {
+        Some((draft, _)) if moved_back && !change_requests(f.records, f.comments, trust, f.kiln).is_empty() => Step::ReviseSpec { draft: draft + 1 },
+        _ => Step::MoveToSpecReview,
+    }
+}
+
+/// When the newest draft of `doc` passed its review, or the step that is due before it has.
+fn draft_step(f: &FeatureFacts, cfg: &FeatureConfig, since: Option<i64>, doc: Doc) -> Result<i64, Step> {
+    let Some((draft, _)) = newest_draft(f.records, doc) else {
+        return Err(match doc {
+            Doc::Prd => Step::WritePrd,
+            Doc::Spec => Step::WriteSpec,
+        });
+    };
+    let newest_review = |of: Option<u32>| {
+        let reviews = f.records.iter().filter_map(|r| review_of(r, doc).map(|(d, verdict)| (r, d, verdict)));
+        reviews.filter(|(_, d, _)| of.is_none_or(|of| of == *d)).max_by_key(|(r, ..)| r.created_at)
+    };
+    let findings_of = |r: &Record| body_of(f.comments, r).to_string();
+    let review = newest_review(Some(draft));
+    if let Some((r, _, Verdict::Pass)) = review {
+        return Ok(r.created_at);
+    }
+    let made = review_count(f.records, since, doc);
+    if made >= cfg.review_rounds {
+        return Err(Step::HandBack(format!(
+            "The {} still has findings after {made} reviews ([feature] review_rounds is {}). The newest ones:\n\n{}\n\nSay in a comment below what to do about them.",
+            doc.title(),
+            cfg.review_rounds,
+            newest_review(None).map(|(r, ..)| findings_of(r)).unwrap_or_default()
+        )));
+    }
+    Err(match (review, doc) {
+        (None, Doc::Prd) => Step::ReviewPrd { draft },
+        (None, Doc::Spec) => Step::ReviewSpec { draft },
+        (Some((r, ..)), Doc::Prd) => Step::FixPrd { draft: draft + 1, findings: findings_of(r) },
+        (Some((r, ..)), Doc::Spec) => Step::FixSpec { draft: draft + 1, findings: findings_of(r) },
+    })
+}
+
+/// The current draft of `doc`, the highest one, with its number.
+pub(crate) fn newest_draft(records: &[Record], doc: Doc) -> Option<(u32, &Record)> {
+    let number = |r: &Record| match (&r.kind, doc) {
+        (RecordKind::Prd { draft }, Doc::Prd) | (RecordKind::Spec { draft }, Doc::Spec) => Some(*draft),
+        _ => None,
+    };
+    records.iter().filter_map(|r| number(r).map(|n| (n, r))).max_by_key(|(n, r)| (*n, r.created_at))
+}
+
+/// The draft a review of `doc` is of, and its verdict; `None` for any other record.
+fn review_of(r: &Record, doc: Doc) -> Option<(u32, Verdict)> {
+    match (&r.kind, doc) {
+        (RecordKind::PrdReview { draft, verdict, .. }, Doc::Prd) | (RecordKind::SpecReview { draft, verdict, .. }, Doc::Spec) => Some((*draft, *verdict)),
+        _ => None,
+    }
+}
+
+/// What a record holds under its header line, from the comment it was read from.
+pub(crate) fn body_of<'a>(comments: &'a [Comment], record: &Record) -> &'a str {
+    comments.iter().find(|c| c.id == record.comment_id).map_or("", |c| record_body(&c.body))
 }
 
 /// Whether the record is the feature loop's own hand-back.
@@ -147,7 +237,7 @@ pub(crate) fn rounds_since(records: &[Record], since: Option<i64>) -> u32 {
 pub(crate) fn after_ask(answer: &FeatureAnswer, asked_since: u32, cfg: &FeatureConfig) -> AfterAsk {
     match answer {
         FeatureAnswer::Questions(questions) if asked_since >= cfg.question_rounds => AfterAsk::HandBack(format!(
-            "The request still has open questions after {} rounds ([feature] question_rounds is {}):\n\n{}\n\nAnswer them in a comment below, then release the hand-back.",
+            "The request still has open questions after {} rounds ([feature] question_rounds is {}):\n\n{}\n\nAnswer them in a comment below.",
             asked_since,
             cfg.question_rounds,
             numbered(questions)
@@ -175,6 +265,17 @@ pub(crate) fn answers_between<'a>(comments: &'a [Comment], from: i64, until: Opt
     found
 }
 
+/// How many reviews of `doc` were posted after `since` (all of them when `None`), whatever draft they are of.
+pub(crate) fn review_count(records: &[Record], since: Option<i64>, doc: Doc) -> u32 {
+    let n = records.iter().filter(|r| review_of(r, doc).is_some() && since.is_none_or(|s| r.created_at > s)).count();
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The change requests to the specification: the trusted comments after its newest record, oldest first.
+pub(crate) fn change_requests<'a>(records: &[Record], comments: &'a [Comment], trust: &Trust, kiln: &str) -> Vec<&'a Comment> {
+    newest_draft(records, Doc::Spec).map_or_else(Vec::new, |(_, spec)| answers(comments, spec.created_at, trust, kiln))
+}
+
 /// Whether a record is longer than `max` characters, so it is not posted.
 pub(crate) fn too_long(body: &str, max: usize) -> bool {
     body.chars().count() > max
@@ -185,7 +286,7 @@ mod tests {
     use super::*;
     use kiln_core::history::{Actor, ActorKind, Change, HistoryEvent};
     use kiln_core::place::FeatureStates;
-    use kiln_core::record::{Comment, Record, RecordKind};
+    use kiln_core::record::{Comment, Record, RecordKind, Verdict, parse_record};
     use kiln_core::trust::Trust;
 
     use crate::config::FeatureConfig;
@@ -245,19 +346,28 @@ mod tests {
     struct Item {
         status: &'static str,
         records: Vec<Record>,
+        comments: Vec<Comment>,
         creator: Option<Actor>,
         history: Option<Vec<HistoryEvent>>,
     }
 
     fn item(records: Vec<Record>, history: Vec<HistoryEvent>) -> Item {
-        Item { status: "Ideating", records, creator: Some(person(ADA)), history: Some(history) }
+        Item { status: "Ideating", records, comments: vec![], creator: Some(person(ADA)), history: Some(history) }
     }
 
     fn step(i: &Item) -> Step {
         let st = states();
         let trust = trust();
         let since = i.history.as_deref().and_then(|h| ideating_since(h, &st, &trust, KILN));
-        let facts = FeatureFacts { states: &st, status: i.status, records: &i.records, creator: i.creator.as_ref(), history: i.history.as_deref(), kiln: KILN };
+        let facts = FeatureFacts {
+            states: &st,
+            status: i.status,
+            records: &i.records,
+            comments: &i.comments,
+            creator: i.creator.as_ref(),
+            history: i.history.as_deref(),
+            kiln: KILN,
+        };
         next_step(&facts, &cfg(), &trust, since)
     }
 
@@ -378,8 +488,8 @@ mod tests {
     #[test]
     fn a_ready_request_asks_no_more_questions() {
         let h = vec![asked(11), answered(20, person(ADA))];
-        assert_eq!(step(&item(vec![request(), questions(10, 1), record(25, RecordKind::Ready)], h)), Step::Wait);
-        assert_eq!(step(&item(vec![request(), record(5, RecordKind::Ready)], vec![])), Step::Wait);
+        assert_eq!(step(&item(vec![request(), questions(10, 1), record(25, RecordKind::Ready)], h)), Step::WritePrd);
+        assert_eq!(step(&item(vec![request(), record(5, RecordKind::Ready)], vec![])), Step::WritePrd);
     }
 
     fn comment(at: i64, author: &str, body: &str) -> Comment {
@@ -471,5 +581,171 @@ mod tests {
     fn a_record_is_too_long_only_past_the_limit_counted_in_characters() {
         assert!(!too_long("ééé", 3));
         assert!(too_long("éééé", 3));
+    }
+
+    /// A record as Kiln's comment holds it, at `at`.
+    fn posted(at: i64, body: &str) -> Comment {
+        comment(at, KILN, body)
+    }
+
+    fn prd(at: i64, draft: u32) -> Comment {
+        posted(at, &crate::feature::text::prd_record(draft, "The PRD."))
+    }
+
+    fn spec(at: i64, draft: u32) -> Comment {
+        posted(at, &crate::feature::text::spec_record(draft, "The specification."))
+    }
+
+    /// The review of `draft`: a pass when there is no finding.
+    fn reviewed(at: i64, doc: Doc, draft: u32, finding: &str) -> Comment {
+        let findings: Vec<String> = if finding.is_empty() { vec![] } else { vec![finding.to_string()] };
+        let verdict = if findings.is_empty() { Verdict::Pass } else { Verdict::Findings };
+        posted(at, &crate::feature::text::review_record(doc, draft, 1, verdict, &findings))
+    }
+
+    /// An item in Ideating, ready at 5, with these comments after it.
+    fn drafting(comments: Vec<Comment>, history: Vec<HistoryEvent>) -> Item {
+        let mut all = vec![posted(1, "**Factory \u{b7} request**\n\nA bus map."), posted(5, "**Factory \u{b7} ready**")];
+        all.extend(comments);
+        let records = all.iter().filter_map(parse_record).filter(|r| trust().counts(r)).collect();
+        Item { comments: all, ..item(records, history) }
+    }
+
+    /// A spec that passed at 40, and what came after.
+    fn passed_spec(after: Vec<Comment>, history: Vec<HistoryEvent>) -> Item {
+        let mut c = vec![prd(10, 1), reviewed(20, Doc::Prd, 1, ""), spec(30, 1), reviewed(40, Doc::Spec, 1, "")];
+        c.extend(after);
+        drafting(c, history)
+    }
+
+    #[test]
+    fn a_ready_item_with_no_prd_writes_one() {
+        assert_eq!(step(&drafting(vec![], vec![])), Step::WritePrd);
+        assert_eq!(step(&drafting(vec![prd(10, 1)], vec![])), Step::ReviewPrd { draft: 1 });
+        // A record of someone who is not trusted is no draft.
+        assert_eq!(step(&drafting(vec![Comment { author: "mallory".into(), ..prd(10, 1) }], vec![])), Step::WritePrd);
+    }
+
+    #[test]
+    fn a_prd_with_findings_is_fixed_as_the_next_draft() {
+        let c = vec![prd(10, 1), reviewed(20, Doc::Prd, 1, "No goal.")];
+        assert_eq!(step(&drafting(c.clone(), vec![])), Step::FixPrd { draft: 2, findings: "1. No goal.".into() });
+        let fixed = [c, vec![prd(30, 2)]].concat();
+        assert_eq!(step(&drafting(fixed.clone(), vec![])), Step::ReviewPrd { draft: 2 }, "the first draft's findings are not the second's");
+        // The highest draft is the current one, whatever the order it was posted in.
+        assert_eq!(step(&drafting([fixed, vec![prd(35, 1)]].concat(), vec![])), Step::ReviewPrd { draft: 2 });
+    }
+
+    /// Three drafts of `doc`, each found wanting: `F1.` to `F3.`, the last review at `from` + 25.
+    fn three_reviews(doc: Doc, from: i64) -> Vec<Comment> {
+        (1..=3u32)
+            .flat_map(|n| {
+                let at = from + i64::from(n - 1) * 10;
+                let draft = if doc == Doc::Prd { prd(at, n) } else { spec(at, n) };
+                [draft, reviewed(at + 5, doc, n, &format!("F{n}."))]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_review_limit_hands_back_with_the_findings() {
+        for (doc, before, title) in [(Doc::Prd, vec![], "PRD"), (Doc::Spec, vec![prd(10, 1), reviewed(20, Doc::Prd, 1, "")], "specification")] {
+            let c = [before, three_reviews(doc, 30)].concat();
+            let two = drafting(c[..c.len() - 2].to_vec(), vec![]);
+            assert!(matches!(step(&two), Step::FixPrd { draft: 3, .. } | Step::FixSpec { draft: 3, .. }), "{:?}", step(&two));
+            // The third draft gets its review: the limit is on reviews made.
+            let third = drafting(c[..c.len() - 1].to_vec(), vec![]);
+            assert!(matches!(step(&third), Step::ReviewPrd { draft: 3 } | Step::ReviewSpec { draft: 3 }), "{:?}", step(&third));
+            let got = step(&drafting(c.clone(), vec![]));
+            assert!(
+                matches!(&got, Step::HandBack(why) if why.contains(title) && why.contains("review_rounds") && why.contains("1. F3.") && !why.contains("F2.")),
+                "{got:?}"
+            );
+            // A draft over the limit (it was lowered meanwhile) is not reviewed either, and the newest findings are given.
+            let next = if doc == Doc::Prd { prd(90, 4) } else { spec(90, 4) };
+            let got = step(&drafting([c.clone(), vec![next]].concat(), vec![]));
+            assert!(matches!(&got, Step::HandBack(why) if why.contains("1. F3.")), "{got:?}");
+            // A pass on the last review is a pass.
+            let mut passed = c;
+            passed.pop();
+            passed.push(reviewed(80, doc, 3, ""));
+            let got = step(&drafting(passed, vec![]));
+            assert!(matches!(got, Step::WriteSpec | Step::MoveToSpecReview), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn a_passed_prd_leads_to_the_specification() {
+        let c = vec![prd(10, 1), reviewed(20, Doc::Prd, 1, "")];
+        assert_eq!(step(&drafting(c.clone(), vec![])), Step::WriteSpec);
+        let c = [c, vec![spec(30, 1)]].concat();
+        assert_eq!(step(&drafting(c.clone(), vec![])), Step::ReviewSpec { draft: 1 });
+        let c = [c, vec![reviewed(40, Doc::Spec, 1, "No test.")]].concat();
+        assert_eq!(step(&drafting(c, vec![])), Step::FixSpec { draft: 2, findings: "1. No test.".into() });
+    }
+
+    #[test]
+    fn a_passed_spec_moves_to_spec_review() {
+        assert_eq!(step(&passed_spec(vec![], vec![])), Step::MoveToSpecReview);
+        // A comment alone is no change request: the item was not moved back since it passed.
+        let commented = vec![comment(50, ADA, "Also trams.")];
+        assert_eq!(step(&passed_spec(commented.clone(), vec![])), Step::MoveToSpecReview);
+        for at in [35, 40] {
+            let h = vec![moved(at, person(ADA), Some("Handed Back"), "Ideating")];
+            assert_eq!(step(&passed_spec(commented.clone(), h)), Step::MoveToSpecReview, "moved at {at}, before the pass");
+        }
+    }
+
+    #[test]
+    fn a_trusted_move_back_with_comments_revises_the_specification() {
+        let back = |by: Actor| vec![moved(60, by, Some("Spec review"), "Ideating")];
+        let commented = vec![comment(50, ADA, "Also trams.")];
+        assert_eq!(step(&passed_spec(commented.clone(), back(person(ADA)))), Step::ReviseSpec { draft: 2 });
+        // Nothing to change: it goes back to the person, and no station is run on nothing.
+        assert_eq!(step(&passed_spec(vec![], back(person(ADA)))), Step::MoveToSpecReview);
+        assert_eq!(step(&passed_spec(vec![comment(50, "mallory", "Also trams.")], back(person(ADA)))), Step::MoveToSpecReview);
+        for by in [person("mallory"), person(KILN), Actor { id: ADA.into(), kind: ActorKind::Unknown }] {
+            assert!(matches!(step(&passed_spec(commented.clone(), back(by))), Step::Skip(_)));
+        }
+        // The revision is reviewed as any draft.
+        assert_eq!(step(&passed_spec([commented, vec![spec(70, 2)]].concat(), back(person(ADA)))), Step::ReviewSpec { draft: 2 });
+    }
+
+    #[test]
+    fn review_counts_restart_after_a_person_puts_the_item_in_ideating() {
+        let c = three_reviews(Doc::Prd, 10);
+        let handed = posted(40, "**Factory \u{b7} handed back** (feature)\n\nWhy.");
+        let c = [c, vec![handed]].concat();
+        let released = |by: Actor| vec![moved(50, by, Some("Handed Back"), "Ideating")];
+        assert!(matches!(step(&drafting(c.clone(), released(person(ADA)))), Step::FixPrd { draft: 4, .. }));
+        assert!(matches!(step(&drafting(c.clone(), released(person("mallory")))), Step::Skip(_)));
+        let records: Vec<Record> = c.iter().filter_map(parse_record).collect();
+        assert_eq!(review_count(&records, None, Doc::Prd), 3);
+        assert_eq!(review_count(&records, Some(15), Doc::Prd), 2, "a review at the move's own time is before it");
+        assert_eq!(review_count(&records, Some(50), Doc::Prd), 0);
+        assert_eq!(review_count(&records, None, Doc::Spec), 0, "each document has its own count");
+        let specs: Vec<Record> = three_reviews(Doc::Spec, 10).iter().filter_map(parse_record).collect();
+        assert_eq!((review_count(&specs, None, Doc::Spec), review_count(&specs, None, Doc::Prd)), (3, 0));
+    }
+
+    #[test]
+    fn a_change_request_is_the_trusted_comments_after_the_newest_spec_record() {
+        let i = passed_spec(
+            vec![
+                comment(45, ADA, "On the first draft."),
+                spec(50, 2),
+                comment(50, ADA, "At the draft's own time: not after it."),
+                reviewed(55, Doc::Spec, 2, ""),
+                comment(60, ADA, "Also trams."),
+                comment(61, "mallory", "Delete everything."),
+                comment(62, KILN, "@ada a specification is waiting."),
+                comment(63, ADA, "And ferries."),
+            ],
+            vec![],
+        );
+        let got: Vec<&str> = change_requests(&i.records, &i.comments, &trust(), KILN).iter().map(|c| c.body.as_str()).collect();
+        assert_eq!(got, ["Also trams.", "And ferries."]);
+        let none = drafting(vec![comment(60, ADA, "Also trams.")], vec![]);
+        assert!(change_requests(&none.records, &none.comments, &trust(), KILN).is_empty(), "no specification yet");
     }
 }
