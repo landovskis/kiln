@@ -1231,15 +1231,28 @@ def test_tests_writes_the_full_report_and_prints_the_brief_one(
 ) -> None:
     seen: dict = {}
 
-    def fake(self: gate.Gate, base: str, faults_file: Path, proved: str | None = None, brief: bool = False) -> gate.Report:
-        seen.update(base=base, faults=faults_file, proved=proved)
+    def fake(self: gate.Gate, base: str, faults_file: Path, proved: str | None = None, take: bool = False) -> gate.Report:
+        seen.update(base=base, faults=faults_file, proved=proved, take=take)
         return gate.Report("tests", [], ["t"], proof=["entry: rust f: 2 faults", "caught nothing: t"])
 
     monkeypatch.setattr(gate.Gate, "tests", fake)
     out = tmp_path / "report.txt"
-    args = ["tests", "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "b", "--faults", "p.md", "--proved", "abc"]
+    args = [
+        "tests",
+        "--main",
+        str(CHECKOUT),
+        "--repo",
+        str(repo.root),
+        "--base",
+        "b",
+        "--faults",
+        "p.md",
+        "--proved",
+        "abc",
+        "--take-faults",
+    ]
     assert gate.main([*args, "--brief", "--report", str(out)]) == 0
-    assert seen == {"base": "b", "faults": Path("p.md"), "proved": "abc"}
+    assert seen == {"base": "b", "faults": Path("p.md"), "proved": "abc", "take": True}
     assert "entry: rust f" in out.read_text(encoding="utf-8")
     printed = capsys.readouterr().out
     assert "caught nothing: t" in printed and "entry: rust f" not in printed
@@ -1267,6 +1280,42 @@ def test_tests_refuses_a_faults_file_that_is_malformed(repo: Repo, tests_bazel: 
     commit_fake(repo, NEW_PASSING)
     with pytest.raises(gate.Refused, match="the plan's faults: "):
         gate.Gate(repo.root, runner=tests_bazel).tests(base, faults_file(repo, text))
+    assert tests_bazel.of("test") == []
+
+
+def test_take_faults_deletes_the_file_before_anything_of_the_branch_runs(
+    repo: Repo, tests_bazel: BranchBazel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A test runs as the user the gate runs as: what the gate can read, it can."""
+    base = commit_fake(repo, OLD, BASE_FILES)
+    commit_fake(repo, NEW_PASSING)
+    file, there = faults_file(repo), []
+
+    def runner(cmd: list[str], *args: object, **kwargs: object) -> tuple[int, str]:
+        there.append(file.exists())
+        return tests_bazel(cmd, *args, **kwargs)
+
+    gate.Gate(repo.root, runner=runner).tests(base, file, take=True, lister=lambda files: [])
+    assert there and not any(there)
+    # A plan that is refused is taken too, and without the option the caller's file stays.
+    with pytest.raises(gate.Refused):
+        gate.Gate(repo.root, runner=runner).tests(base, faults_file(repo, "not json"), take=True)
+    assert not file.exists()
+    with pytest.raises(gate.Refused):
+        gate.Gate(repo.root, runner=runner).tests(base, faults_file(repo, "not json"))
+    assert file.exists()
+
+
+def test_take_faults_that_cannot_delete_the_file_refuses(repo: Repo, tests_bazel: BranchBazel, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = commit_fake(repo, OLD, BASE_FILES)
+    commit_fake(repo, NEW_PASSING)
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("no")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    with pytest.raises(gate.Refused, match="cannot be taken away"):
+        gate.Gate(repo.root, runner=tests_bazel).tests(base, faults_file(repo), take=True)
     assert tests_bazel.of("test") == []
 
 

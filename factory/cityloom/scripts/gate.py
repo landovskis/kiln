@@ -14,7 +14,7 @@ the branch (ci.py).
                                                                  a conflict's resolution at HEAD kept both sides
     gate.py faults --main <main> --repo <checkout> --faults <file> [--folder <scratch>]
                                                                  a plan's faults name code that yields faults
-    gate.py tests  --main <main> --repo <worktree> --base <rev> --faults <file> [--proved <sha>] [--brief] [--report <file>]
+    gate.py tests  --main <main> --repo <worktree> --base <rev> --faults <file> [--take-faults] [--proved <sha>] [--brief] [--report <file>]
                                                                  the tests flow's head changes only tests, and they pass
 
 The red gate passes a red commit when its new tests compile and every one of them fails, and every test that was there
@@ -97,7 +97,10 @@ Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_
 passes built as the green gate builds it (`--config=ci`), none of the base's is gone or newly ignored, a new one that is
 ignored or did not run fails, and `scripts/ci/bazel_complete.py`, `just format-check` and the version line (the base's)
 pass; a branch with no new test fails. Rules 1 and 2 are judged from the history alone, so a failure of them runs no
-Bazel. The plan's faults (`--faults`) are read first: one that is missing or malformed refuses (exit 2). The proof by
+Bazel. The plan's faults (`--faults`) are read first: one that is missing or malformed refuses (exit 2), and with
+`--take-faults` their file is deleted there, before anything of the branch runs: a test runs as the user the gate runs as, so what the
+gate can read a test can. The faults are made from the files of the branch's worktree, not of main: rule 1 lets no product code
+change, so the code they fault is the base's. The proof by
 faults (`--proved <sha>` keeps the proof made at that head over a rebase that changed nothing it rests on, on the caller's
 word that one was made; `--brief` leaves the faults out of what is printed, and `--report <file>` keeps the whole) is
 `_prove_native`'s, and is the only way to pass. Each new test is run alone with `bazel test --config=erase
@@ -1781,11 +1784,18 @@ class Gate:
         return problems, new
 
     def tests(
-        self, base: str, faults_file: Path, proved: Optional[str] = None, brief: bool = False, lister: Optional[fl.Lister] = None
+        self,
+        base: str,
+        faults_file: Path,
+        proved: Optional[str] = None,
+        brief: bool = False,
+        lister: Optional[fl.Lister] = None,
+        take: bool = False,
     ) -> Report:
         """The tests flow's gate: rules 1 to 4, then the proof (`_prove_native`). The plan's faults are read first, so that
-        a plan that is missing or malformed refuses at once. It passes only with a proof."""
-        spec = self._spec(faults_file)
+        a plan that is missing or malformed refuses at once; with `take` their file is then deleted, before anything of the
+        branch runs. It passes only with a proof."""
+        spec = self._spec(faults_file, take)
         self._ready()
         self._no_note()
         base, head = self.git("rev-parse", base), self.git("rev-parse", "HEAD")
@@ -2150,10 +2160,17 @@ class Gate:
             self._note(fault=None)
             proof.record(fault, outcomes)
 
-    def _spec(self, faults_file: Path) -> dict:
-        """The faults of a plan, or a refusal: a file that is not there, not JSON or not a plan's faults."""
+    def _spec(self, faults_file: Path, take: bool = False) -> dict:
+        """The faults of a plan, or a refusal: a file that is not there, not JSON or not a plan's faults. With `take` the file
+        is deleted once read, and one that cannot be deleted refuses."""
         try:
-            return fl.read_spec(Path(faults_file).read_text(encoding="utf-8"))
+            text = Path(faults_file).read_text(encoding="utf-8")
+            if take:
+                try:
+                    Path(faults_file).unlink()
+                except OSError as why:
+                    raise Refused(f"the plan's faults: the file cannot be taken away ({why})") from None
+            return fl.read_spec(text)
         except (OSError, UnicodeDecodeError, fl.SpecError) as why:
             raise Refused(f"the plan's faults: {why}") from None
 
@@ -2607,6 +2624,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--lockfile", help="red and green: the MODULE.bazel.lock that Bazel is to see")
     parser.add_argument("--folder", help="verdict: the judgment's scratch folder, which its screenshots and scripts are in; faults: where the stub workspace is written (outside --repo)")
     parser.add_argument("--faults", help="tests and faults: the plan's ## Faults JSON, or the plan")
+    parser.add_argument("--take-faults", action="store_true", help="tests: delete the --faults file once read, before anything of the branch runs")
     parser.add_argument("--proved", help="tests: the head the faults were last run at, kept over a rebase that changed nothing they rest on")
     parser.add_argument("--brief", action="store_true", help="tests: name no fault in the report (for the test-writer)")
     parser.add_argument("--report", help="tests: also write the full report to this file (with --brief, from the same run)")
@@ -2639,7 +2657,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif args.gate == "verdict":
             report = gate.verdict(Path(args.verdict), Path(args.folder))
         elif args.gate == "tests":
-            report = gate.tests(args.base, Path(args.faults), proved=args.proved)
+            report = gate.tests(args.base, Path(args.faults), proved=args.proved, take=args.take_faults)
             if args.report:
                 Path(args.report).write_text(report.text() + "\n", encoding="utf-8")
             if args.brief:

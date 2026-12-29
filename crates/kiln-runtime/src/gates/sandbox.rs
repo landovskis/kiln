@@ -565,7 +565,7 @@ pub(crate) fn run_job(
         return refused(&format!("provisioning failed: {why}"));
     }
     // The clone belongs to the restricted user from here (links are not followed).
-    if let Err(why) = root(&["chown".into(), "-R".into(), "-h".into(), owner, CLONE.into()], SETUP_TIMEOUT) {
+    if let Err(why) = root(&["chown".into(), "-R".into(), "-h".into(), owner.clone(), CLONE.into()], SETUP_TIMEOUT) {
         return refused(&format!("setup failed: {why}"));
     }
 
@@ -607,10 +607,17 @@ pub(crate) fn run_job(
     {
         return refused(&format!("the fetched lock could not be placed: {why}"));
     }
-    if let Some(bytes) = &faults
-        && let Err(e) = sandbox.put_file(name, FAULTS_PATH, bytes)
-    {
-        return refused(&format!("the faults could not be placed: {}", describe(&e)));
+    // The gate and the branch's tests run as the same user, so no mode keeps the faults from the tests: the gate deletes the file
+    // once it has read it (`--take-faults`), before anything of the branch runs, which needs the folder to be its own.
+    if let Some(bytes) = &faults {
+        if let Err(e) = sandbox.put_file(name, FAULTS_PATH, bytes) {
+            return refused(&format!("the faults could not be placed: {}", describe(&e)));
+        }
+        for step in [argv(&["chmod", "600", FAULTS_PATH]), argv(&["chown", "-h", &owner, FAULTS_PATH, IN_DIR])] {
+            if let Err(why) = root(&step, SETUP_TIMEOUT) {
+                return refused(&format!("the faults could not be placed: {why}"));
+            }
+        }
     }
     if let Err(why) = must_reach_database(sandbox, name) {
         return refused(&why.to_string());
@@ -631,7 +638,7 @@ pub(crate) fn run_job(
                 c.extend(["--red".to_string(), red.clone()]);
             }
             if faults.is_some() {
-                c.extend(["--faults".to_string(), FAULTS_PATH.to_string()]);
+                c.extend(["--faults".to_string(), FAULTS_PATH.to_string(), "--take-faults".to_string()]);
             }
             // The report on standard output names no fault; the full one is an output, which the host reads once the gate ends.
             if let Some(report) = &job.report {
@@ -1321,6 +1328,29 @@ mod tests {
         let result = run(&fake, &env, &job("red"));
         assert_eq!(result.exit, 2);
         assert!(result.out.starts_with("REFUSED gate sandbox:"), "a gate killed by a signal has no verdict");
+    }
+
+    #[test]
+    fn the_faults_are_the_restricted_users_alone_and_the_gate_takes_them_away_before_a_test_runs() {
+        let (fake, env) = (Fake::new(), env());
+        let t = tests_job(&env);
+        std::fs::write(t.faults_file.as_ref().unwrap(), "{}").unwrap();
+        assert_eq!(run(&fake, &env, &t).exit, 0);
+        let calls = fake.calls();
+        let at = |what: &dyn Fn(&Call) -> bool| calls.iter().position(what).unwrap_or_else(|| panic!("{calls:?}"));
+        let root = |argv: &'static [&'static str]| move |c: &Call| matches!(c, Call::Exec { user: ExecUser::Root, argv: a, .. } if *a == super::argv(argv));
+        let placed = at(&|c| matches!(c, Call::Put(path, ..) if path == FAULTS_PATH));
+        let closed = at(&root(&["chmod", "600", FAULTS_PATH]));
+        // Its folder too, or the gate could not delete it.
+        let given = at(&root(&["chown", "-h", "2001:2001", FAULTS_PATH, IN_DIR]));
+        let gate = at(&|c| is_gate(c));
+        assert!(placed < closed && closed < given && given < gate, "{calls:?}");
+        let Call::Exec { argv, .. } = &calls[gate] else { unreachable!() };
+        assert!(argv.contains(&"--take-faults".to_string()), "{argv:?}");
+        // A gate with no faults has no such option.
+        let red = Fake::new();
+        run(&red, &env, &job("red"));
+        assert!(red.calls().iter().all(|c| !matches!(c, Call::Exec { argv, .. } if argv.contains(&"--take-faults".to_string()))));
     }
 
     #[test]

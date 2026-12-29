@@ -444,7 +444,13 @@ Also not seen:
   new one. The rebase leaves that head on no branch, so Kiln (never the branch) keeps it at `refs/kiln/proved/<issue>` in the main checkout's
   repository, which the sandbox's clone carries; the deploy loop deletes the ref with the issue's worktree and branch. If the ref could not
   be written, the clone lacks the head and the tests are proved again. An issue that ends without a deploy keeps its ref until it is deleted
-  by hand (`git update-ref -d`).
+  by hand (`git update-ref -d`);
+- a test that attacks its own gate. **The gate and the branch's tests run as the same user in the sandbox.** The gate deletes the faults' file once
+  it has read it, before anything of the branch runs, but a test can still see the faulted source while it runs under a fault, the gate's note
+  of the fault (`factory-faults.json` in the clone's git folder) and the gate's own process (`/proc`), and it can write what the gate reads
+  back: Bazel's event files and logs, the full report in `/tmp/gate-out`, the clone's `.git`. The PASS line and the exit code still come from
+  the gate's process, and the text rules above refuse a new test that reads files or starts a process under the names they know. Running the
+  tests as a user of their own is left for a second phase.
 
 A report longer than 60,000 characters is cut in the record (`[cut]`), and the evidence check then calls it a gap.
 
