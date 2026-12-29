@@ -77,7 +77,7 @@ fn commit(output: &str) -> Result<String, String> {
     }
 }
 
-/// Runs `git` with an argument vector and returns its stdout; a failure names the verb, the status and the the
+/// Runs `git` with an argument vector and returns its stdout; a failure names the verb, the status and the
 /// lines of stderr up to the first `fatal:` or `error:` one, else its first line.
 fn git(runner: &dyn CommandRunner, args: &[&str], timeout: Duration) -> Result<String, String> {
     let verb = args.iter().find(|a| matches!(**a, "clone" | "fetch" | "rev-parse" | "checkout" | "config")).copied().unwrap_or("git");
