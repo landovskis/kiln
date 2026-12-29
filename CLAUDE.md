@@ -10,7 +10,8 @@ the Leptos front end). The root `Cargo.toml` is only the workspace. `factory/cit
 `factory_dir` names: `config.json`, the station prompts (`agents/`) and the merge scripts (`scripts/`, tested by
 `just test`). `scripts/factory/` holds the Python gates; they expect to sit in the served repository's
 `.claude/factory/`, do not run on their own here, and are still to be ported to Bazel.
-`deploy/` holds example configuration, `docs/coordinator.md` the guide.
+`deploy/` holds example configuration, `docs/` the documentation (the operator's
+guide is `docs/guide/`), which `website/` (Docusaurus) builds into a site.
 
 ## Commands
 
@@ -25,7 +26,8 @@ just mutants-rules # the same on the loops' rules in kiln-runtime
 just format        # rustfmt; `just format-check` only checks, as CI does
 just build-wasm    # type-check of the workbench's wasm-only code
 just build-workbench # trunk, into crates/kiln-workbench/dist
-just check         # format check, lint, tests and both front-end builds
+just build-docs    # the documentation site; broken links fail (`just docs` serves it)
+just check         # format check, lint, tests, both front-end builds and the docs site
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, except `build` (clippy and the tests compile the crates already) and `build-workbench`: the trunk build is checked only by `just check`.

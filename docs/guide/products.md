@@ -1,0 +1,57 @@
+# Products and repositories
+
+By default Kiln works on the one repository named by `--root`. A `[workspace]` section lets a `[[products]]` entry list the
+GitHub repositories its Linear team ships from, so several products can work in several repositories from one Kiln:
+
+```toml
+[workspace]
+dir = "/srv/kiln/workspace"
+
+[[products]]
+name = "Cityloom"
+team = "Cityloom"
+
+[[products.repos]]
+repo = "alandovskis/cityloom"
+site = "https://cityloom.app"
+
+[[products.repos]]
+repo = "alandovskis/cityloom-site"
+site = "https://site.example.com"
+```
+
+- `dir` is an absolute path. A product needs a `[workspace]` and at least one repository (`repo`, `owner/name`); both are
+  refused without it. `[[projects]]` entries cannot be combined with `[workspace]`; list a team's projects by team. The old
+  `[[teams]]` section is refused, with a hint to rename it. A repository belongs to at most one product, and a Linear team to at
+  most one product.
+- The first repository a product lists is its **primary**. The intake and plan loops run once per product, in the primary's
+  clone only, for every issue of the product's team. A failed primary clone means no intake or plan that pass, with one `skipped` line
+  on stderr; the other repositories' implement, merge and deploy loops still run.
+- For a product of several repositories the planner's plan must start with the line `Repo: owner/name`, naming one of the
+  product's repositories (matched in any case). A missing or foreign one goes back to the planner once, then the issue is handed
+  back. A single-repository product needs no line, and an older plan with no line belongs to the primary. The implement, merge
+  and deploy loops run once per repository, and each takes only the issues whose plan names it.
+- An issue whose newest counting plan names a repository the product no longer lists is skipped by every repository's loops,
+  with one `<issue>: skipped, its plan names a repository that is not one of the product's` line on stderr per pass. To
+  recover, have an allowed author post a new plan comment: the header line `**Factory · plan**`, a blank line, then
+  `Repo: owner/name` naming a listed repository as the plan's first line, then the plan. The newest counting plan wins.
+- The shadow pass, in a secondary repository, places the whole team's issues without plan routing.
+- `site` (an `https://` address) is set on the repository entry: it is what the deploy loop probes after a deploy of that
+  repository. A repository with no `site` is refused by the deploy loop with a line saying so, and the other repositories still
+  run. `site` needs `[workspace]`: without it the deploy loop probes `https://cityloom.app`.
+- The layout under `dir`, per paired repository, is `<dir>/<owner>/<repo>/main` (Kiln's own clone) and
+  `<dir>/<owner>/<repo>/worktrees` (issue worktrees, integration, scratch and logs). Each repository's
+  `config.json` (in its `factory_dir`) must keep `"worktrees": "../worktrees"`.
+- Kiln makes the clone itself with `git clone https://github.com/<repo>.git` and runs `git fetch --prune origin` in it before
+  each pass, then fast-forwards it (`git merge --ff-only origin/<branch>`) so the configuration and gate scripts
+  it reads are current. A clone that is detached, has uncommitted changes, cannot fast-forward or is not the top of its own git
+  checkout is refused (that repository is skipped). Both use the host's git credentials, so set them up once, for example with `gh auth setup-git`. A clone whose
+  `origin` is another repository is refused. Kiln never deletes or resets anything in a clone.
+- In workspace mode `--root` is ignored by the loops, which run once per repository, except that intake and plan run once
+  per product, in its primary's clone. A repository whose clone fails is skipped with a line on stderr; the daemon refuses
+  to start only if every repository failed.
+- Each repository's `config.json` is read from its `factory_dir`. The loop switches (`[deploy]`, `[intake]`, `[plan]`, `[merge]`
+  and `[implement]` `enabled`) are in the one `kiln.toml`, so they apply to every paired repository alike.
+- The webhook receiver accepts deliveries for every paired repository, and the daemon serves all of them. The receiver
+  learns a Linear project created after start-up only at the next daemon start; the sweep still covers it.
+- Per-repository `[runner]`, sandbox and Sonar overrides do not exist yet: those settings stay global.
