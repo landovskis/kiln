@@ -2125,6 +2125,8 @@ def test_a_fault_in_a_test_file_is_left_out(repo: Repo, proof_bazel: ProofBazel)
     [
         'let s = std::fs::read_to_string("crates/x/src/lib.rs").unwrap();\n    assert!(s.contains("1"));',
         'let s = fs::read("crates/x/src/lib.rs").unwrap();\n    assert!(!s.is_empty());',
+        'let f = File::open("src/lib.rs").unwrap();\n    drop(f);',
+        'let out = Command::new("grep").output().unwrap();\n    drop(out);',
         'let f = std::fs::File::open("src/lib.rs").unwrap();\n    drop(f);',
         'let out = std::process::Command::new("grep").output().unwrap();\n    drop(out);',
         'let d = std::env::var("CARGO_MANIFEST_DIR").unwrap();\n    assert!(!d.is_empty());',
@@ -2750,5 +2752,58 @@ def test_a_name_that_only_ends_in_metadata_is_no_read(repo: Repo, proof_bazel: P
 
 def test_std_types_of_finds_the_std_types_a_crate_uses_and_does_not_define() -> None:
     a = "use std::path::{Path, PathBuf};\nuse std::fs::File;\nstruct Command;\nuse std::process::Command;\n"
-    assert gate.std_types_of([a]) == {"Path", "PathBuf", "File"}
+    assert gate.std_types_of([a]) == {"Path", "PathBuf"}  # `File::` and `Command::` are `_READS`, whatever the crate defines
+    assert gate.std_types_of(["use std::path::Path;\nstruct Path;\n"]) == set()
     assert gate.std_types_of(["use my::Path;\n"]) == set()
+
+
+FILE_HELPER = 'pub fn slurp() -> String {\n    let _f = File::open("src/lib.rs").unwrap();\n    String::from("x")\n}\n'
+COMMAND_HELPER = 'pub fn cat() -> Vec<u8> {\n    Command::new("cat").arg("src/lib.rs").output().unwrap().stdout\n}\n'
+
+
+@pytest.mark.parametrize(
+    "support",
+    [
+        # (a) one definition of the name anywhere in the crate does not switch the rule off
+        "use std::process::Command;\n"
+        + COMMAND_HELPER
+        + "pub enum Command2 {}\npub mod other {\n    pub enum Command {\n        A,\n    }\n}\n",
+        "use std::fs::File;\n" + FILE_HELPER + "pub struct File2;\nmod m {\n    pub struct File;\n}\n",
+        "use std::process::Command;\n" + COMMAND_HELPER + "pub fn f() {\n    type Command = fn(u8);\n}\n",
+        "use std::process::Command;\n" + COMMAND_HELPER + 'pub const DOC: &str = "struct Command";\n',
+        # (b) the import is not spelled `use std::...File` in the same file
+        "use super::*;\n" + COMMAND_HELPER,
+        "use crate::support::File;\n" + FILE_HELPER,
+        "use std::fs::*;\n" + FILE_HELPER,
+        "use std::fs as f;\nuse f::File;\n" + FILE_HELPER,
+        # (c) types that are not std's and read
+        "use tokio::fs::File;\n" + FILE_HELPER,
+        "use tokio::process::Command;\n" + COMMAND_HELPER,
+        "use fs_err::File;\n" + FILE_HELPER,
+    ],
+)
+def test_a_file_or_command_helper_is_a_reader_whatever_the_crate_defines(repo: Repo, proof_bazel: ProofBazel, support: str) -> None:
+    name = "slurp" if "slurp" in support else "cat"
+    assert name in gate.readers_of([support])
+    assert refused_as(run_new(repo, proof_bazel, {SUPPORT: support}, f"assert!(!crate::{name}().is_empty());"), name)
+
+
+@pytest.mark.parametrize(
+    ("inner", "head"),
+    [
+        ('let f = File::open("a");\n    drop(f);', "use tokio::fs::File;"),
+        ('let c = Command::new("true");\n    drop(c);', "pub enum Command {\n    A,\n}"),
+        ('let c = Command::new("true");\n    drop(c);', "use super::*;"),
+    ],
+)
+def test_a_new_test_with_file_or_command_colons_reads_whatever_the_crate_defines(
+    repo: Repo, proof_bazel: ProofBazel, inner: str, head: str
+) -> None:
+    assert READS in run_new(repo, proof_bazel, {SUPPORT: head + "\n"}, inner).problems
+
+
+def test_file_and_command_colons_are_matched_on_word_boundaries_and_in_angle_brackets() -> None:
+    for text in ("let _ = <File>::open(p);", "let _ = <std::fs::File>::open(p);", "Command ::new(x)"):
+        assert gate._reads(text, set()), text
+    for text in ("MyFile::new()", "CommandKind::A", "FileId::from(1)", "// File::open is not called"):
+        assert not gate._reads(gate.without_comments(text), set()), text
