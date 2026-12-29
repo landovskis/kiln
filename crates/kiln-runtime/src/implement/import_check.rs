@@ -301,7 +301,10 @@ fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> boo
             // `gate.py`'s `TESTS_FLOW_FILES` is empty: nothing that is no test is let through here either.
             if path.starts_with("tests/e2e/") {
                 Some("browser tests, which the tests flow cannot prove yet")
-            } else if is_check(path) || path == "scripts/ci/spec-map.json" {
+            } else if is_build_file(path) {
+                // Before the test files: a build file in a tests folder is no test.
+                Some("a build file, which the tests flow may not add, change or delete")
+            } else if is_check(path) {
                 Some("a check or the factory's own file, which the tests flow may not change")
             } else if path.starts_with("website/") || is_documentation(path) {
                 Some("documentation, which the tests flow may not change")
@@ -466,6 +469,15 @@ mod tests {
         for path in [".github/workflows/x.yml", "scripts/x.py", ".claude/x", "crates/cityloom_editor/src/i18n_guard.rs"] {
             assert_eq!(refused(Mode::Tests, &[modified(path)]).len(), 1, "{path}");
         }
+    }
+    #[test]
+    fn the_tests_flow_refuses_a_build_file_by_any_case_wherever_it_is() {
+        for path in ["crates/x/tests/build.bazel", "crates/x/tests/BUILD.bazel", "crates/x/tests/fixtures/Build", "crates/x/BUILD.bazel"] {
+            for change in [added(path), modified(path), entry("100644", "000000", 'D', path)] {
+                assert!(!refused(Mode::Tests, &[change]).is_empty(), "{path}");
+            }
+        }
+        assert_eq!(check(Mode::Tests, &[added("crates/x/tests/build.rs.txt")]), Ok(()));
     }
     #[test]
     fn the_tests_flow_refuses_documentation() {
