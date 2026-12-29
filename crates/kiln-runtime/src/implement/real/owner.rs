@@ -67,7 +67,7 @@ pub(super) fn owner_ran(run: StationRun) -> Reply<OwnerRun> {
         _ => None,
     };
     let (reply, files) = (run.reply.clone(), run.files.clone());
-    match (crate::intake::triage_cmd::run_result(run), reply) {
+    match (crate::intake::station_host::run_result(run), reply) {
         (Ok(_), Some(raw)) => Reply::Done(OwnerRun { raw, files }),
         (Ok(_), None) => Reply::Failed("the product owner left no reply".to_string()),
         (Err(detail), _) => match stop {

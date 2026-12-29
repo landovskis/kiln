@@ -79,13 +79,13 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, check, no_action, completed, unlisted_issues })
 }
 
-/// The row for one of the merge loop's open stops. No page shows more of it, so it links nowhere and names the command.
+/// The row for one of the merge loop's open stops. No page shows more of it, so it links nowhere and says where the way to close it is.
 fn merge_stop_row(stop: &StopRow) -> AttentionRow {
     AttentionRow {
         key: None,
         title: if stop.repo.is_empty() { "Merging is stopped".into() } else { format!("Merging is stopped in {}", stop.repo) },
         detail: format!("Stopped at {}: {}", stop.step, stop.reason),
-        link: Link { label: "Put it right, then run: kiln-runtime merge clear --config <kiln.toml>".into(), href: String::new() },
+        link: Link { label: r#"Put it right, then close the stop in Kiln's database (docs/coordinator.md, "Clearing a stop")"#.into(), href: String::new() },
     }
 }
 
@@ -223,7 +223,10 @@ mod tests {
             (check[0].key.as_deref(), check[0].title.as_str(), check[0].detail.as_str()),
             (None, "Merging is stopped", "Stopped at deploy: deploy pending")
         );
-        assert_eq!((check[0].link.label.as_str(), check[0].link.href.as_str()), ("Put it right, then run: kiln-runtime merge clear --config <kiln.toml>", ""));
+        assert_eq!(
+            (check[0].link.label.as_str(), check[0].link.href.as_str()),
+            (r#"Put it right, then close the stop in Kiln's database (docs/coordinator.md, "Clearing a stop")"#, "")
+        );
         db.execute("UPDATE merge_stops SET cleared_at = 20", []).unwrap();
         assert_eq!(body(&app(&dir)).check, vec![]);
     }

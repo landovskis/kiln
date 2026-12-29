@@ -103,12 +103,10 @@ pub struct WorkItemText {
     pub comments: Vec<Comment>,
 }
 
-/// Reads work items for a station. Read methods only: the triage commands write nothing to the tracker.
+/// Reads work items for a station. Read methods only.
 pub trait WorkItemReader {
     /// One work item by its identifier (for example `ABC-12`), with every comment.
     fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError>;
-    /// The most recently created `limit` work items of the team (by name) that carry at least one of `labels`, newest first.
-    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<WorkItemText>, SourceError>;
 }
 
 /// A work item in the working state, with what the in-flight count needs.
@@ -196,9 +194,6 @@ mod tests {
     impl WorkItemReader for Memory {
         fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError> {
             Err(not_found(identifier))
-        }
-        fn recent_with_labels(&self, _team: &str, _labels: &[String], _limit: usize) -> Result<Vec<WorkItemText>, SourceError> {
-            Ok(Vec::new())
         }
     }
     impl QueueSource for Memory {

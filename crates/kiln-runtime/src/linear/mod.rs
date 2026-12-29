@@ -233,38 +233,6 @@ impl IssueReader for LinearClient {
             None => Err(SourceError::Malformed(format!("issue {identifier} was not found"))),
         }
     }
-
-    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError> {
-        let mut issues = Vec::new();
-        if limit == 0 {
-            return Ok(issues);
-        }
-        let size = limit.min(PAGE as usize);
-        let query = format!(
-            "query($team: String!, $labels: [String!], $after: String) {{ \
-             issues(first: {size}, after: $after, orderBy: createdAt, filter: {{ team: {{ name: {{ eq: $team }} }}, labels: {{ name: {{ in: $labels }} }} }}) {{ \
-             nodes {{ {TEXT_FIELDS} comments(first: {PAGE}) {{ {COMMENT_FIELDS} }} }} pageInfo {{ hasNextPage endCursor }} }} }}"
-        );
-        let mut after: Option<String> = None;
-        for pages in 1.. {
-            let data = self.query(&query, json!({ "team": team, "labels": labels, "after": after }))?;
-            let page = data.get("issues").ok_or_else(|| missing("issues"))?;
-            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))? {
-                if issues.len() == limit {
-                    return Ok(issues);
-                }
-                issues.push(self.issue_text(node)?);
-            }
-            if issues.len() == limit {
-                return Ok(issues);
-            }
-            match next_cursor(page, after.as_deref(), pages)? {
-                Some(c) => after = Some(c),
-                None => break,
-            }
-        }
-        Ok(issues)
-    }
 }
 
 impl LinearClient {
@@ -914,43 +882,5 @@ mod tests {
         assert_eq!(client(url).work_item("CLM-7").unwrap().description, "");
         let url = serve(|_, _| (200, json!({"data": {"issue": null}}).to_string()));
         assert!(matches!(client(url).work_item("CLM-404"), Err(SourceError::Malformed(m)) if m.contains("CLM-404")));
-    }
-
-    #[test]
-    fn recent_issues_with_the_labels_are_paged_and_cut_at_the_limit() {
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = calls.clone();
-        let url = serve(move |_, req| {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let query = req["query"].as_str().unwrap();
-            assert!(query.trim_start().starts_with("query") && !query.contains("mutation"), "{query}");
-            assert!(
-                query.contains("orderBy: createdAt") && query.contains("labels: { name: { in: $labels } }") && query.contains("team: { name: { eq: $team } }"),
-                "{query}"
-            );
-            let vars = &req["variables"];
-            assert_eq!((vars["team"].as_str(), &vars["labels"]), (Some("Cityloom"), &json!(["a", "b", "c"])));
-            let page = |from: usize, next: Option<&str>| {
-                let nodes: Vec<Value> = (from..from + 2).map(|n| text_node(n, &["a"], one_page(vec![comment(n)]))).collect();
-                json!({"data": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}}}})
-            };
-            let answer = match vars["after"].as_str() {
-                None => page(10, Some("p1")),
-                Some("p1") => page(8, Some("p2")),
-                other => panic!("a third page was asked for ({other:?}): the limit was reached"),
-            };
-            (200, answer.to_string())
-        });
-        let issues = client(url).recent_with_labels("Cityloom", &["a".into(), "b".into(), "c".into()], 3).unwrap();
-        let ids: Vec<&str> = issues.iter().map(|i| i.identifier.as_str()).collect();
-        assert_eq!(ids, ["CLM-10", "CLM-11", "CLM-8"]);
-        assert_eq!(issues[0].comments.len(), 1);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn a_limit_of_zero_asks_for_nothing() {
-        let url = serve(|_, _| panic!("no request is made for a limit of 0"));
-        assert!(client(url).recent_with_labels("Cityloom", &["a".into()], 0).unwrap().is_empty());
     }
 }

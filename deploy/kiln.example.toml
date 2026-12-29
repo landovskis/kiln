@@ -95,24 +95,24 @@ paused = false
 # model = "claude-opus-5"
 # timeout_seconds = 3600
 
-# The deploy loop. Optional: `kiln-runtime deploy once --apply` and the daemon act only when enabled is true here.
+# The deploy loop. Optional: the daemon runs it only when enabled is true here.
 # [deploy]
 # Leave out, or false, to keep the loop off.
 # enabled = true
 
-# The intake loop. Optional: `kiln-runtime intake once` is live by default and refuses unless enabled is true here. It triages
+# The intake loop. Optional: the daemon runs it only when enabled is true here. It triages
 # only: a feasible work item waits in the working state for the plan loop.
 # [intake]
 # Leave out, or false, to keep the loop off.
 # enabled = true
 
-# The plan loop. Optional, switched apart from intake: `kiln-runtime plan once` is live by default and refuses unless enabled is
+# The plan loop. Optional, switched apart from intake: the daemon runs it only when enabled is
 # true here. It plans what intake left feasible; with intake on and this off, feasible work items wait unplanned.
 # [plan]
 # Leave out, or false, to keep the loop off.
 # enabled = true
 
-# The merge loop. Optional, and every key has a default: `kiln-runtime merge once` is live by default and refuses unless
+# The merge loop. Optional, and every key has a default: the daemon runs it only when
 # enabled is true here.
 # [merge]
 # Leave out, or false, to keep the loop off.
@@ -122,8 +122,8 @@ paused = false
 # How long the batch's test run may take, in minutes. Default 180.
 # test_timeout_minutes = 180
 
-# The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln-runtime implement once` is live by
-# default and refuses unless enabled is true here, and the
+# The implement loop (the docs, tests and code flows). Optional, and every key has a default: the daemon runs it
+# only when enabled is true here and the
 # sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees are found from it, and the gates read CI's rules there; the gates and scripts are in factory_dir). The loop also reads
 # rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
 # the factory's config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
@@ -182,7 +182,7 @@ paused = false
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
 # The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
-# or [ideate] is enabled; `daemon check` reports a missing table or a bad setting. The three secret files must be regular, not empty and
+# or [ideate] is enabled; a live daemon refuses the loops that make sandboxes while the table is missing or bad. The three secret files must be regular, not empty and
 # usable by their owner only (mode 0600 or 0400). Paths are absolute, or start with ~/.
 # [sandbox]
 # The toolchain image every sandbox runs, built by crates/kiln-runtime/sandbox/build-image.sh. Default "kiln-toolchain:3".
@@ -210,7 +210,7 @@ paused = false
 # role; the connection limit is the one that holds.
 # db_statement_timeout_secs = 600
 
-# The daemon (`kiln-runtime daemon`) that runs the enabled loops. Optional, and every key has a default; a bad key
+# The daemon (`kiln-runtime`) that runs the enabled loops. Optional, and every key has a default; a bad key
 # stops the daemon from starting. All times are in seconds.
 # [daemon]
 # How often every loop runs even when no webhook arrived. Default 600.
