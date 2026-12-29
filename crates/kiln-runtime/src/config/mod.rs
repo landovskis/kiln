@@ -712,8 +712,8 @@ fn text_list(config: &Value, path: &str, problems: &mut Vec<String>) -> Vec<Stri
 }
 
 /// Reads `[runner]`: one problem per missing or bad key, whatever the others hold.
-/// `[runner]`. `paired` is the source clone and remote of a `[workspace]` repository, which then take the place of
-/// `source_repo` and `source_remote`: those two are neither needed nor read.
+/// `paired` is the source clone and remote of a `[workspace]` repository, which then take the place of `source_repo` and
+/// `source_remote`: those two are neither needed nor read.
 fn parse_runner(section: Option<&toml::Value>, paired: Option<(PathBuf, String)>) -> Result<RunnerConfig, Vec<String>> {
     let mut problems = Vec::new();
     let empty = toml::Table::new();
@@ -1862,7 +1862,7 @@ pub fn ignored_runner_keys(kiln_toml: &Path) -> Vec<String> {
     let Some(raw) = std::fs::read_to_string(kiln_toml).ok().and_then(|s| toml::from_str::<RawToml>(&s).ok()) else {
         return Vec::new();
     };
-    let Some(runner) = raw.workspace.as_ref().and_then(|_| raw.runner.as_ref()) else {
+    let Some(runner) = raw.workspace.as_ref().and(raw.runner.as_ref()) else {
         return Vec::new();
     };
     ["source_repo", "source_remote"]
@@ -3581,5 +3581,16 @@ mod tests {
     fn without_a_workspace_no_source_key_is_ignored() {
         let (dir, token) = setup();
         assert!(ignored_runner_keys(&toml_for(dir.path(), &runner_toml(&token, GOOD_RUNNER))).is_empty());
+    }
+
+    #[test]
+    fn the_source_remote_is_spelled_as_the_configuration_spells_the_repository() {
+        let (dir, token) = setup();
+        let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, "", "");
+        fs::create_dir_all(ws.join("o/app/main")).unwrap();
+        let cfg = load(&ws.join("o/app/main"), &path).expect("loads");
+        let runner = cfg.runner().unwrap();
+        assert_eq!(runner.source_remote, "https://github.com/O/App.git");
+        assert_eq!(runner.source_repo, ws.join("O/App/source"));
     }
 }
