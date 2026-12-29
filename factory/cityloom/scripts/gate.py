@@ -72,12 +72,23 @@ no `as`, no braces); so nothing a test can leave behind or bring in: no helper f
 macro, `extern` or type in a module, no such item and no `use` in the body of a test, no attribute but `cfg(test)`, what a
 test is (`test`, `wasm_bindgen_test`, `tokio::test`, `should_panic`, `ignore`) and the lint ones (`allow`, `warn`, `deny`,
 `expect`, `rustfmt::skip`): `macro_use`, `macro_export`, `path`, `derive`, `no_mangle`, `cfg(any())` and the like are
-refused, raw (`r#`) or not. In a module that exists (and at the top of a whole test file) only a new test or a new module
+refused, raw (`r#`) or not. A test may call only std's value macros (`assert*`, `debug_assert*`, `vec`, `format`, `panic`,
+`matches`, `write`, `writeln`, `print*`, `eprint*`, `unreachable`, `unimplemented`, `todo`; `std::`, `core::` or `alloc::`
+paths allowed): `include!` reads a file the gate never does, and any other macro, a product's included, can expand to an
+impl; so `include_str!`, `env!`, `concat!`, `dbg!` and the like are refused too (the cost: a test reads a fixture through
+`std::fs`, not at compile time). A file that is not text is judged without reading it: one added to a test folder is an
+addition, one there changed or removed, one elsewhere, and a Rust file that is not UTF-8, are refused. In a module that exists (and at the top of a whole test file) only a new test or a new module
 may be added, and its name may not occur in the file's code (not its comments or strings): a helper there could shadow
 what the old tests call (`use super::*`), and in the code under test only a new module may be added. The cost: a new test
 calls the product's code (by `crate::` paths) and std's, and brings no helper of its own; a test that needs one goes to a
 person. A `#[cfg(test)]` counts as test code only on an item (`rust_text.test_items(items_only=True)`: here, never on a
 statement, expression or field); `resolved` and the faults read it as code of any kind, to the end of its block.
+
+Known residual risks of the tests gate (rules 1 and 2), which no text reading closes: a macro's expansion is judged only by
+the whitelist of macros above; new tests run in the same process as the old ones (the environment, the working folder,
+statics, files, `std::panic::set_hook`), and the per-test results of rule 3 catch only an old test whose result is missing
+or failing; and a new test that reads the product's own source can "catch" every fault without testing any behaviour, which
+the proof by faults (`_prove_native`) must account for.
 Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
 passes built as the green gate builds it (`--config=ci`), none of the base's is gone or newly ignored, a new one that is
 ignored or did not run fails, and `scripts/ci/bazel_complete.py`, `just format-check` and the version line (the base's)
@@ -384,7 +395,7 @@ def test_code(src: str, whole: bool) -> List[CodeItem]:
     def split(a: int, b: int, chain: Tuple[str, ...]) -> None:
         pos = a
         while True:
-            while pos < b and src[pos].isspace():
+            while pos < b and (src[pos].isspace() or src[pos] == "\ufeff"):  # a byte order mark is no code
                 pos += 1
             if pos >= b:
                 return
@@ -400,7 +411,7 @@ def test_code(src: str, whole: bool) -> List[CodeItem]:
             elif _is_test_function(text):
                 named = re.search(r"\bfn\s+(\w+)", text)
                 items.append(CodeItem(chain, text, "test", tuple(attributes), named.group(1) if named else ""))
-            elif text not in ("", ";"):
+            elif _code_text(text).strip() not in ("", ";"):  # a comment alone, or a `;` after a `}`, is no item
                 items.append(CodeItem(chain, text, "other", tuple(attributes)))
             pos = max(end, pos + 1)
 
@@ -413,22 +424,34 @@ def test_code(src: str, whole: bool) -> List[CodeItem]:
 # and `cfg(test)` alone. Any other (`macro_use`, `macro_export`, `path`, `derive`, `no_mangle`, `no_implicit_prelude`,
 # `cfg(any())`, `cfg_attr`, a proc-macro's) can reach beyond the item or switch it off.
 _PLAIN_ATTRIBUTES = {
-    "test", "wasm_bindgen_test", "wasm_bindgen_test::wasm_bindgen_test", "tokio::test", "should_panic", "ignore", "allow",
-    "warn", "deny", "expect", "rustfmt::skip",
+    "test", "wasm_bindgen_test", "wasm_bindgen_test::wasm_bindgen_test", "tokio::test", "sqlx::test", "should_panic",
+    "ignore", "track_caller", "allow", "warn", "deny", "expect", "rustfmt::skip",
 }  # fmt: skip
-_ATTRIBUTE = re.compile(r"#\s*!?\s*\[\s*([\w:]+)")
+_ATTRIBUTE = re.compile(r"#\s*!?\s*\[\s*(?:r#)?([\w:]+)")
 # What defines something that outlives the code that defines it, or a name that code can come to mean: in the body of an
 # added test none of it is allowed, nor an item (`fn`, `struct`, `use`, … local to the body).
 _BEYOND = re.compile(
-    r"(?<![\w'])(impl|trait|macro_rules|macro|extern|union|struct|enum|type|use|mod|static|const)(?![\w'])|\bfn\s+\w"
+    r"(?<![\w'#])(impl|trait|macro_rules|macro|extern|union|struct|enum|type|use|mod|static|const)(?![\w'])|(?<![\w#])(fn)\s+\w"
 )
+# A call of a macro (`name!`, `std::name!`, however it is spaced), but for a keyword before a `!` that is a negation.
+_MACRO_CALL = re.compile(r"((?:(?:r#)?[A-Za-z_]\w*\s*::\s*)*(?:r#)?[A-Za-z_]\w*)\s*!\s*[(\[{]")
+_NEGATED_AFTER = {
+    "if", "while", "return", "match", "else", "in", "break", "continue", "let", "as", "move", "loop", "for", "mut", "ref",
+    "yield", "await", "unsafe", "async", "where", "impl", "dyn",
+}  # fmt: skip
+# The macros an added test may call: std's, which only compute a value or panic. Any other (`include!` reads a file the gate
+# does not, `env!`, a product's own) can expand to an item, an impl included.
+_VALUE_MACROS = {
+    "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne", "vec", "format", "panic",
+    "matches", "write", "writeln", "print", "println", "eprint", "eprintln", "unreachable", "unimplemented", "todo",
+}  # fmt: skip
 # The one item that may stand in added test code besides a test and a module: `use` of one explicit path.
 _PLAIN_USE = re.compile(r"use\s+(?:crate|self|super|std|core|alloc|[A-Za-z_]\w*)(?:\s*::\s*[A-Za-z_]\w*)*\s*;?")
 
 
 def _code_text(src: str) -> str:
-    """The code of `src` alone (a raw identifier as its plain one), the rest blanked: comments and strings say nothing."""
-    return "".join(c if m else " " for c, m in zip(src, code_mask(src))).replace("r#", "")
+    """The code of `src` alone, the rest blanked: comments and strings say nothing. A raw identifier stays as written."""
+    return "".join(c if m else " " for c, m in zip(src, code_mask(src)))
 
 
 def _code_words(src: str) -> set:
@@ -452,7 +475,7 @@ def _attributes_of(text: str) -> List[str]:
 def _odd_cfg(attributes: Tuple[str, ...]) -> Optional[str]:
     """The first attribute that is a `cfg` or `cfg_attr` and not plain `#[cfg(test)]`: it can switch the item off."""
     for attribute in attributes:
-        code = _code_text(attribute)
+        code = _code_text(attribute).replace("r#", "")  # a name is the same raw
         found = re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\((.*)\)\s*\]", code, re.S)
         if found and found.group(1).strip() == "test":
             continue
@@ -466,6 +489,7 @@ def _not_plain(item: CodeItem) -> Optional[str]:
     (a module is judged by its header alone, each of its items by its own), anything in the body of a test that defines
     something (`_BEYOND`), an item that is neither a test, a module nor `use` of an explicit path."""
     for attribute in _attributes_of(item.text):
+        attribute = attribute.replace("r#", "")
         named = _ATTRIBUTE.match(attribute).group(1)
         if named == "cfg" and re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]", attribute):
             continue
@@ -476,7 +500,16 @@ def _not_plain(item: CodeItem) -> Optional[str]:
         body = re.search(r"\bfn\s+\w+", code)
         found = _BEYOND.search(code, body.end() if body else 0)
         if found:
-            return f"defines something (`{_squash(found.group(0))}`), and the body of a new test may not: it could change what an old test calls"
+            return f"defines something (`{found.group(1) or found.group(2)}`), and the body of a new test may not: it could change what an old test calls"
+        for call in _MACRO_CALL.finditer(code, body.end() if body else 0):
+            parts = [re.sub(r"\s+", "", part) for part in call.group(1).split("::")]
+            if len(parts) == 1 and parts[0] in _NEGATED_AFTER:
+                continue  # `if !(…)`
+            std = len(parts) == 1 or parts[0] in ("std", "core", "alloc")
+            if parts[-1] in _VALUE_MACROS and std and not any(part.startswith("r#") for part in parts):
+                continue
+            called = "::".join(parts)
+            return f"calls `{called}!`, and a new test may call only std's value macros ({', '.join(sorted(_VALUE_MACROS))}): another can expand to anything"
     elif item.kind == "other":
         bare = re.sub(r"#\s*!?\s*\[[^\]]*\]", "", code).strip()
         if not _PLAIN_USE.fullmatch(bare):
@@ -489,8 +522,7 @@ def _added_problem(
 ) -> Optional[str]:
     """What is wrong with an item the head adds to a file, or None. In a new file (`new_file`) it stands in no module
     that exists; otherwise `existing` holds the chains of the modules of the base (the file's own level when `whole`), and
-    `base` is the file's text there and `tests` the names of its tests (a test of one of those names is the old one,
-    changed: said elsewhere)."""
+    `base` is the file's text there and `tests` the (module, name) of its tests (a test of one of those is the old one, changed: said elsewhere)."""
     shown = f"{path}: `{_squash(item.text)[:60]}`"
     odd = _odd_cfg(item.attributes)
     if odd:
@@ -504,7 +536,7 @@ def _added_problem(
             return f"{shown} is added to the code under test, and only a new module may be"
         elif item.chain in existing and item.kind not in ("test", "mod"):
             return f"{shown} is added to a test module that exists, where only new tests may be: put it in a new module or file"
-        elif item.chain in existing and named and item.name not in tests:
+        elif item.chain in existing and named and (item.chain, item.name) not in tests:
             return f"{shown} is a test named as the file already names something: in a module that exists it could replace a name"
     why = _not_plain(item)
     return f"{shown} {why}" if why else None
@@ -530,7 +562,7 @@ def _kept_items(path: str, before: str, after: str, whole: bool) -> List[str]:
         else:
             problems.append(f"{path}: the existing test helper `{_squash(item.text)[:60]}` is changed or gone")
     had = Counter((i.chain, i.text) for i in old)
-    tests = frozenset(i.name for i in old if i.kind == "test")
+    tests = frozenset((i.chain, i.name) for i in old if i.kind == "test")
     # The modules of the base, where only tests may be added: the file's own level is one when it is all test code.
     existing = {i.chain + (_squash(i.text),) for i in old if i.kind == "mod" and i.text.endswith("{")} | ({()} if whole else set())
     for item in new:
@@ -1537,6 +1569,31 @@ class Gate:
             report.problems.append(f"{len(made)} entries: more than the {LIMITS['native']} faults a native test can be proved against")
         return report
 
+    def _binary_files(self, base: str, head: str, changed: List[str]) -> Tuple[List[str], List[str]]:
+        """The files that are not text, judged without reading them, and the changed paths that are text. A file added
+        to a test folder is an addition; a changed or removed one, one elsewhere, and a Rust file that is no text, are
+        not tests this gate can judge."""
+        problems, text = [], []
+        for path in sorted(changed):
+            had, before = self._blob(base, path)
+            has, after = self._blob(head, path)
+            if not ((had and before is None) or (has and after is None)):
+                text.append(path)
+            elif path.endswith(".rs"):
+                problems.append(f"{path}: a Rust file that is not UTF-8 text, which the gate cannot read")
+            elif path.startswith("tests/e2e/"):
+                problems.append(f"{path}: browser tests, which the tests flow cannot prove yet")
+            elif is_tests_flow_check(path):
+                problems.append(f"{path}: a check or what decides what one runs, which the tests flow may not change")
+            elif path.startswith("website/") or is_documentation(path):
+                problems.append(f"{path}: documentation, which the tests flow may not change")
+            elif is_test_file(path):
+                if had:
+                    problems.append(f"{path}: an existing test fixture is changed or gone")
+            else:
+                problems.append(f"{path}: a binary file, which is not a test, and the tests flow changes only tests")
+        return problems, text
+
     def _only_tests(self, base: str, head: str, changed: List[str]) -> List[str]:
         """Rule 1: every changed file is a test, or test code, or a module only tests declare. Nothing that decides what a
         check runs, no browser test (the flow cannot prove one yet), no documentation."""
@@ -1625,6 +1682,7 @@ class Gate:
         changed = self._changed(base, head)
 
         # Rules 1 and 2, from the history alone.
+        report.problems, changed = self._binary_files(base, head, changed)
         report.problems += self._only_tests(base, head, changed)
         report.problems += self._tests_kept(base, head, changed)
         if report.problems:
@@ -1665,9 +1723,19 @@ class Gate:
         except (OSError, UnicodeDecodeError, fl.SpecError) as why:
             raise Refused(f"the plan's faults: {why}") from None
 
+    def _blob(self, rev: str, path: str) -> Tuple[bool, Optional[str]]:
+        """Whether the file is there at `rev`, and its text: None when it is not UTF-8 text (or holds a NUL)."""
+        shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True)
+        if shown.returncode != 0:
+            return False, None
+        try:
+            return True, None if b"\0" in shown.stdout else shown.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            return True, None
+
     def _show(self, rev: str, path: str) -> Optional[str]:
-        shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
-        return shown.stdout if shown.returncode == 0 else None
+        """The text of a file at `rev`; None when it is not there, or not text (`_blob` tells which)."""
+        return self._blob(rev, path)[1]
 
     def _exact(self, rev: str, path: str) -> Optional[str]:
         """As `_show`, but the blob as it is: UTF-8 whatever the locale, and no line ending translated."""

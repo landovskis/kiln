@@ -1486,28 +1486,71 @@ def test_tests_fails_a_macro_in_a_new_file_a_declaration_brings_in(repo: Repo, t
     assert any(p.startswith("crates/x/src/zq.rs: `macro_rules!") for p in problems), problems
 
 
+_NOT_PLAIN = "is not a test, a module or `use` of one explicit path: new tests call the product's code and std's, and bring no helpers"
+_BEYOND = "and the body of a new test may not: it could change what an old test calls"
+_ATTR = "which can reach beyond it: only `#[cfg(test)]` and what a test is may"
+
+
 @pytest.mark.parametrize(
-    "added",
+    ("added", "shown", "why"),
     [
-        "mod extra {\n    impl Probe {\n        fn value(&self) -> u32 {\n            2\n        }\n    }\n\n    #[test]\n    fn t() {}\n}\n",
-        "mod extra {\n    trait Shadow {}\n\n    #[test]\n    fn t() {}\n}\n",
-        "mod extra {\n    #[test]\n    fn t() {\n        impl Probe {\n            fn value(&self) -> u32 {\n                2\n            }\n        }\n    }\n}\n",
-        "mod extra {\n    #[test]\n    fn t() {\n        macro_rules! m {\n            () => {};\n        }\n    }\n}\n",
-        "mod extra {\n    #[test]\n    fn t() {\n        fn local() {}\n    }\n}\n",
-        "mod extra {\n    #[test]\n    fn t() {\n        use std::fmt::Write as _;\n    }\n}\n",
-        "mod extra {\n    use super::*;\n\n    #[test]\n    fn t() {}\n}\n",
-        "mod extra {\n    use crate::one as two;\n\n    #[test]\n    fn t() {}\n}\n",
-        "mod extra {\n    const N: u32 = 1;\n\n    #[test]\n    fn t() {}\n}\n",
-        "mod extra {\n    fn helper_two() {}\n\n    #[test]\n    fn t() {}\n}\n",
-        "mod extra {\n    #[derive(Clone)]\n    struct S;\n\n    #[test]\n    fn t() {}\n}\n",
-        "mod extra {\n    #[no_mangle]\n    #[test]\n    fn t() {}\n}\n",
-        "mod extra {\n    #![no_implicit_prelude]\n\n    #[test]\n    fn t() {}\n}\n",
-        "#[r#cfg(any())]\nmod extra {\n    #[test]\n    fn t() {}\n}\n",
+        (
+            "mod extra {\n    impl Probe {\n        fn value(&self) -> u32 {\n            2\n        }\n    }\n\n    #[test]\n    fn t() {}\n}\n",
+            "`impl Probe { fn value(&self) -> u32 { 2 } }`",
+            _NOT_PLAIN,
+        ),
+        ("mod extra {\n    trait Shadow {}\n\n    #[test]\n    fn t() {}\n}\n", "`trait Shadow {}`", _NOT_PLAIN),
+        (
+            "mod extra {\n    #[test]\n    fn t() {\n        impl Probe {\n            fn value(&self) -> u32 {\n                2\n            }\n        }\n    }\n}\n",
+            "`#[test] fn t() { impl Probe { fn value(&self) -> u32 { 2 } }`",
+            f"defines something (`impl`), {_BEYOND}",
+        ),
+        (
+            "mod extra {\n    #[test]\n    fn t() {\n        macro_rules! m {\n            () => {};\n        }\n    }\n}\n",
+            "`#[test] fn t() { macro_rules! m { () => {}; } }`",
+            f"defines something (`macro_rules`), {_BEYOND}",
+        ),
+        (
+            "mod extra {\n    #[test]\n    fn t() {\n        fn local() {}\n    }\n}\n",
+            "`#[test] fn t() { fn local() {} }`",
+            f"defines something (`fn`), {_BEYOND}",
+        ),
+        (
+            "mod extra {\n    #[test]\n    fn t() {\n        use std::fmt::Write as _;\n    }\n}\n",
+            "`#[test] fn t() { use std::fmt::Write as _; }`",
+            f"defines something (`use`), {_BEYOND}",
+        ),
+        ("mod extra {\n    use super::*;\n\n    #[test]\n    fn t() {}\n}\n", "`use super::*;`", _NOT_PLAIN),
+        ("mod extra {\n    use crate::one as two;\n\n    #[test]\n    fn t() {}\n}\n", "`use crate::one as two;`", _NOT_PLAIN),
+        ("mod extra {\n    const N: u32 = 1;\n\n    #[test]\n    fn t() {}\n}\n", "`const N: u32 = 1;`", _NOT_PLAIN),
+        ("mod extra {\n    fn helper_two() {}\n\n    #[test]\n    fn t() {}\n}\n", "`fn helper_two() {}`", _NOT_PLAIN),
+        (
+            "mod extra {\n    #[derive(Clone)]\n    struct S;\n\n    #[test]\n    fn t() {}\n}\n",
+            "`#[derive(Clone)] struct S;`",
+            f"carries `#[derive(Clone)]`, {_ATTR}",
+        ),
+        (
+            "mod extra {\n    #[no_mangle]\n    #[test]\n    fn t() {}\n}\n",
+            "`#[no_mangle] #[test] fn t() {}`",
+            f"carries `#[no_mangle]`, {_ATTR}",
+        ),
+        (
+            "mod extra {\n    #![no_implicit_prelude]\n\n    #[test]\n    fn t() {}\n}\n",
+            "`#![no_implicit_prelude] #[test] fn t() {}`",
+            f"carries `#![no_implicit_prelude]`, {_ATTR}",
+        ),
+        (
+            "#[r#cfg(any())]\nmod extra {\n    #[test]\n    fn t() {}\n}\n",
+            "`#[r#cfg(any())] mod extra {`",
+            "is added to the test code under `#[r#cfg(any())]`, which may switch it off",
+        ),
     ],
 )
-def test_tests_fails_added_tests_that_define_something_beyond_themselves(repo: Repo, tests_bazel: BranchBazel, added: str) -> None:
+def test_tests_fails_added_tests_that_define_something_beyond_themselves(
+    repo: Repo, tests_bazel: BranchBazel, added: str, shown: str, why: str
+) -> None:
     problems = supported(repo, tests_bazel, {"crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"] + "\n" + added})
-    assert problems != [] and problems != [UNPROVED], added
+    assert problems == [f"crates/x/src/tests.rs: {shown} {why}"]
 
 
 def test_tests_names_what_a_new_test_may_not_do(repo: Repo, tests_bazel: BranchBazel) -> None:
@@ -1552,3 +1595,115 @@ def test_resolved_holds_a_cfg_test_statement_as_test_code(repo: Repo) -> None:
 def test_gate_items_for_resolved_still_hold_a_field(repo: Repo) -> None:
     src = "struct S {\n    a: u32,\n    #[cfg(test)]\n    seen: u32,\n}\n\nimpl S {\n    fn n() {}\n}\n"
     assert gate.items_for_tests(src) == ["#[cfg(test)]\n    seen: u32,\n"]
+
+
+# A macro can expand to anything: in added tests only std's value macros are called (`include!` brings in a file the gate
+# never reads, and a product macro can expand to an impl).
+EVIL = "{\n    #[allow(non_local_definitions)]\n    impl crate::Probe {\n        pub fn value(&self) -> u32 {\n            2\n        }\n    }\n}\n"
+
+
+def added_test_in_new_module(body: str) -> dict[str, str | None]:
+    return {"crates/x/src/lib.rs": HELPED + "\n#[cfg(test)]\nmod zq_new {\n    #[test]\n    fn added() {\n        " + body + "\n    }\n}\n"}
+
+
+def test_tests_fails_an_include_of_a_file_the_branch_adds(repo: Repo, tests_bazel: BranchBazel) -> None:
+    head = {**added_test_in_new_module('include!("../tests/data/evil.txt");'), "crates/x/tests/data/evil.txt": EVIL}
+    problems = supported(repo, tests_bazel, head)
+    assert len(problems) == 1 and "calls `include!`" in problems[0] and "std's value macros" in problems[0], problems
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'include_str!("../tests/data/golden.txt");',
+        'include_bytes!("../tests/data/golden.txt");',
+        'let _ = env!("HOME");',
+        'r#include!("x");',
+        'include !("x");',
+        'std::include!("x");',
+        'assert_eq!(1, include!("x"));',
+        "product_macro!();",
+        "dbg!(1);",
+        'format!("{}", concat!("a", "b"));',
+        "thing![1];",
+        "thing! { }",
+    ],
+)
+def test_tests_fails_a_macro_that_is_not_a_value_macro_of_std(repo: Repo, tests_bazel: BranchBazel, call: str) -> None:
+    problems = supported(repo, tests_bazel, added_test_in_new_module(call))
+    assert len(problems) == 1 and "std's value macros" in problems[0], problems
+
+
+def test_tests_allows_value_macros_and_things_that_only_look_like_calls(repo: Repo, tests_bazel: BranchBazel) -> None:
+    body = (
+        'let v = vec![1, 2];\n        assert_eq!(v.len(), 2);\n        assert!(!(v.is_empty()), "empty");\n'
+        '        assert_ne!(format!("{}", 1), String::new());\n        if !(v.len() != (3)) {\n            panic!("no");\n        }\n'
+        '        let r#type = 1;\n        assert!(matches!(r#type, 1));\n        std::println!("{r#type}");'
+    )
+    assert supported(repo, tests_bazel, added_test_in_new_module(body)) == [UNPROVED]
+
+
+def test_tests_takes_an_old_tests_name_as_old_only_in_its_own_module(repo: Repo, tests_bazel: BranchBazel) -> None:
+    base = HELPED + (
+        "\n#[cfg(test)]\nmod a {\n    #[test]\n    fn setup() {\n        super::one();\n    }\n}\n"
+        "\n#[cfg(test)]\nmod b {\n    use super::*;\n\n    #[test]\n    fn old_b() {\n        assert_eq!(one(), 1);\n    }\n}\n"
+    )
+    head = base.replace("    #[test]\n    fn old_b", "    #[test]\n    fn setup() {}\n\n    #[test]\n    fn old_b")
+    run = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {"crates/x/src/lib.rs": head}, {**BASE_FILES, "crates/x/src/lib.rs": base})
+    assert len(run.problems) == 1 and "is a test named as the file already names something" in run.problems[0], run.problems
+
+
+def test_tests_allows_value_attributes_a_bom_and_a_trailing_comment(repo: Repo, tests_bazel: BranchBazel) -> None:
+    head = {
+        "crates/x/tests/it.rs": "\ufeff// the tests\n#[sqlx::test]\nfn db() {}\n\n#[track_caller]\n#[test]\nfn t() {}\n// end\n",
+        "crates/x/tests/only_a_comment.rs": "// nothing yet\n",
+    }
+    assert supported(repo, tests_bazel, head) == [UNPROVED]
+
+
+# Files that are not text: judged without reading them, never a traceback.
+PNG = b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x01"
+
+
+def with_bytes(repo: Repo, bazel: FakeBazel, base: dict[str, bytes], head: dict[str, bytes | None]) -> gate.Report:
+    for name, data in base.items():
+        (repo.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo.root / name).write_bytes(data)
+    first = commit_fake(repo, OLD, {**BASE_FILES, **SUPPORTED})
+    for name, data in head.items():
+        if data is None:
+            (repo.root / name).unlink()
+        else:
+            (repo.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo.root / name).write_bytes(data)
+    commit_fake(repo, NEW_PASSING)
+    return gate.Gate(repo.root, runner=bazel).tests(first, faults_file(repo))
+
+
+def test_tests_allows_a_binary_file_added_to_a_test_folder(repo: Repo, tests_bazel: BranchBazel) -> None:
+    assert with_bytes(repo, tests_bazel, {}, {"crates/x/tests/data/pic.png": PNG}).problems == [UNPROVED]
+
+
+@pytest.mark.parametrize("head", [b"changed", None])
+def test_tests_fails_a_binary_test_fixture_that_is_changed_or_gone(repo: Repo, tests_bazel: BranchBazel, head: bytes | None) -> None:
+    report = with_bytes(repo, tests_bazel, {"crates/x/tests/data/pic.png": PNG}, {"crates/x/tests/data/pic.png": head})
+    assert report.problems == ["crates/x/tests/data/pic.png: an existing test fixture is changed or gone"]
+
+
+def test_tests_fails_a_binary_file_that_is_no_test_or_is_a_browser_one(repo: Repo, tests_bazel: BranchBazel) -> None:
+    report = with_bytes(repo, tests_bazel, {}, {"crates/x/data/pic.png": PNG, "tests/e2e/fixtures/pic.png": PNG, "web/pic.png": PNG})
+    assert report.problems == [
+        "crates/x/data/pic.png: a binary file, which is not a test, and the tests flow changes only tests",
+        "tests/e2e/fixtures/pic.png: browser tests, which the tests flow cannot prove yet",
+        "web/pic.png: a binary file, which is not a test, and the tests flow changes only tests",
+    ]
+
+
+def test_tests_fails_a_rust_file_that_is_not_text(repo: Repo, tests_bazel: BranchBazel) -> None:
+    report = with_bytes(
+        repo, tests_bazel, {}, {"crates/x/tests/bad.rs": b"#[test]\nfn t() {}\n\xff\xfe", "crates/x/src/tests.rs": b"\x00\x01"}
+    )
+    assert report.problems == [
+        "crates/x/src/tests.rs: a Rust file that is not UTF-8 text, which the gate cannot read",
+        "crates/x/tests/bad.rs: a Rust file that is not UTF-8 text, which the gate cannot read",
+    ]
