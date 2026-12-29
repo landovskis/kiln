@@ -475,7 +475,7 @@ impl RunnerConfig {
     }
 }
 
-const STATIONS: [Station; 12] = [
+const STATIONS: [Station; 15] = [
     Station::Triage,
     Station::Planner,
     Station::TestWriter,
@@ -488,6 +488,9 @@ const STATIONS: [Station; 12] = [
     Station::ProductOwner,
     Station::Ideate,
     Station::Walkthrough,
+    Station::Feature,
+    Station::FeatureReview,
+    Station::Breakdown,
 ];
 
 /// The name a station goes by in `[runner.stations.<name>]`.
@@ -505,6 +508,9 @@ pub fn station_key(station: Station) -> &'static str {
         Station::ProductOwner => "product_owner",
         Station::Ideate => "ideate",
         Station::Walkthrough => "walkthrough",
+        Station::Feature => "feature",
+        Station::FeatureReview => "feature_review",
+        Station::Breakdown => "breakdown",
     }
 }
 
@@ -3366,6 +3372,25 @@ mod tests {
         assert_eq!(runner.for_station(Station::Reviewer), runner);
         let tw = runner_with("[runner.stations.test_writer]\nmemory = \"8g\"\n").expect("runner").for_station(Station::TestWriter);
         assert_eq!((tw.memory.as_str(), tw.model.as_str()), ("8g", "claude-sonnet-5-5"));
+    }
+
+    #[test]
+    fn the_feature_stations_take_overrides_under_their_own_names() {
+        let runner = runner_with(
+            "[runner.stations.feature]\nmodel = \"claude-opus-5\"\n[runner.stations.feature_review]\nmemory = \"8g\"\n[runner.stations.breakdown]\ntimeout_seconds = 900\n",
+        )
+        .expect("runner");
+        assert_eq!(runner.for_station(Station::Feature).model, "claude-opus-5");
+        assert_eq!(runner.for_station(Station::FeatureReview).memory, "8g");
+        assert_eq!(runner.for_station(Station::Breakdown).timeout_seconds, 900);
+        // The others, and the stations' own keys, are untouched.
+        assert_eq!(runner.for_station(Station::Feature).memory, "4g");
+        assert_eq!(runner.for_station(Station::Ideate), runner);
+        assert_eq!([Station::Feature, Station::FeatureReview, Station::Breakdown].map(station_key), ["feature", "feature_review", "breakdown"]);
+        // Every station has its own key.
+        let keys: std::collections::BTreeSet<_> = STATIONS.iter().map(|s| station_key(*s)).collect();
+        assert_eq!(keys.len(), STATIONS.len());
+        assert!(runner_with("[runner.stations.featurereview]\nmodel = \"m\"\n").is_err());
     }
 
     #[test]

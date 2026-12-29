@@ -1094,7 +1094,7 @@ deploy loops read them unchanged.
   the factory's `config.json`.
 - **Per-station runner overrides**: `[runner.stations.<station>]` with `model`, `memory` and `timeout_seconds`, for
   `triage`, `planner`, `test_writer`, `implement`, `writer`, `reviewer`, `capture`, `evidence_check`, `merge`,
-  `product_owner` and `walkthrough`. A station without one gets the shared `[runner]` values; the merge station is meant for Opus.
+  `product_owner`, `walkthrough`, `feature`, `feature_review` and `breakdown`. A station without one gets the shared `[runner]` values; the merge station is meant for Opus.
 - **`[notify]`**: who is told when a work item waits in `Plan Review`, `In Review` or `Handed Back` (see `deploy/kiln.example.toml`
   and "The delivery line").
 - **`Waiting`**: an issue that needs nothing from a person but is not ready (a gate or build still running, CI pending, the

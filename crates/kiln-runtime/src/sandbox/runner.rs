@@ -10,6 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::feature::answers as feature;
 use crate::gates::sandbox::{FETCH_TIMEOUT, NETWORK_SLACK, PROVISION_TIMEOUT};
 use crate::gates::warm_image::WARM_BUILD_TIME;
 use crate::ideate::proposals as ideate;
@@ -327,6 +328,9 @@ fn validator(station: Station, mode: StationMode) -> Option<Validator> {
         Station::Merge => Some(|v, raw| reply(v, raw, answers::parse_merge_station)),
         Station::Ideate => Some(|v, raw| reply(v, raw, ideate::parse_proposals)),
         Station::Walkthrough => Some(|v, raw| reply(v, raw, answers::parse_walkthrough)),
+        Station::Feature => Some(|v, raw| reply(v, raw, feature::parse_feature)),
+        Station::FeatureReview => Some(|v, raw| reply(v, raw, feature::parse_review)),
+        Station::Breakdown => Some(|v, raw| reply(v, raw, feature::parse_breakdown)),
         Station::Capture => None,
     }
 }
@@ -349,7 +353,10 @@ fn code_schema(station: Station, mode: StationMode) -> Option<&'static str> {
             | Station::EvidenceCheck
             | Station::Merge
             | Station::Ideate
-            | Station::Walkthrough,
+            | Station::Walkthrough
+            | Station::Feature
+            | Station::FeatureReview
+            | Station::Breakdown,
             StationMode::Default | StationMode::Red,
         ) => None,
     }
@@ -2219,6 +2226,18 @@ mod tests {
         assert!(ok(Station::Merge, r#"{"outcome":"fixed","commits":[],"reason":""}"#).is_err());
         assert!(ok(Station::Reviewer, r#"{"verdict":"pass"}"#).is_err());
 
+        // The feature stations: each takes its own answer only.
+        assert!(ok(Station::Feature, r#"{"questions":["Who?"]}"#).is_ok());
+        assert!(ok(Station::Feature, r#"{"questions":["Who?"],"ready":true}"#).is_err());
+        assert!(ok(Station::Feature, r#"{"verdict":"pass","findings":[]}"#).is_err());
+        assert!(ok(Station::FeatureReview, r#"{"verdict":"pass","findings":[]}"#).is_ok());
+        assert!(ok(Station::FeatureReview, r#"{"verdict":"findings","findings":[]}"#).is_err());
+        assert!(ok(Station::FeatureReview, r#"{"ready":true}"#).is_err());
+        let task = r#"{"title":"t","description":"d","acceptance":"a","independence":"i"}"#;
+        assert!(ok(Station::Breakdown, &format!(r#"{{"tasks":[{task}]}}"#)).is_ok());
+        assert!(ok(Station::Breakdown, r#"{"tasks":[]}"#).is_err());
+        assert!(ok(Station::Breakdown, r#"{"ready":true}"#).is_err());
+
         // The implementer: a done object or a dispute, nothing else.
         let done = format!(r#"{{"head":"{HEAD}","commits":["{HEAD} Make it pass"],"checks":"ok","notes":""}}"#);
         let dispute = r#"{"dispute":{"test":"t","asserts":"a","why":"w","should":"s"}}"#;
@@ -2244,6 +2263,16 @@ mod tests {
         assert!(ok_in(Station::TestWriter, StationMode::Default, &red).is_err(), "the default mode does not take a red answer");
         // The mode changes the test-writer's check only.
         assert!(ok_in(Station::Writer, StationMode::Red, &writer_done()).is_ok());
+    }
+
+    #[test]
+    fn the_feature_stations_have_a_validator_and_no_fixed_code_schema() {
+        // The feature stations' callers name their schema; `code_schema` leaves them to it, so any is not checked there.
+        for station in [Station::Feature, Station::FeatureReview, Station::Breakdown] {
+            assert_eq!(code_schema(station, StationMode::Default), None, "{station:?}");
+            assert_eq!(code_schema(station, StationMode::Red), None, "{station:?}");
+            assert!(validator(station, StationMode::Default).is_some(), "{station:?}");
+        }
     }
 
     #[test]
