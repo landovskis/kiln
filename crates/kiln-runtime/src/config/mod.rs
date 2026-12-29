@@ -223,10 +223,6 @@ impl Config {
     }
 
     /// The `[feature]` settings, or one problem per bad key.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the feature loop (a later task) is its first caller; the compiler then fails this expectation: remove it")
-    )]
     pub fn feature(&self) -> Result<&FeatureConfig, &[String]> {
         self.feature.as_ref().map_err(Vec::as_slice)
     }

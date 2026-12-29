@@ -69,6 +69,11 @@ impl<'a> NotifyEnv<'a> {
         }
     }
 
+    /// Whether [`on_wait`] hands the work item back for want of a person to tell, instead of leaving it to wait at `gate`.
+    pub(crate) fn hands_back(&self, gate: Gate) -> bool {
+        self.cfg.configured && gate != Gate::HandBack && self.cfg.person_for(gate).is_none()
+    }
+
     /// The notifications that failed since the last call, each a line for the pass's report.
     pub fn take_failures(&self) -> Vec<String> {
         std::mem::take(&mut self.failures.borrow_mut())
@@ -107,9 +112,10 @@ pub fn on_wait(env: &NotifyEnv, id: &str, gate: Gate) -> Result<(), String> {
     if !env.cfg.configured {
         return Ok(());
     }
-    let Some(person) = env.cfg.person_for(gate) else {
-        return if gate == Gate::HandBack { Ok(()) } else { hand_back_no_person(env, id) };
-    };
+    if env.hands_back(gate) {
+        return hand_back_no_person(env, id);
+    }
+    let Some(person) = env.cfg.person_for(gate) else { return Ok(()) };
     if let Err(why) = notify_person(env, id, gate, person) {
         env.failures.borrow_mut().push(why);
     }

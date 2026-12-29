@@ -2,7 +2,8 @@
 //! the step is comes from `rules`; this file reads the tracker, runs the station and writes.
 //!
 //! Every record is redacted, held to `[feature] max_record_chars`, and posted only when the work item, read again just
-//! before, does not hold it yet: a pass killed after any write resumes from the records and repeats none. Writes, in this
+//! before, is still in Ideating and does not hold it yet: a person's move made meanwhile stands, and a pass killed after any
+//! write resumes from the records and repeats none. Writes, in this
 //! order: the questions record, the move to Needs answers, the notification; a hand-back's record, the move to Handed
 //! Back, the notification.
 
@@ -12,7 +13,7 @@ use kiln_core::place::FeatureStates;
 use kiln_core::record::{Record, RecordKind, parse_record};
 use kiln_core::station::Reply;
 use kiln_core::task::Stop;
-use kiln_core::tracker::{QueueSource, WorkItemHistory, WorkItemReader, WorkItemText, WorkItemWriter};
+use kiln_core::tracker::{OwnIdentity, QueueSource, WorkItemHistory, WorkItemReader, WorkItemText, WorkItemWriter};
 use kiln_core::trust::Trust;
 
 use crate::config::{Config, FeatureConfig};
@@ -33,6 +34,8 @@ pub(crate) struct FeatureEnv<'a> {
     pub reader: &'a dyn WorkItemReader,
     pub writer: &'a dyn WorkItemWriter,
     pub history: &'a dyn WorkItemHistory,
+    /// Tells Kiln's own moves and comments from a person's.
+    pub identity: &'a dyn OwnIdentity,
     pub stations: &'a dyn FeatureStations,
     /// Tells the person a feature item waits for; `None` when the loop notifies no one.
     pub notify: Option<&'a NotifyEnv<'a>>,
@@ -69,6 +72,13 @@ pub(crate) fn feature_once(env: &FeatureEnv) -> FeatureReport {
             return report;
         }
     };
+    let kiln = match env.identity.own_user_id() {
+        Ok(id) => id,
+        Err(e) => {
+            report.errors.push(format!("the feature pass is refused: Kiln's own account could not be read, so its moves cannot be told from a person's: {e}"));
+            return report;
+        }
+    };
     let ideating = &states.ideating;
     let listed = match env.queue.candidates(&env.cfg.linear_team, ideating) {
         // The tracker's filter may also match a state's type; only the exact name is the status.
@@ -83,7 +93,7 @@ pub(crate) fn feature_once(env: &FeatureEnv) -> FeatureReport {
         if steps >= cfg.max_per_pass || (env.interrupted)() || report.stop.is_some() {
             break;
         }
-        if one_item(env, cfg, states, &c.identifier, &mut report) {
+        if one_item(env, cfg, states, &kiln, &c.identifier, &mut report) {
             steps += 1;
         }
     }
@@ -124,13 +134,15 @@ struct Cx<'a> {
     env: &'a FeatureEnv<'a>,
     cfg: &'a FeatureConfig,
     states: &'a FeatureStates,
+    /// The id of Kiln's own account.
+    kiln: &'a str,
     id: &'a str,
     /// [`rules::ideating_since`] of the item's history.
     since: Option<i64>,
 }
 
 /// Takes the item's one step; answers whether it was a step (a station run or a write, or would be in a dry run).
-fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, id: &str, report: &mut FeatureReport) -> bool {
+fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln: &str, id: &str, report: &mut FeatureReport) -> bool {
     let r = match read(env, id) {
         Ok(r) => r,
         Err(why) => {
@@ -138,8 +150,8 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, id: &
             return false;
         }
     };
-    let since = r.history.as_deref().and_then(|h| rules::ideating_since(h, states, env.trust));
-    let facts = FeatureFacts { states, status: &r.item.state, records: &r.records, creator: r.creator.as_ref(), history: r.history.as_deref() };
+    let since = r.history.as_deref().and_then(|h| rules::ideating_since(h, states, env.trust, kiln));
+    let facts = FeatureFacts { states, status: &r.item.state, records: &r.records, creator: r.creator.as_ref(), history: r.history.as_deref(), kiln };
     let step = rules::next_step(&facts, cfg, env.trust, since);
     match &step {
         Step::Wait => return false,
@@ -153,11 +165,11 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, id: &
         }
         _ => {}
     }
-    let cx = Cx { env, cfg, states, id, since };
+    let cx = Cx { env, cfg, states, kiln, id, since };
     let done = match step {
         Step::Request => request(&cx, &r, report),
         Step::Ask { round } => ask(&cx, &r, round, report),
-        Step::WaitForAnswers => wait_for_answers(&cx).map(|()| format!("moved to {}", states.needs_answers)),
+        Step::WaitForAnswers => wait_for_answers(&cx, report).map(|now| format!("its questions were posted before; {now}")),
         Step::HandBack(why) => hand_back(&cx, &why, report),
         Step::Wait | Step::Skip(_) => unreachable!("answered above"),
     };
@@ -182,11 +194,18 @@ fn would(step: &Step) -> String {
 enum NotPosted {
     /// Over `max_record_chars`, with its length: the item is handed back.
     TooLong(usize),
+    /// The item is no longer in Ideating but in this status: someone moved it since the pass read it, and that stands.
+    Moved(String),
     Failed(String),
 }
 
-/// Posts `body` once: redacted, held to `max_record_chars`, and not when the item, read again, already holds a counting
-/// record `held` accepts.
+/// The line of a step that wrote nothing because the item was moved to `status` meanwhile.
+fn moved_meanwhile(status: &str) -> String {
+    format!("it was moved to {status} meanwhile, so nothing was written")
+}
+
+/// Posts `body` once: redacted, held to `max_record_chars`, and not when the item, read again, has left Ideating or already
+/// holds a counting record `held` accepts.
 fn post_once(cx: &Cx, body: &str, held: impl Fn(&Record) -> bool) -> Result<(), NotPosted> {
     let (env, id) = (cx.env, cx.id);
     let body = redact(body, env.secrets);
@@ -194,18 +213,22 @@ fn post_once(cx: &Cx, body: &str, held: impl Fn(&Record) -> bool) -> Result<(), 
         return Err(NotPosted::TooLong(body.chars().count()));
     }
     let now = env.reader.work_item(id).map_err(|e| NotPosted::Failed(format!("{id} could not be read again: {e}")))?;
+    if now.state != cx.states.ideating {
+        return Err(NotPosted::Moved(now.state));
+    }
     if now.comments.iter().filter_map(parse_record).any(|r| env.trust.counts(&r) && held(&r)) {
         return Ok(());
     }
     env.writer.post_comment(id, &body).map_err(|e| NotPosted::Failed(format!("{id}: the record could not be posted: {e}")))
 }
 
-/// Posts `body` once, handing the item back when it is too long: answers the hand-back's line then. `what` names the record
-/// in the hand-back.
+/// Posts `body` once, handing the item back when it is too long. Answers the line that ends the step when the record is not
+/// there: the hand-back's, or that the item was moved meanwhile. `what` names the record in the hand-back.
 fn post_or_hand_back(cx: &Cx, what: &str, body: &str, held: impl Fn(&Record) -> bool, report: &mut FeatureReport) -> Result<Option<String>, String> {
     match post_once(cx, body, held) {
         Ok(()) => Ok(None),
         Err(NotPosted::Failed(why)) => Err(why),
+        Err(NotPosted::Moved(status)) => Ok(Some(moved_meanwhile(&status))),
         Err(NotPosted::TooLong(chars)) => {
             let why = format!(
                 "The {what} is {chars} characters long, over [feature] max_record_chars ({}), so it was not posted. Make it shorter, then release the hand-back.",
@@ -222,21 +245,28 @@ fn request(cx: &Cx, r: &Read, report: &mut FeatureReport) -> Result<String, Stri
     Ok(handed.unwrap_or_else(|| "the request is recorded".to_string()))
 }
 
-/// The `ask` block from the item's records: the request record's text, then each round's questions with the answers
-/// given after it and before the next round.
-fn ask_block(trust: &Trust, r: &Read) -> String {
+/// The `ask` block from the item's records: the request record's text, then each round's questions, and each hand-back of the
+/// feature loop (which may list questions left open), with the answers given after it and before the next.
+fn ask_block(cx: &Cx, r: &Read) -> String {
     let body_of = |rec: &Record| r.item.comments.iter().find(|c| c.id == rec.comment_id).map_or("", |c| text::record_body(&c.body));
     let request = r.records.iter().filter(|rec| rec.kind == RecordKind::Request).min_by_key(|rec| rec.created_at).map_or("", body_of);
-    let mut asked: Vec<(&Record, u32)> =
-        r.records.iter().filter_map(|rec| if let RecordKind::Questions { round } = rec.kind { Some((rec, round)) } else { None }).collect();
+    let mut asked: Vec<(&Record, String)> = r
+        .records
+        .iter()
+        .filter_map(|rec| match rec.kind {
+            RecordKind::Questions { round } => Some((rec, format!("round {round}"))),
+            _ if rules::is_hand_back(rec) => Some((rec, "the hand-back".to_string())),
+            _ => None,
+        })
+        .collect();
     asked.sort_by_key(|(rec, _)| rec.created_at);
     let rounds: Vec<Round> = asked
         .iter()
         .enumerate()
-        .map(|(i, (rec, round))| Round {
-            round: *round,
+        .map(|(i, (rec, name))| Round {
+            name: name.clone(),
             questions: body_of(rec),
-            answers: rules::answers_between(&r.item.comments, rec.created_at, asked.get(i + 1).map(|(next, _)| next.created_at), trust),
+            answers: rules::answers_between(&r.item.comments, rec.created_at, asked.get(i + 1).map(|(next, _)| next.created_at), cx.env.trust, cx.kiln),
         })
         .collect();
     text::ask_block(request, &rounds)
@@ -246,7 +276,7 @@ fn ask_block(trust: &Trust, r: &Read) -> String {
 /// back when the rounds are spent. A station that failed writes nothing, unless its work item's token cap refused it.
 fn ask(cx: &Cx, r: &Read, round: u32, report: &mut FeatureReport) -> Result<String, String> {
     let id = cx.id;
-    let answer = match cx.env.stations.feature(id, FeatureMode::Ask, &ask_block(cx.env.trust, r)) {
+    let answer = match cx.env.stations.feature(id, FeatureMode::Ask, &ask_block(cx, r)) {
         Reply::Done(answer) => answer,
         Reply::Failed(why) => {
             return match budget_hand_back(&why, "feature station") {
@@ -267,8 +297,7 @@ fn ask(cx: &Cx, r: &Read, round: u32, report: &mut FeatureReport) -> Result<Stri
             if let Some(handed) = post_or_hand_back(cx, "questions record", &body, |rec| rec.kind == RecordKind::Questions { round }, report)? {
                 return Ok(handed);
             }
-            wait_for_answers(cx)?;
-            Ok(format!("round {round} of questions is posted; it waits in {}", cx.states.needs_answers))
+            Ok(format!("round {round} of questions is posted; {}", wait_for_answers(cx, report)?))
         }
         AfterAsk::Ready => {
             let handed = post_or_hand_back(cx, "ready record", &text::ready_record(), |rec| rec.kind == RecordKind::Ready, report)?;
@@ -279,11 +308,18 @@ fn ask(cx: &Cx, r: &Read, round: u32, report: &mut FeatureReport) -> Result<Stri
     }
 }
 
-/// The move to Needs answers, then the notification.
-fn wait_for_answers(cx: &Cx) -> Result<(), String> {
+/// The move to Needs answers, then the notification, which hands the item back when no person is configured to be told.
+/// Answers where the item is now.
+fn wait_for_answers(cx: &Cx, report: &mut FeatureReport) -> Result<String, String> {
     let (env, id, to) = (cx.env, cx.id, &cx.states.needs_answers);
     env.writer.set_state(id, to).map_err(|e| format!("{id}: the item could not be moved to {to}: {e}"))?;
-    env.notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, Gate::Answers))
+    let Some(notify) = env.notify else { return Ok(format!("it waits in {to}")) };
+    crate::notify::on_wait(notify, id, Gate::Answers)?;
+    if notify.hands_back(Gate::Answers) {
+        report.handed_back += 1;
+        return Ok(format!("no person is configured to answer them, so it waits in {}", env.cfg.place.handed_back.as_deref().unwrap_or("Handed Back")));
+    }
+    Ok(format!("it waits in {to}"))
 }
 
 /// Stage 1's hand-back: the record (once since the last release), the move to Handed Back, the notification. A reason too long
@@ -292,11 +328,13 @@ fn hand_back(cx: &Cx, why: &str, report: &mut FeatureReport) -> Result<String, S
     let (env, id, since) = (cx.env, cx.id, cx.since);
     let body = redact(&handed_back(HAND_BACK_STATION, why), env.secrets);
     let body: String = body.chars().take(cx.cfg.max_record_chars).collect();
-    let held = |r: &Record| matches!(&r.kind, RecordKind::HandedBack { station } if station == HAND_BACK_STATION) && since.is_none_or(|s| r.created_at > s);
-    post_once(cx, &body, held).map_err(|e| match e {
-        NotPosted::Failed(why) => why,
-        NotPosted::TooLong(chars) => format!("{id}: the hand-back is still {chars} characters long once redacted, and was not posted"),
-    })?;
+    let held = |r: &Record| rules::is_hand_back(r) && since.is_none_or(|s| r.created_at > s);
+    match post_once(cx, &body, held) {
+        Ok(()) => {}
+        Err(NotPosted::Moved(status)) => return Ok(moved_meanwhile(&status)),
+        Err(NotPosted::Failed(why)) => return Err(why),
+        Err(NotPosted::TooLong(chars)) => return Err(format!("{id}: the hand-back is still {chars} characters long once redacted, and was not posted")),
+    }
     enter_handed_back(env.writer, &env.cfg.place, id)?;
     env.notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, Gate::HandBack))?;
     report.handed_back += 1;
@@ -322,6 +360,7 @@ mod tests {
     use crate::config::{Config, FeatureConfig};
     use crate::feature::answers::FeatureAnswer;
     use crate::feature::{Asked, FakeStations, FeatureMode};
+    use crate::notify::config::NotifyConfig;
 
     const ADA: &str = "ada";
     const KILN: &str = "kiln";
@@ -345,6 +384,7 @@ mod tests {
         attempts: Cell<usize>,
         kill_at: Cell<Option<usize>>,
         history_fails: Cell<bool>,
+        identity_fails: Cell<bool>,
     }
 
     impl World {
@@ -462,6 +502,12 @@ mod tests {
         }
     }
 
+    impl OwnIdentity for World {
+        fn own_user_id(&self) -> Result<String, SourceError> {
+            if self.identity_fails.get() { Err(SourceError::Status(500)) } else { Ok(KILN.into()) }
+        }
+    }
+
     impl WorkItemWriter for World {
         fn post_comment(&self, id: &str, body: &str) -> Result<(), SourceError> {
             self.write(format!("comment {id} {}", body.lines().next().unwrap_or_default()))?;
@@ -535,6 +581,9 @@ mod tests {
             self.stations.feature.borrow_mut().push_back(reply);
         }
         fn pass(&self, w: &World) -> FeatureReport {
+            self.pass_with(w, &self.stations)
+        }
+        fn pass_with(&self, w: &World, stations: &dyn FeatureStations) -> FeatureReport {
             let notify = crate::notify::testkit::env(&self.cfg, &self.trust, w);
             let env = FeatureEnv {
                 cfg: &self.cfg,
@@ -543,7 +592,8 @@ mod tests {
                 reader: w,
                 writer: w,
                 history: w,
-                stations: &self.stations,
+                identity: w,
+                stations,
                 notify: notify.as_ref(),
                 secrets: &self.secrets,
                 interrupted: &|| false,
@@ -553,6 +603,25 @@ mod tests {
         }
         fn asked(&self) -> Vec<Asked> {
             self.stations.asked.borrow().clone()
+        }
+    }
+
+    /// The rig's stations, with ada moving CLM-1 to Canceled while the station runs.
+    struct CanceledMeanwhile<'a> {
+        inner: &'a FakeStations,
+        world: &'a World,
+    }
+
+    impl FeatureStations for CanceledMeanwhile<'_> {
+        fn feature(&self, item: &str, mode: FeatureMode, block: &str) -> Reply<FeatureAnswer> {
+            self.world.move_by(item, person(ADA), "Canceled");
+            self.inner.feature(item, mode, block)
+        }
+        fn review(&self, item: &str, mode: crate::feature::ReviewMode, block: &str) -> Reply<crate::feature::answers::ReviewAnswer> {
+            self.inner.review(item, mode, block)
+        }
+        fn breakdown(&self, item: &str, block: &str) -> Reply<crate::feature::answers::BreakdownAnswer> {
+            self.inner.breakdown(item, block)
         }
     }
 
@@ -683,7 +752,7 @@ mod tests {
         let report = rig.pass(&w);
         assert!(w.take_writes().is_empty());
         assert_eq!(rig.asked().len(), 1);
-        assert!(report.skipped.iter().any(|s| s.contains("CLM-1") && s.contains("Needs answers")), "{report:?}");
+        assert!(report.skipped.iter().any(|s| s.contains("CLM-1") && s.contains("mallory")), "{report:?}");
     }
 
     #[test]
@@ -886,5 +955,159 @@ mod tests {
             assert!(report.errors[0].starts_with("the feature pass is refused"), "{report:?}");
             assert!(w.take_writes().is_empty());
         }
+    }
+
+    /// An item whose first round of questions is posted and that waits in Needs answers, the writes taken.
+    fn waiting_for_answers(rig: &Rig) -> World {
+        let w = World::with("CLM-1", "Build a bus map.");
+        requested(rig, &w);
+        rig.answer(questions(&["Who is it for?"]));
+        rig.pass(&w);
+        w.take_writes();
+        w
+    }
+
+    #[test]
+    fn an_untrusted_move_into_ideating_does_not_continue_a_request_a_trusted_person_parked() {
+        let rig = Rig::new();
+        let w = waiting_for_answers(&rig);
+        w.move_by("CLM-1", person(ADA), "Backlog");
+        w.move_by("CLM-1", person("mallory"), "Ideating");
+        rig.answer(questions(&["Which lines?"]));
+        let report = rig.pass(&w);
+        assert!(w.take_writes().is_empty(), "{report:?}");
+        assert_eq!(rig.asked().len(), 1, "the station is not asked again");
+        assert!(report.skipped.iter().any(|s| s.contains("CLM-1") && s.contains("mallory")), "{report:?}");
+    }
+
+    #[test]
+    fn an_untrusted_move_into_ideating_does_not_start_a_trusted_authors_old_item() {
+        let (rig, w) = (Rig::new(), World::with("CLM-1", "Build a bus map."));
+        w.items.borrow_mut().get_mut("CLM-1").unwrap().status = "Backlog".into();
+        w.move_by("CLM-1", person("mallory"), "Ideating");
+        let report = rig.pass(&w);
+        assert!(w.take_writes().is_empty(), "{report:?}");
+        assert!(report.skipped.iter().any(|s| s.contains("mallory")), "{report:?}");
+        // A trusted person's own move there starts it.
+        w.move_by("CLM-1", person(ADA), "Backlog");
+        w.move_by("CLM-1", person(ADA), "Ideating");
+        requested(&rig, &w);
+    }
+
+    #[test]
+    fn a_release_is_taken_when_kiln_itself_moved_the_item_out_of_needs_answers() {
+        let mut rig = Rig::new();
+        // `[notify]` is there with no owner: the questions are posted, then the item is handed back for want of a person.
+        rig.cfg.notify = Ok(NotifyConfig { owner: None, ..crate::notify::testkit::owner(OWNER) });
+        let w = World::with("CLM-1", "Build a bus map.");
+        requested(&rig, &w);
+        rig.answer(questions(&["Who is it for?"]));
+        let report = rig.pass(&w);
+        assert_eq!(w.status("CLM-1"), "Handed Back");
+        assert_eq!(report.handed_back, 1, "{report:?}");
+        assert!(report.lines.iter().any(|l| l.contains("Handed Back")) && !report.lines.iter().any(|l| l.contains("waits in Needs answers")), "{report:?}");
+        w.take_writes();
+        rig.cfg.notify = Ok(crate::notify::testkit::owner(OWNER));
+        w.comment_by("CLM-1", ADA, "For riders.");
+        w.move_by("CLM-1", person(ADA), "Ideating");
+        rig.answer(Reply::Done(FeatureAnswer::Ready));
+        let report = rig.pass(&w);
+        assert_eq!(w.take_writes(), ["comment CLM-1 **Factory \u{b7} ready**"], "{report:?}");
+        let Asked::Feature(FeatureMode::Ask, block) = &rig.asked()[1] else { panic!("{:?}", rig.asked()) };
+        assert!(block.contains("For riders."), "{block}");
+    }
+
+    #[test]
+    fn kilns_own_move_or_comment_never_counts_as_a_persons() {
+        // The tracker may report Kiln's account as an ordinary person: it is told by its id, not by the kind alone.
+        let rig = Rig::new();
+        let w = waiting_for_answers(&rig);
+        w.move_by("CLM-1", person(KILN), "Ideating");
+        rig.answer(questions(&["Which lines?"]));
+        let report = rig.pass(&w);
+        assert!(w.take_writes().is_empty(), "{report:?}");
+        assert_eq!(rig.asked().len(), 1);
+        // Kiln's mention of the person is not an answer to its own questions.
+        let rig = Rig::new();
+        let w = waiting_for_answers(&rig);
+        w.comment_by("CLM-1", KILN, "@ada this item waits for your answers.");
+        w.comment_by("CLM-1", ADA, "For riders.");
+        w.move_by("CLM-1", person(ADA), "Ideating");
+        rig.answer(Reply::Done(FeatureAnswer::Ready));
+        rig.pass(&w);
+        let Asked::Feature(FeatureMode::Ask, block) = &rig.asked()[1] else { panic!("{:?}", rig.asked()) };
+        assert!(block.contains("For riders.") && !block.contains("waits for your answers"), "{block}");
+    }
+
+    #[test]
+    fn the_pass_is_refused_when_kilns_own_account_cannot_be_read() {
+        let (rig, w) = (Rig::new(), World::with("CLM-1", "Build a bus map."));
+        w.identity_fails.set(true);
+        let report = rig.pass(&w);
+        assert!(w.take_writes().is_empty());
+        assert!(matches!(&report.errors[..], [e] if e.starts_with("the feature pass is refused") && e.contains("own account")), "{report:?}");
+    }
+
+    #[test]
+    fn questions_are_not_posted_over_a_persons_move_made_while_the_station_ran() {
+        for reply in [questions(&["Who is it for?"]), Reply::Done(FeatureAnswer::Ready)] {
+            let (rig, w) = (Rig::new(), World::with("CLM-1", "Build a bus map."));
+            requested(&rig, &w);
+            rig.answer(reply);
+            let report = rig.pass_with(&w, &CanceledMeanwhile { inner: &rig.stations, world: &w });
+            assert!(w.take_writes().is_empty(), "{report:?}");
+            assert_eq!(w.status("CLM-1"), "Canceled");
+            assert!(report.errors.is_empty() && report.lines.iter().any(|l| l.contains("CLM-1") && l.contains("Canceled")), "{report:?}");
+        }
+    }
+
+    #[test]
+    fn a_hand_back_is_not_made_over_a_persons_move_made_while_the_station_ran() {
+        let (rig, w) = at_the_limit();
+        let report = rig.pass_with(&w, &CanceledMeanwhile { inner: &rig.stations, world: &w });
+        assert!(w.take_writes().is_empty(), "{report:?}");
+        assert_eq!((w.status("CLM-1").as_str(), report.handed_back), ("Canceled", 0));
+        assert!(report.errors.is_empty() && report.lines.iter().any(|l| l.contains("Canceled")), "{report:?}");
+    }
+
+    #[test]
+    fn a_pass_killed_after_the_move_to_handed_back_writes_nothing_more() {
+        let (rig, w) = at_the_limit();
+        w.kill_after(2);
+        rig.pass(&w);
+        assert_eq!(w.take_writes(), ["comment CLM-1 **Factory \u{b7} handed back** (feature)", "state CLM-1 Handed Back"]);
+        w.revive();
+        rig.pass(&w);
+        assert!(w.take_writes().is_empty());
+        assert_eq!((rig.asked().len(), w.status("CLM-1").as_str()), (2, "Handed Back"));
+    }
+
+    #[test]
+    fn a_pass_killed_between_the_assignment_and_the_mention_repeats_nothing() {
+        let (rig, w) = (Rig::new(), World::with("CLM-1", "Build a bus map."));
+        requested(&rig, &w);
+        rig.answer(questions(&["Who is it for?"]));
+        w.kill_after(3);
+        let report = rig.pass(&w);
+        assert_eq!(w.take_writes().last(), Some(&format!("assign CLM-1 {OWNER}")));
+        assert!(report.errors.iter().any(|e| e.contains("mentioned")), "the lost mention is reported: {report:?}");
+        w.revive();
+        rig.pass(&w);
+        assert!(w.take_writes().is_empty());
+        assert_eq!((rig.asked().len(), w.status("CLM-1").as_str()), (1, "Needs answers"));
+    }
+
+    #[test]
+    fn the_hand_back_at_the_limit_lists_the_open_questions_and_the_next_ask_has_their_answers() {
+        let (rig, w) = at_the_limit();
+        rig.pass(&w);
+        assert!(w.bodies("CLM-1").last().unwrap().contains("1. And which lines?"), "{:?}", w.bodies("CLM-1"));
+        w.comment_by("CLM-1", ADA, "Lines 24 and 80.");
+        w.move_by("CLM-1", person(ADA), "Ideating");
+        rig.answer(Reply::Done(FeatureAnswer::Ready));
+        rig.pass(&w);
+        let Asked::Feature(FeatureMode::Ask, block) = &rig.asked()[2] else { panic!("{:?}", rig.asked()) };
+        let at = |text: &str| block.find(text).unwrap_or_else(|| panic!("{text} is not in {block}"));
+        assert!(at("Who is it for?") < at("Riders.") && at("Riders.") < at("And which lines?") && at("And which lines?") < at("Lines 24 and 80."), "{block}");
     }
 }

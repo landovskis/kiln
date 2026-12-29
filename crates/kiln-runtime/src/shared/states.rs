@@ -4,10 +4,11 @@
 use kiln_core::place::PlaceConfig;
 use kiln_core::tracker::TeamStates;
 
-/// Each configured new status must exist in the team, or nothing is run. A key left unset is not checked.
-pub(crate) fn check_new_states(states: &dyn TeamStates, team: &str, place: &PlaceConfig) -> Result<(), String> {
+/// Each configured new status must exist in the team, or nothing is run. A key left unset is not checked, and neither are the
+/// feature statuses unless `feature_on`: only the feature loop uses them.
+fn check_new_states(states: &dyn TeamStates, team: &str, place: &PlaceConfig, feature_on: bool) -> Result<(), String> {
     let mut keyed = vec![("linear.states.planReview", place.plan_review.as_ref()), ("linear.states.handedBack", place.handed_back.as_ref())];
-    if let Some(f) = &place.feature {
+    if let Some(f) = place.feature.as_ref().filter(|_| feature_on) {
         keyed.extend([
             ("linear.states.ideating", Some(&f.ideating)),
             ("linear.states.needsAnswers", Some(&f.needs_answers)),
@@ -28,9 +29,10 @@ pub(crate) fn check_new_states(states: &dyn TeamStates, team: &str, place: &Plac
 }
 
 /// The check as a loop makes it where it builds its live environment: a status the team lacks refuses the pass, before any
-/// work is done.
+/// work is done. With `[feature]` off (or not readable, which the feature loop itself refuses) its statuses are not checked.
 pub(crate) fn refuse_missing_states(states: &dyn TeamStates, cfg: &crate::config::Config) -> Result<(), String> {
-    check_new_states(states, &cfg.linear_team, &cfg.place).map_err(|why| format!("the pass is refused: {why}"))
+    let feature_on = cfg.feature().is_ok_and(|f| f.enabled);
+    check_new_states(states, &cfg.linear_team, &cfg.place, feature_on).map_err(|why| format!("the pass is refused: {why}"))
 }
 
 #[cfg(test)]
@@ -84,18 +86,18 @@ mod tests {
     #[test]
     fn a_configured_state_the_team_lacks_is_refused_naming_its_key() {
         let team = Team { has: vec!["Handed Back"], asked: RefCell::default() };
-        let e = check_new_states(&team, "Cityloom", &place(Some("Plan Review"), Some("Handed Back"))).unwrap_err();
+        let e = check_new_states(&team, "Cityloom", &place(Some("Plan Review"), Some("Handed Back")), true).unwrap_err();
         assert!(e.contains("linear.states.planReview") && e.contains("Plan Review") && e.contains("Cityloom"), "{e}");
         let team = Team { has: vec!["Plan Review"], asked: RefCell::default() };
-        let e = check_new_states(&team, "Cityloom", &place(Some("Plan Review"), Some("Handed Back"))).unwrap_err();
+        let e = check_new_states(&team, "Cityloom", &place(Some("Plan Review"), Some("Handed Back")), true).unwrap_err();
         assert!(e.contains("linear.states.handedBack"), "{e}");
         let team = Team { has: vec!["Plan Review", "Handed Back"], asked: RefCell::default() };
-        assert!(check_new_states(&team, "Cityloom", &place(Some("Plan Review"), Some("Handed Back"))).is_ok());
+        assert!(check_new_states(&team, "Cityloom", &place(Some("Plan Review"), Some("Handed Back")), true).is_ok());
         assert_eq!(*team.asked.borrow(), ["Plan Review", "Handed Back"]);
     }
 
     #[test]
-    fn each_feature_status_must_exist_once_the_feature_statuses_are_configured() {
+    fn each_feature_status_must_exist_once_they_are_configured_and_the_feature_is_on() {
         let mut with_feature = place(None, None);
         with_feature.feature = Some(kiln_core::place::FeatureStates {
             ideating: "Ideating".into(),
@@ -106,11 +108,11 @@ mod tests {
         });
         let all = vec!["Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"];
         let team = Team { has: all.clone(), asked: RefCell::default() };
-        assert!(check_new_states(&team, "Cityloom", &with_feature).is_ok());
+        assert!(check_new_states(&team, "Cityloom", &with_feature, true).is_ok());
         assert_eq!(*team.asked.borrow(), all);
         for (missing, key) in all.iter().zip(["ideating", "needsAnswers", "specReview", "specApproved", "inDelivery"]) {
             let team = Team { has: all.iter().copied().filter(|s| s != missing).collect(), asked: RefCell::default() };
-            let e = check_new_states(&team, "Cityloom", &with_feature).unwrap_err();
+            let e = check_new_states(&team, "Cityloom", &with_feature, true).unwrap_err();
             assert!(e.contains(&format!("linear.states.{key}")) && e.contains(missing), "{e}");
         }
     }
@@ -118,7 +120,33 @@ mod tests {
     #[test]
     fn unset_states_are_not_checked() {
         let team = Team { has: vec![], asked: RefCell::default() };
-        assert!(check_new_states(&team, "Cityloom", &place(None, None)).is_ok());
+        assert!(check_new_states(&team, "Cityloom", &place(None, None), true).is_ok());
         assert!(team.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_feature_status_the_team_lacks_refuses_a_pass_only_while_the_feature_is_enabled() {
+        let mut cfg = crate::shared::testutil::config(vec![crate::shared::testutil::project("p1", false)]);
+        cfg.place = place(None, Some("Handed Back"));
+        cfg.place.feature = Some(kiln_core::place::FeatureStates {
+            ideating: "Ideating".into(),
+            needs_answers: "Needs answers".into(),
+            spec_review: "Spec review".into(),
+            spec_approved: "Spec approved".into(),
+            in_delivery: "In delivery".into(),
+        });
+        let feature =
+            |enabled| crate::config::FeatureConfig { enabled, question_rounds: 3, review_rounds: 3, max_per_pass: 3, max_tasks: 10, max_record_chars: 30000 };
+        // Off, or with a section that does not read: only the feature loop's concern, and the other loops run.
+        for off in [Ok(feature(false)), Err(vec!["feature.zzz is not a setting".to_string()])] {
+            cfg.feature = off;
+            let team = Team { has: vec!["Handed Back"], asked: RefCell::default() };
+            assert_eq!(refuse_missing_states(&team, &cfg), Ok(()));
+            assert_eq!(*team.asked.borrow(), ["Handed Back"]);
+        }
+        cfg.feature = Ok(feature(true));
+        let team = Team { has: vec!["Handed Back", "Ideating"], asked: RefCell::default() };
+        let e = refuse_missing_states(&team, &cfg).unwrap_err();
+        assert!(e.contains("Needs answers") && e.contains("linear.states.needsAnswers"), "{e}");
     }
 }
