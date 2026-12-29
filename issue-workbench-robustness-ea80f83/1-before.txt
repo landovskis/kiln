@@ -1,0 +1,19 @@
+## Content-Length: 18446744073709551615
+request:            HTTP/1.1 405 Method Not Allowed
+next GET:           no answer (ConnectionRefusedError)
+process:            exited, status 0
+stderr:             capacity overflow
+## Content-Length: 4611686018427387904
+request:            HTTP/1.1 405 Method Not Allowed
+next GET:           no answer (ConnectionRefusedError)
+process:            exited, status -6
+stderr:             memory allocation of 4611686018427387904 bytes failed
+## A request body that never arrives
+GET meanwhile:      no answer (timeout)
+## A pause from the page, and one from another origin
+own origin:         HTTP/1.1 200 OK
+http://evil.test:   HTTP/1.1 403 Forbidden
+## A writer killed mid-commit
+journal left:       True
+GET:                HTTP/1.1 500 Internal Server Error
+journal left after: True

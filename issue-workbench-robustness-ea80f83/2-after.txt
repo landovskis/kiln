@@ -1,0 +1,17 @@
+## Content-Length: 18446744073709551615
+request:            HTTP/1.1 405
+next GET:           HTTP/1.1 200
+process:            running
+## Content-Length: 4611686018427387904
+request:            HTTP/1.1 405
+next GET:           HTTP/1.1 200
+process:            running
+## A request body that never arrives
+GET meanwhile:      HTTP/1.1 200
+## A pause from the page, and one from another origin
+own origin:         HTTP/1.1 200
+http://evil.test:   HTTP/1.1 403
+## A writer killed mid-commit
+journal left:       True
+GET:                HTTP/1.1 200
+journal left after: False
