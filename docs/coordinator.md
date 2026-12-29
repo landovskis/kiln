@@ -416,6 +416,8 @@ renamed.
 - A fault in a file that is not a source file under `crates/` (`.rs` for Rust, `.ftl` for Fluent, in plain characters, at most 200): the plan's
   check reads the file on the host, so neither it nor the gate takes a path that could lead out of the repository. The planner is asked
   once more, then the issue is handed back.
+- What cannot get better by itself: a plan whose faults could not be checked three times in a row, a plan with no `## Faults`, and a gate that
+  passes twice with a full report that cannot be read.
 - A new test, or a helper it calls, with `File::` or `Command::` inside a string, or that uses a type of that name which opens nothing (a
   protocol's `Command`, renamed or not): refused though it reads no file.
 

@@ -80,7 +80,7 @@ pub const GREEN_GUARDED: &str = "green-guarded";
 /// The runs of an issue's station that were `Reply::Wasted`, one after the other (the stations `ask` runs). An answer ends the row; at
 /// `WASTED_RUNS` the issue is handed back, as each run costs what a good one does and every pass would start another.
 const STATION_WASTED: &str = "station-wasted";
-const WASTED_RUNS: u32 = 3;
+pub(crate) const WASTED_RUNS: u32 = 3;
 /// Every counter a person's "continue" resets (the merge station's included).
 const COUNTERS: [&str; 13] =
     [GREEN, EVIDENCE, SITE_SETUP, NO_VERDICT, NOCATCH, RED, ACCEPT, GREEN_GUARDED, STATION_WASTED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
@@ -895,8 +895,14 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
     match verdict {
         GateVerdict::Pass => {
             // The tests record holds the FULL report; the gate's own output is the brief one.
-            let report =
-                if tests { env.gates.full_report(&req).map_err(|e| End::Failed(format!("the tests gate's full report cannot be read: {e}")))? } else { report };
+            let report = if tests {
+                match env.gates.full_report(&req) {
+                    Ok(full) => full,
+                    Err(why) => return tests_flow::no_full_report(env, cx, &why),
+                }
+            } else {
+                report
+            };
             pass_gate(env, cx, &report)
         }
         GateVerdict::Fail(out) => {
@@ -987,16 +993,16 @@ fn pass_gate(env: &ImplementEnv, cx: &Ctx, report: &str) -> Result<Next, End> {
         }
         interrupted(env)?;
         let body = if cx.flow == Flow::Tests {
+            // Before the record: a rebase may follow it, and leaves this head on no branch. Without the ref the proof is only made again.
+            if let Err(why) = env.git.keep_proved(&cx.ws.dir, id, &cx.head) {
+                eprintln!("kiln: the proved head of {id} could not be kept, so a rebase will have its tests proved again: {why}");
+            }
             tests_flow::record(env, cx, report)?
         } else {
             implement_text::docs_record(&cx.head, &redact(report, env.secrets), "").map_err(End::Failed)?
         };
         env.writer.post_comment(id, &body).map_err(|e| End::Failed(format!("{id}: the {} record could not be posted: {e}", cx.gate_name())))?;
     }
-            // Before the record: a rebase may follow it, and leaves this head on no branch. Without the ref the proof is only made again.
-            if let Err(why) = env.git.keep_proved(&cx.ws.dir, id, &cx.head) {
-                eprintln!("kiln: the proved head of {id} could not be kept, so a rebase will have its tests proved again: {why}");
-            }
     reset(env, id, &[GREEN, SITE_SETUP, NO_VERDICT, NOCATCH]);
     env.gates.release(id, cx.gate_name());
     Ok(Next::Again(format!("the {} gate passed at {}; pushed and recorded", cx.gate_name(), cx.head)))

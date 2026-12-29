@@ -203,9 +203,23 @@ fn without_faults_text(plan: &str) -> Result<String, String> {
 
 /// Starts, finds or collects the tests gate with the plan's faults.
 pub(super) fn run_gate(env: &ImplementEnv, cx: &Ctx, req: &GateReq) -> Result<GateState, End> {
-    let faults = faults_section(&cx.plan).ok_or_else(|| End::Failed("the plan has no ## Faults section to run the tests gate with".to_string()))?;
+    // The plan's record does not change by itself: trying again cannot help.
+    let Some(faults) = faults_section(&cx.plan) else {
+        return Err(code_flow::ends(env, cx.id, &env.cfg.needs_review_label, "The plan has no ## Faults section to run the tests gate with."));
+    };
     let proved = proved_head(env, cx);
     Ok(env.gates.tests(&TestsReq { gate: req, faults: &faults, proved: proved.as_deref() }))
+}
+
+/// The gate passed and its full report cannot be read, so there is nothing to record: the gate runs again, once, as it does after
+/// no verdict; then a person looks.
+pub(super) fn no_full_report(env: &ImplementEnv, cx: &Ctx, why: &str) -> Result<Next, End> {
+    env.gates.release(cx.id, cx.gate_name());
+    let text = format!("The tests gate passed and its full report cannot be read: {why}");
+    if bump(env, cx.id, super::NO_VERDICT)? > 1 {
+        return handed(env, cx.id, &env.cfg.needs_review_label, None, &text);
+    }
+    failed(text)
 }
 
 /// Whether the (brief) report says a new test catches no fault.

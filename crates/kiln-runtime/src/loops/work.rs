@@ -173,6 +173,7 @@ fn intake_pass_once(
         writer: &linear,
         stations,
         faults,
+        rounds: store.as_ref(),
         interrupted: &sandbox::interrupted,
         secrets: &secrets,
         dry_run: opts.dry_run,

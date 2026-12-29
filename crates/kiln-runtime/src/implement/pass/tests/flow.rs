@@ -312,6 +312,35 @@ fn the_proved_head_is_kept_reachable_before_its_record_is_posted() {
 }
 
 #[test]
+fn a_pass_whose_full_report_cannot_be_read_runs_again_once_then_goes_to_a_person() {
+    let rig = tests_rig();
+    rig.w.s.borrow_mut().full_report_fails = true;
+    let first = rig.run();
+    assert_eq!((first.errors.len(), first.handed_back), (1, 0), "{first:?}");
+    assert!(first.errors[0].contains("full report"), "{first:?}");
+    assert!(rig.w.calls.borrow().iter().any(|c| c.starts_with("release")), "the gate runs again: its report is not coming back");
+    let second = rig.run();
+    assert_eq!(second.handed_back, 1, "{second:?}");
+    assert!(handed_back(&rig).contains("full report"), "{}", handed_back(&rig));
+    assert_eq!(rig.w.s.borrow().labels, ["S-needs-review"]);
+    assert_eq!(rig.w.called("gate"), 2);
+    assert!(!rig.w.written().iter().any(|w| w.starts_with("push")), "nothing unproved is pushed");
+}
+
+#[test]
+fn a_plan_with_no_faults_goes_to_a_person_instead_of_failing_on_every_pass() {
+    let rig = rig_with_pushed_head();
+    let plan = tests_plan(&faults_json("X"));
+    let (before, rest) = plan.split_once("## Faults").unwrap();
+    rig.w.add_comment("bot", &plan_revised(&format!("{before}{}", &rest[rest.find("## Release").unwrap()..])));
+    rig.w.add_comment("bot", &tests_record(&sha(9), &full_report(), "", &[]).unwrap());
+    let report = rig.run();
+    assert_eq!((report.handed_back, report.errors.len()), (1, 0), "{report:?}");
+    assert!(handed_back(&rig).contains("no ## Faults"), "{}", handed_back(&rig));
+    assert_eq!((rig.w.called("gate"), rig.w.s.borrow().labels.clone()), (0, vec!["S-needs-review".to_string()]));
+}
+
+#[test]
 fn a_kept_proof_carries_the_faults_of_the_record_it_was_made_in() {
     let rig = rig_with_pushed_head();
     rig.w.add_comment("bot", &tests_record(&sha(1), &full_report(), "", &[]).unwrap());

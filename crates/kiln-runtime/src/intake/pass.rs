@@ -9,6 +9,7 @@ use kiln_core::station::Reply;
 use kiln_core::task::Stop;
 use std::path::Path;
 
+use crate::implement::pass::WASTED_RUNS;
 use crate::intake::intake_text::{self, handed_back, parse_feasible, triage_feasible};
 use crate::intake::plan_check::{Reply as PlanReply, check_plan, parse_reply};
 use crate::intake::plan_repo::{plan_repo, plan_repo_for};
@@ -36,6 +37,9 @@ use kiln_core::faults::{FaultsCheck, FaultsOutcome};
 
 pub(crate) const STOP_LOGIN: &str = "Claude login failed";
 pub(crate) const STOP_LIMIT: &str = "Claude limit reached";
+/// The faults checks of an issue's plan that could not run, one after the other; at `WASTED_RUNS` the issue is handed back, as each
+/// costs a run of the planner and every pass would start another.
+const FAULTS_UNAVAILABLE: &str = "plan-faults";
 
 /// The triage's three texts, kept for the planner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +63,8 @@ pub struct IntakeEnv<'a> {
     pub writer: &'a dyn IssueWriter,
     pub stations: &'a dyn Stations,
     pub faults: &'a dyn FaultsCheck,
+    /// Where the times the faults check could not run are counted; `None` in a dry run, which plans nothing.
+    pub rounds: Option<&'a Store>,
     /// Whether the person asked the pass to stop (Ctrl-C, SIGTERM); asked between issues, never inside one.
     pub interrupted: &'a dyn Fn() -> bool,
     pub secrets: &'a [String],
@@ -249,7 +255,14 @@ enum Checked {
     Stop(String),
 }
 
-fn check_reply(env: &IntakeEnv, flow: Flow, reply: &str) -> Checked {
+/// The faults check gave an answer, or a person was asked: the count starts again. Left too high, it only hands back sooner.
+fn forget_unavailable(env: &IntakeEnv, identifier: &str) {
+    if let Some(rounds) = env.rounds {
+        let _ = rounds.reset_round(identifier, FAULTS_UNAVAILABLE);
+    }
+}
+
+fn check_reply(env: &IntakeEnv, identifier: &str, flow: Flow, reply: &str) -> Checked {
     let plan = match parse_reply(reply) {
         Err(problem) => return Checked::Problems(vec![problem]),
         Ok(PlanReply::Question(question)) => {
@@ -284,7 +297,11 @@ fn check_reply(env: &IntakeEnv, flow: Flow, reply: &str) -> Checked {
                 text: "tests-flow plans for a secondary repository are not supported yet".to_string(),
             };
         }
-        match env.faults.check(&plan) {
+        let outcome = env.faults.check(&plan);
+        if !matches!(outcome, FaultsOutcome::Unavailable(_)) {
+            forget_unavailable(env, identifier);
+        }
+        match outcome {
             FaultsOutcome::Passed => {}
             FaultsOutcome::Failed(report) => return Checked::Problems(vec![report]),
             FaultsOutcome::NeedsSetup(command) => {
@@ -328,10 +345,27 @@ pub fn plan_issue(env: &IntakeEnv, identifier: &str, flow: Flow, texts: &TriageT
             Ok(text) => PlanEnd::HandedBack(text),
             Err(reason) => PlanEnd::Failed(reason),
         };
-        match check_reply(env, flow, &reply) {
+        match check_reply(env, identifier, flow, &reply) {
             Checked::Passed(plan) => return post_plan(env, identifier, &plan),
             Checked::Hand { label, text } => return hand(&label, &text),
-            Checked::Stop(reason) => return PlanEnd::Failed(reason),
+            Checked::Stop(reason) => {
+                // A check that Kiln itself stopped says nothing of the check.
+                let Some(rounds) = env.rounds.filter(|_| !(env.interrupted)()) else {
+                    return PlanEnd::Failed(reason);
+                };
+                let times = match rounds.bump_round(identifier, FAULTS_UNAVAILABLE) {
+                    Ok(times) => times,
+                    Err(e) => return PlanEnd::Failed(format!("{reason}; and the {FAULTS_UNAVAILABLE} counter cannot be written: {e}")),
+                };
+                if times < WASTED_RUNS {
+                    return PlanEnd::Failed(reason);
+                }
+                let end = hand(&env.cfg.needs_review_label, &format!("The plan's faults could not be checked, {times} times in a row. The last: {reason}"));
+                if matches!(end, PlanEnd::HandedBack(_)) {
+                    forget_unavailable(env, identifier);
+                }
+                return end;
+            }
             Checked::Problems(problems) if attempt == 0 => returned_with = Some(problem_list(&problems)),
             Checked::Problems(problems) => {
                 return hand(&env.cfg.needs_review_label, &format!("The plan failed its checks twice:\n{}", problem_list(&problems)));
@@ -1127,6 +1161,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets,
             dry_run,
@@ -1621,6 +1656,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &gate,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: false,
@@ -1809,6 +1845,46 @@ mod tests {
     }
 
     #[test]
+    fn a_faults_check_that_never_can_run_goes_to_a_person_at_the_third_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let (cfg, trust) = (config(vec![]), Trust::new([TRUSTED.to_string()]));
+        let plan = |answer: FaultsOutcome, stopping: bool| {
+            let (reader, writer) = (SeqReader::new(vec![vec![issue(vec![])]]), FakeWriter::default());
+            let (stations, gate) = (FakeStations::planning(vec![plan_ok(TESTS)]), FakeFaults::answering(vec![answer]));
+            let env = IntakeEnv {
+                cfg: &cfg,
+                trust: &trust,
+                issues: &reader,
+                writer: &writer,
+                stations: &stations,
+                faults: &gate,
+                rounds: Some(&store),
+                interrupted: &|| stopping,
+                secrets: &[],
+                dry_run: false,
+            };
+            let end = plan_issue(&env, "CLM-7", Flow::Tests, &texts());
+            (end, writer.calls.borrow().clone())
+        };
+        let down = || FaultsOutcome::Unavailable("the faults gate could not be run".into());
+        let failed = PlanEnd::Failed("the faults gate could not be run".into());
+        assert_eq!(plan(down(), false), (failed.clone(), vec![]));
+        // Kiln's own stop is not the check's fault, and is not counted.
+        assert_eq!(plan(down(), true), (failed.clone(), vec![]));
+        assert_eq!(plan(down(), false), (failed.clone(), vec![]));
+        let (end, writes) = plan(down(), false);
+        let PlanEnd::HandedBack(why) = &end else { panic!("{end:?}") };
+        assert!(why.contains("3 times") && why.contains("could not be run"), "{why}");
+        assert_eq!((writes.len(), writes[0].as_str()), (2, "label CLM-7 S-needs-review"));
+        // The count starts again after a person's turn, and after a plan is posted.
+        assert_eq!(plan(down(), false).0, failed);
+        assert_eq!(plan(FaultsOutcome::Passed, false).0, PlanEnd::Posted);
+        assert_eq!(plan(down(), false).0, failed);
+        assert_eq!(plan(down(), false).0, failed);
+    }
+
+    #[test]
     fn a_planner_run_failure_writes_nothing() {
         let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("the Claude usage limit was reached".into())], vec![]);
         assert_eq!(got.end, PlanEnd::Failed("the Claude usage limit was reached".into()));
@@ -1917,6 +1993,7 @@ mod tests {
                 writer: &writer,
                 stations: &stations,
                 faults: &NoFaults,
+                rounds: None,
                 interrupted: &|| false,
                 secrets: &secrets,
                 dry_run: false,
@@ -1994,6 +2071,7 @@ mod tests {
                 writer: &writer,
                 stations: &stations,
                 faults: &gate,
+                rounds: None,
                 interrupted: &|| false,
                 secrets: &secrets,
                 dry_run: false,
@@ -2134,6 +2212,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run,
@@ -2162,6 +2241,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: opts.dry_run,
@@ -2476,6 +2556,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: false,
@@ -2633,6 +2714,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &stop,
             secrets: &[],
             dry_run: false,
@@ -2831,6 +2913,7 @@ mod tests {
             writer: &writer,
             stations: &out,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: false,
@@ -2850,6 +2933,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: false,
