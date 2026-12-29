@@ -425,7 +425,8 @@ newest run, each card with its issue's), an issue (where it is among the phases,
 deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order),
 an agent run's activity (below), the projects (to [pause and resume](#pausing-a-project) them) and health. The pipeline shows all products at once, or one chosen with the filter
 (`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes one table of it, `project_pauses` (see
-[Pausing a project](#pausing-a-project)); it writes nothing else there, and nothing to Linear, GitHub or git. It is the
+[Pausing a project](#pausing-a-project)); it writes nothing else there, and nothing to Linear, GitHub or git. (When a writer was killed mid-commit, the next
+read or pause first rolls its journal back.) It is the
 `kiln-workbench` crate (the API, the `kiln-workbench` command and the Leptos front end, compiled to
 WebAssembly), with the types they share in `kiln-api`.
 
