@@ -144,7 +144,6 @@ mod tests {
                 Comment { id: "1".into(), author: "a".into(), created_at: 1, body: "**Factory · plan**\nsteps".into() },
                 Comment { id: "2".into(), author: "a".into(), created_at: 2, body: "just talk".into() },
             ],
-            has_sub_issues: false,
         };
         let facts = to_facts(&raw, None, true, None);
         assert_eq!(facts.records.len(), 1);

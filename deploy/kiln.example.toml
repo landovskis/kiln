@@ -6,7 +6,7 @@
 # Include your own id. The implement loop hands an issue back to a person by a comment and a label, and only a comment
 # whose author is listed here counts as that person's: without your id, your "continue" after a hand-back is ignored and the
 # issue stays handed back. The Linear key's own user must be listed too, or Kiln's records would not be trusted and the
-# write commands refuse to run.
+# loops refuse to run live.
 allowed_authors = ["00000000-0000-0000-0000-000000000001"]
 
 # Without [workspace]: the factory folder of the repository. Absolute, and outside every checkout.
@@ -15,8 +15,8 @@ allowed_authors = ["00000000-0000-0000-0000-000000000001"]
 # Where Kiln keeps its state. The workbench reads it too.
 db_path = "/var/lib/kiln/kiln.db"
 
-# The issue tracker's API key (today Linear's), in a file with mode 0600 (chmod 600). Read-only is enough for shadow
-# mode and the station commands; the loops that post need write access. Its old name, linear_token_file, is still read.
+# The issue tracker's API key (today Linear's), in a file with mode 0600 (chmod 600). Read-only is enough for a
+# dry run; the loops that post need write access. Its old name, linear_token_file, is still read.
 tracker_token_file = "/etc/kiln/tracker-token"
 
 # Paired repositories. Optional: leave it out and Kiln works on the one repository named by --root, as before. With it,
@@ -40,7 +40,7 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # The product's Linear team.
 # team = "Cityloom"
 # Names of the team's projects (any case) that start no new steps. This gives only the starting value of a project Kiln
-# has not seen: from its first recording pass on, the database decides, and deleting the database loses every change made
+# has not seen: from the daemon's first recording on (after a live run of a loop), the database decides, and deleting the database loses every change made
 # there. A name no project of the team has is refused while one of them is not yet in the database, and only warned about
 # after that.
 # paused_projects = ["Docs"]
@@ -68,8 +68,8 @@ team = "Cityloom"
 # of a project Kiln has not seen: the database then decides, and deleting the database loses every change made there.
 paused = false
 
-# How a station's Claude run is built and bounded. Optional: the commands that only read and report ignore it; a
-# command that runs a station refuses to start until every key below is valid.
+# How a station's Claude run is built and bounded. Optional: a loop that runs no station ignores it; a
+# loop that runs one refuses to run until every key below is valid.
 # [runner]
 # The Claude model passed as --model. No default.
 # model = "claude-sonnet-5-5"
@@ -126,7 +126,7 @@ paused = false
 # only when enabled is true here and the
 # sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees are found from it, and the gates read CI's rules there; the gates and scripts are in factory_dir). The loop also reads
 # rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
-# the factory's config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
+# the factory's config.json; a missing one is reported when the implement loop asks, and no other loop minds. The product
 # owner's acceptance step (code flow) takes nothing else from here: the issue's origin is linear.intake of config.json, a
 # comment counts as a person's only when its author is in allowed_authors (every other author is a machine's), and the PR is
 # the GitHub App's.

@@ -15,7 +15,7 @@
 //! What rests on unit tests, not on this module: that the receiver records a delivery id only after it has queued the
 //! wake-ups (`receiver::tests::a_store_error_is_500_and_the_id_is_not_recorded`), and the lock-busy requeue (a busy
 //! loop lock puts the row back, 30 s later, at most 20 times: `worker::tests::lock_busy_requeues_30s_and_drops_after_20`,
-//! and `daemon::cmd::tests::daemon_and_a_running_once_command_never_run_a_loop_twice` for the daemon beside a `once`).
+//! and `daemon::cmd::tests::a_held_loop_lock_keeps_the_daemon_from_running_the_loop_twice` for a lock held elsewhere).
 //!
 //! The idempotence assumption: the fake world is idempotent because every fake pass reads state before it writes. The
 //! real passes' own kill-safety is proved by their per-pass kill-sweep tests, not re-proved here; these tests prove what

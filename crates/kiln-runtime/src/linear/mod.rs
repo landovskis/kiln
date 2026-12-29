@@ -127,7 +127,6 @@ impl LinearClient {
             project_id: text("/project/id"),
             branch: need("/branchName")?,
             comments,
-            has_sub_issues: has_sub_issues(node)?,
         })
     }
 }
@@ -142,7 +141,6 @@ impl IssueSource for LinearClient {
              {{ state: {{ name: {{ in: $states }} }} }}, \
              {{ state: {{ name: {{ eq: $done }} }}, updatedAt: {{ gte: $since }} }} ] }}) {{ \
              nodes {{ id identifier title state {{ name }} labels {{ nodes {{ name }} }} project {{ id }} branchName \
-             {SUB_ISSUES_FIELD}(first: 1) {{ nodes {{ id }} }} \
              comments(first: {PAGE}) {{ {COMMENT_FIELDS} }} }} pageInfo {{ hasNextPage endCursor }} }} }}"
         );
         let since = iso_time(done_since);
@@ -505,7 +503,6 @@ mod tests {
             assert_eq!(req["variables"]["since"], "2026-11-25T10:00:00Z", "seven days before the pass, as a Linear time");
             assert!(query.contains("team: { name: { eq: $team } }") && query.contains("updatedAt: { gte: $since }"), "{query}");
             assert!(!query.contains("$project"), "issues are read by team, not by project");
-            assert!(query.contains("children(first: 1)"), "{query}");
             match req["variables"]["after"].as_str() {
                 None => (200, include_str!("../../tests/fixtures/linear_issues_page1.json").to_string()),
                 Some("cursor-1") => (200, include_str!("../../tests/fixtures/linear_issues_page2.json").to_string()),
@@ -519,7 +516,6 @@ mod tests {
         assert_eq!(issues[0].labels, ["feasible"]);
         assert_eq!(issues[0].project_id.as_deref(), Some("proj-1"));
         assert_eq!(issues[1].project_id, None);
-        assert!(issues[0].has_sub_issues && !issues[1].has_sub_issues);
         assert_eq!(issues[0].branch, "alex/clm-12-show-the-bus-stops");
         assert_eq!(issues[0].comments.len(), 2);
         assert_eq!(issues[0].comments[0].created_at, 1_796_120_430_000);
@@ -740,7 +736,7 @@ mod tests {
             let page = |from: usize, to: usize, next: Option<&str>| json!({"nodes": (from..to).map(comment).collect::<Vec<_>>(), "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}});
             let answer = if vars["id"].is_null() {
                 let node = json!({"id": "id-1", "identifier": "CLM-1", "title": "t", "state": {"name": "Todo"}, "labels": {"nodes": []},
-                    "project": {"id": "proj-1"}, "branchName": "b", "children": {"nodes": []}, "comments": page(0, 50, Some("k1"))});
+                    "project": {"id": "proj-1"}, "branchName": "b", "comments": page(0, 50, Some("k1"))});
                 json!({"data": {"issues": {"nodes": [node], "pageInfo": {"hasNextPage": false, "endCursor": null}}}})
             } else {
                 assert_eq!(vars["id"], "id-1");
@@ -787,7 +783,7 @@ mod tests {
             let comments = json!({"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": "same"}});
             let answer = if req["variables"]["id"].is_null() {
                 let node = json!({"id": "id-1", "identifier": "CLM-1", "title": "t", "state": {"name": "Todo"}, "labels": {"nodes": []},
-                    "project": null, "branchName": "b", "children": {"nodes": []}, "comments": comments});
+                    "project": null, "branchName": "b", "comments": comments});
                 json!({"data": {"issues": {"nodes": [node], "pageInfo": {"hasNextPage": false, "endCursor": null}}}})
             } else {
                 json!({"data": {"issue": {"comments": comments}}})

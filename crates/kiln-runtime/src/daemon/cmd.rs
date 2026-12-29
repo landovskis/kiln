@@ -1500,7 +1500,7 @@ mod tests {
     #[test]
     fn read_errors_in_a_report_fail_the_recording_on_one_line() {
         use crate::shadow::{ProjectError, ShadowReport};
-        let mut report = ShadowReport { decisions: vec![], unplaced: vec![], parents: vec![], errors: vec![], at: 0 };
+        let mut report = ShadowReport { decisions: vec![], unplaced: vec![], errors: vec![], at: 0 };
         assert_eq!(recorded(&report), Ok(()));
         report.errors.push(ProjectError { project: "City".into(), message: "Linear is down\nand more".into() });
         report.errors.push(ProjectError { project: "Docs".into(), message: "x".into() });

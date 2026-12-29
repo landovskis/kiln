@@ -204,7 +204,10 @@ mod tests {
     #[test]
     fn each_failure_says_what_happened() {
         assert_eq!(failure_text(&ApiFailure::Busy), "The store is busy. Nothing changed; try again.");
-        assert_eq!(failure_text(&ApiFailure::Status(409)), "Nothing is recorded yet. Run kiln-runtime shadow once.");
+        assert_eq!(
+            failure_text(&ApiFailure::Status(409)),
+            "Nothing is recorded yet. The kiln-runtime daemon records the projects after its first live run of a loop."
+        );
         for other in [ApiFailure::Unreachable, ApiFailure::Status(404), ApiFailure::Status(500), ApiFailure::Malformed] {
             assert_eq!(failure_text(&other), "The change could not be saved.", "{other:?}");
         }

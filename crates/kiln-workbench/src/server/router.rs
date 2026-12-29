@@ -114,7 +114,9 @@ impl App {
         };
         match writer::set_pause(self.reader.path(), &id, state.paused, self.now()) {
             Ok(()) => self.respond(Ok(Some(state))),
-            Err(WriteError::NotRecorded) => error(409, "no projects are recorded yet: run `kiln-runtime shadow once`"),
+            Err(WriteError::NotRecorded) => {
+                error(409, "no projects are recorded yet: the `kiln-runtime` daemon records them after its first live run of a loop")
+            }
             Err(WriteError::UnknownProject) => not_found(),
             Err(WriteError::Busy) => error(503, "store busy"),
             Err(WriteError::Broken(_)) => error(500, "store unwritable"),
@@ -474,7 +476,7 @@ mod tests {
         let dir = TempDir::new();
         let (status, body) = post(&app(&dir), "/api/project/p1/pause", r#"{"paused":true}"#);
         assert_eq!(status, 409, "{body}");
-        assert!(body.contains("shadow once"), "{body}");
+        assert!(body.contains("`kiln-runtime` daemon records them after its first live run of a loop"), "{body}");
         assert!(!dir.db().exists());
     }
 

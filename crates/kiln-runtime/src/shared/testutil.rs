@@ -94,7 +94,6 @@ pub fn issue(n: u32, state: &str, project_id: Option<&str>) -> RawIssue {
         project_id: project_id.map(str::to_string),
         branch: format!("factory/clm-{n}"),
         comments: vec![],
-        has_sub_issues: false,
     }
 }
 
