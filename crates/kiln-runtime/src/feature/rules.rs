@@ -10,8 +10,9 @@ use kiln_core::record::{Comment, Record, RecordKind, Verdict, parse_record};
 use kiln_core::trust::Trust;
 
 use crate::config::FeatureConfig;
-use crate::feature::answers::FeatureAnswer;
+use crate::feature::answers::{BreakdownAnswer, FeatureAnswer};
 use crate::feature::text::{Doc, numbered, record_body};
+use crate::intake::plan_approval::Approval;
 
 /// The station name a feature item's hand-back record carries.
 pub(crate) const HAND_BACK_STATION: &str = "feature";
@@ -62,6 +63,16 @@ pub(crate) enum Step {
     MoveToSpecReview,
     /// A person moved the item back at `since` but asked for no change to draft `draft`: say so, and return it to Spec review.
     ReturnToSpecReview { draft: u32, since: i64 },
+    /// The specification waits for a trusted person's approval: nothing is written, and nobody is told again.
+    AwaitApproval,
+    /// Split the approved specification into tasks, as draft `draft`; `findings` are those of the draft before it.
+    Breakdown { draft: u32, findings: Option<String> },
+    /// Check this draft of the breakdown, and have it reviewed for whether its tasks are independent.
+    ReviewBreakdown { draft: u32 },
+    /// The breakdown passed: file the tasks of this draft.
+    CreateTasks { draft: u32 },
+    /// Every task is filed and recorded: move the item to In delivery.
+    MoveInDelivery { tasks: Vec<String> },
     /// Nothing for Kiln to do now: a person's turn, or a later step.
     Wait,
     /// Left alone, and why: what Kiln cannot read or does not trust.
@@ -81,17 +92,20 @@ pub(crate) enum AfterAsk {
     Refused(String),
 }
 
-/// The next step of the item. Only an item in the Ideating status has one in this stage; any other status waits for a
-/// person or for a later step.
+/// The next step of the item. One in Ideating or Spec approved has one ([`breakdown_step`] is the second's); any other status
+/// waits for a person or for a later step. In both, the creator must be read and allowed.
 ///
-/// In Ideating: the creator must be read and allowed, and the latest move into Ideating, when the history has one, must be
+/// In Ideating: the latest move into Ideating, when the history has one, must be
 /// a trusted person's (an item created there has none). Then the request record is copied, a hand-back made since the last
 /// release is finished, a `ready` record ends the questions and leads to the documents ([`document_step`]), questions the
 /// item has not come back to Ideating from are moved to Needs answers, and those it has come back from lead to the next
-/// round. `ideating_since` is [`ideating_since`] of the history.
-pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, ideating_since: Option<i64>) -> Step {
+/// round. `since` is [`counted_from`] of the history.
+pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, since: Option<i64>) -> Step {
     let ideating = &f.states.ideating;
-    if f.status != ideating {
+    if f.status == f.states.spec_review {
+        return Step::AwaitApproval;
+    }
+    if f.status != ideating && f.status != f.states.spec_approved {
         return Step::Wait;
     }
     let Some(creator) = f.creator else {
@@ -101,9 +115,12 @@ pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, id
         return Step::Skip(format!("its creator ({}) is not an allowed author, so the request starts nothing", shown(&creator.id)));
     }
     let Some(history) = f.history else {
-        return Step::Skip(format!("its history could not be read, so who moved it to {ideating} is not known"));
+        return Step::Skip(format!("its history could not be read, so who moved it to {} is not known", f.status));
     };
-    let entered = history.iter().rev().find(|e| matches!(&e.change, Change::State { to, .. } if to == ideating));
+    if f.status == f.states.spec_approved {
+        return breakdown_step(f, history, cfg, trust, since);
+    }
+    let entered = latest_entry(history, ideating);
     if let Some(e) = entered.filter(|e| !by_trusted_person(&e.actor, trust, f.kiln)) {
         return Step::Skip(format!(
             "it was moved to {ideating} by {} ({:?}), not by a trusted person, so nothing is started or continued; a trusted person must move it there",
@@ -114,12 +131,11 @@ pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, id
     if !f.records.iter().any(|r| r.kind == RecordKind::Request) {
         return Step::Request;
     }
-    let after_release = |r: &&Record| ideating_since.is_none_or(|since| r.created_at > since);
-    if f.records.iter().filter(after_release).any(is_hand_back) {
-        return Step::HandBack("a hand-back a pass was cut short in is finished".to_string());
+    if let Some(step) = unfinished_hand_back(f.records, since) {
+        return step;
     }
     if f.records.iter().any(|r| r.kind == RecordKind::Ready) {
-        return document_step(f, cfg, trust, ideating_since, entered.map(|e| e.at));
+        return document_step(f, cfg, trust, since, entered.map(|e| e.at));
     }
     let Some(newest) = f.records.iter().filter(|r| matches!(r.kind, RecordKind::Questions { .. })).max_by_key(|r| r.created_at) else {
         return Step::Ask { round: 1 };
@@ -131,38 +147,123 @@ pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, id
     Step::Ask { round: highest + 1 }
 }
 
+/// The hand-back to finish when one was recorded after `since`, the person's last release: the item is still here, so the
+/// pass that recorded it was cut short before the move.
+fn unfinished_hand_back(records: &[Record], since: Option<i64>) -> Option<Step> {
+    let unfinished = records.iter().any(|r| is_hand_back(r) && since.is_none_or(|since| r.created_at > since));
+    unfinished.then(|| Step::HandBack("a hand-back a pass was cut short in is finished".to_string()))
+}
+
+/// The next step of an item in Spec approved: nothing until a trusted person's move there approves its newest specification
+/// ([`approved`]). Then a breakdown is drafted and reviewed like the documents, until one passes and its tasks are filed; once
+/// the `breakdown` record says they all are, the item moves on. A breakdown of an earlier specification is not looked at.
+fn breakdown_step(f: &FeatureFacts, history: &[HistoryEvent], cfg: &FeatureConfig, trust: &Trust, since: Option<i64>) -> Step {
+    let Some((_, spec)) = newest_draft(f.records, Doc::Spec) else {
+        return Step::Skip("it has no specification of Kiln's, so there is nothing to split into tasks".to_string());
+    };
+    let trusted = |id: &str| id != f.kiln && trust.allows(id);
+    let Approval::Approved { .. } = approved(history, spec.created_at, &f.states.spec_approved, &trusted) else {
+        return Step::AwaitApproval;
+    };
+    if let Some(step) = unfinished_hand_back(f.records, since) {
+        return step;
+    }
+    let filed = f.records.iter().filter(|r| r.created_at > spec.created_at).filter_map(|r| match &r.kind {
+        RecordKind::Breakdown { tasks } => Some((r.created_at, tasks)),
+        _ => None,
+    });
+    if let Some((_, tasks)) = filed.max_by_key(|(at, _)| *at) {
+        return Step::MoveInDelivery { tasks: tasks.clone() };
+    }
+    match draft_step(f, cfg, since, Doc::Breakdown) {
+        Ok((draft, _)) => Step::CreateTasks { draft },
+        Err(step) => step,
+    }
+}
+
+/// Whether a person approved the specification recorded at `spec_record_at`: the latest move into `spec_approved` was made after
+/// it, by a person `trusted` accepts. A bot, an app and an actor the tracker did not tell apart never approve.
+pub(crate) fn approved(events: &[HistoryEvent], spec_record_at: i64, spec_approved: &str, trusted: &dyn Fn(&str) -> bool) -> Approval {
+    match latest_entry(events, spec_approved) {
+        Some(e) if e.at > spec_record_at && e.actor.kind == ActorKind::Person && trusted(&e.actor.id) => Approval::Approved { by: e.actor.id.clone() },
+        _ => Approval::Waiting,
+    }
+}
+
+/// The latest move into the status `to`, whoever made it.
+fn latest_entry<'a>(events: &'a [HistoryEvent], to: &str) -> Option<&'a HistoryEvent> {
+    events.iter().rev().find(|e| matches!(&e.change, Change::State { to: into, .. } if into == to))
+}
+
+/// The most characters of a task's title: what the tracker's writer files, so that no two titles are cut to the same one.
+const TASK_TITLE_MAX: usize = 200;
+/// The most characters of a task's description and acceptance together: under what the tracker's writer files uncut (20000).
+const TASK_TEXT_MAX: usize = 16_000;
+
+/// Kiln's own checks of a breakdown, before a station judges it and again before its tasks are filed: 1 to `max_tasks` tasks,
+/// each with a title no other has (a task is found again by it), and texts that are filed whole. Answers every problem.
+pub(crate) fn check_breakdown(a: &BreakdownAnswer, max_tasks: u32) -> Result<(), String> {
+    let mut problems = Vec::new();
+    if a.tasks.is_empty() || u32::try_from(a.tasks.len()).unwrap_or(u32::MAX) > max_tasks {
+        problems.push(format!("there are {} tasks, and there must be 1 to {max_tasks}", a.tasks.len()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, task) in a.tasks.iter().enumerate() {
+        let n = i + 1;
+        let title = plain_title(&task.title);
+        let (title_chars, text_chars) = (task.title.chars().count(), task.description.chars().count() + task.acceptance.chars().count());
+        if title.is_empty() {
+            problems.push(format!("task {n} has no title"));
+        } else if !seen.insert(title) {
+            problems.push(format!("task {n} has the title of an earlier task"));
+        }
+        if title_chars > TASK_TITLE_MAX {
+            problems.push(format!("the title of task {n} is {title_chars} characters long, over {TASK_TITLE_MAX}"));
+        }
+        if text_chars > TASK_TEXT_MAX {
+            problems.push(format!("the description and acceptance of task {n} are {text_chars} characters long together, over {TASK_TEXT_MAX}"));
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+}
+
+/// A title as titles are compared: one line, without spare spaces, in lower case.
+fn plain_title(title: &str) -> String {
+    let one_line: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    one_line.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
 /// The next step of a ready item: the PRD is written and reviewed until a draft passes, then the specification from it. A
 /// draft is reviewed once; findings lead to the next draft, or to a hand-back once `review_rounds` reviews were made since
 /// `since`. A specification that passed goes to Spec review, unless a person moved the item back (`entered`, its latest move into
 /// Ideating) after the pass: then it is revised as their comments ask, or returned with a note when they made none.
 fn document_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, since: Option<i64>, entered: Option<i64>) -> Step {
-    let spec_passed_at = match draft_step(f, cfg, since, Doc::Prd).and_then(|_| draft_step(f, cfg, since, Doc::Spec)) {
-        Ok(at) => at,
+    let (draft, spec_passed_at) = match draft_step(f, cfg, since, Doc::Prd).and_then(|_| draft_step(f, cfg, since, Doc::Spec)) {
+        Ok(passed) => passed,
         Err(step) => return step,
     };
-    match (newest_draft(f.records, Doc::Spec), entered.filter(|at| *at > spec_passed_at)) {
-        (Some((draft, _)), Some(since)) if change_requests(f.records, f.comments, trust, f.kiln).is_empty() => Step::ReturnToSpecReview { draft, since },
-        (Some((draft, _)), Some(_)) => Step::ReviseSpec { draft: draft + 1 },
-        _ => Step::MoveToSpecReview,
+    match entered.filter(|at| *at > spec_passed_at) {
+        Some(since) if change_requests(f.records, f.comments, trust, f.kiln).is_empty() => Step::ReturnToSpecReview { draft, since },
+        Some(_) => Step::ReviseSpec { draft: draft + 1 },
+        None => Step::MoveToSpecReview,
     }
 }
 
-/// When the newest draft of `doc` passed its review, or the step that is due before it has.
-fn draft_step(f: &FeatureFacts, cfg: &FeatureConfig, since: Option<i64>, doc: Doc) -> Result<i64, Step> {
+/// The newest draft of `doc` and when it passed its review, or the step that is due before it has.
+fn draft_step(f: &FeatureFacts, cfg: &FeatureConfig, since: Option<i64>, doc: Doc) -> Result<(u32, i64), Step> {
     let Some((draft, _)) = newest_draft(f.records, doc) else {
         return Err(match doc {
             Doc::Prd => Step::WritePrd,
             Doc::Spec => Step::WriteSpec,
+            // Numbered after those of an earlier specification: a record is told from another by its number.
+            Doc::Breakdown => Step::Breakdown { draft: 1 + highest_breakdown(f.records), findings: None },
         });
     };
-    let newest_review = |of: Option<u32>| {
-        let reviews = f.records.iter().filter_map(|r| review_of(r, doc).map(|(d, verdict)| (r, d, verdict)));
-        reviews.filter(|(_, d, _)| of.is_none_or(|of| of == *d)).max_by_key(|(r, ..)| r.created_at)
-    };
+    let newest_review = |of: Option<u32>| newest_review(f.records, doc, of);
     let findings_of = |r: &Record| body_of(f.comments, r).to_string();
     let review = newest_review(Some(draft));
-    if let Some((r, _, Verdict::Pass)) = review {
-        return Ok(r.created_at);
+    if let Some((r, Verdict::Pass)) = review {
+        return Ok((draft, r.created_at));
     }
     let made = review_count(f.records, since, doc);
     if made >= cfg.review_rounds {
@@ -170,21 +271,42 @@ fn draft_step(f: &FeatureFacts, cfg: &FeatureConfig, since: Option<i64>, doc: Do
             "The {} still has findings after {made} reviews ([feature] review_rounds is {}). The newest ones:\n\n{}\n\nSay in a comment below what to do about them.",
             doc.title(),
             cfg.review_rounds,
-            newest_review(None).map(|(r, ..)| findings_of(r)).unwrap_or_default()
+            newest_review(None).map(|(r, _)| findings_of(r)).unwrap_or_default()
         )));
     }
     Err(match (review, doc) {
         (None, Doc::Prd) => Step::ReviewPrd { draft },
         (None, Doc::Spec) => Step::ReviewSpec { draft },
-        (Some((r, ..)), Doc::Prd) => Step::FixPrd { draft: draft + 1, findings: findings_of(r) },
-        (Some((r, ..)), Doc::Spec) => Step::FixSpec { draft: draft + 1, findings: findings_of(r) },
+        (None, Doc::Breakdown) => Step::ReviewBreakdown { draft },
+        (Some((r, _)), Doc::Prd) => Step::FixPrd { draft: draft + 1, findings: findings_of(r) },
+        (Some((r, _)), Doc::Spec) => Step::FixSpec { draft: draft + 1, findings: findings_of(r) },
+        (Some((r, _)), Doc::Breakdown) => Step::Breakdown { draft: draft + 1, findings: Some(findings_of(r)) },
     })
 }
 
-/// The current draft of `doc`, the highest one, with its number.
+/// The newest review of `doc`, of draft `of` when one is given, and its verdict.
+fn newest_review(records: &[Record], doc: Doc, of: Option<u32>) -> Option<(&Record, Verdict)> {
+    let reviews = records.iter().filter_map(|r| review_of(r, doc).map(|(d, verdict)| (r, d, verdict)));
+    reviews.filter(|(_, d, _)| of.is_none_or(|of| of == *d)).max_by_key(|(r, ..)| r.created_at).map(|(r, _, verdict)| (r, verdict))
+}
+
+/// What the review of the current breakdown found, when it did not pass.
+pub(crate) fn breakdown_findings<'a>(records: &[Record], comments: &'a [Comment]) -> Option<&'a str> {
+    let (draft, _) = newest_draft(records, Doc::Breakdown)?;
+    newest_review(records, Doc::Breakdown, Some(draft)).filter(|(_, verdict)| *verdict == Verdict::Findings).map(|(r, _)| body_of(comments, r))
+}
+
+/// The highest number of any breakdown draft, of whatever specification; 0 when there is none.
+fn highest_breakdown(records: &[Record]) -> u32 {
+    records.iter().filter_map(|r| if let RecordKind::BreakdownDraft { draft } = r.kind { Some(draft) } else { None }).max().unwrap_or(0)
+}
+
+/// The current draft of `doc`, the highest one, with its number. A breakdown is current only for the newest specification.
 pub(crate) fn newest_draft(records: &[Record], doc: Doc) -> Option<(u32, &Record)> {
+    let spec_at = if doc == Doc::Breakdown { newest_draft(records, Doc::Spec).map(|(_, spec)| spec.created_at) } else { None };
     let number = |r: &Record| match (&r.kind, doc) {
         (RecordKind::Prd { draft }, Doc::Prd) | (RecordKind::Spec { draft }, Doc::Spec) => Some(*draft),
+        (RecordKind::BreakdownDraft { draft }, Doc::Breakdown) if spec_at.is_some_and(|at| r.created_at > at) => Some(*draft),
         _ => None,
     };
     records.iter().filter_map(|r| number(r).map(|n| (n, r))).max_by_key(|(n, r)| (*n, r.created_at))
@@ -193,7 +315,9 @@ pub(crate) fn newest_draft(records: &[Record], doc: Doc) -> Option<(u32, &Record
 /// The draft a review of `doc` is of, and its verdict; `None` for any other record.
 fn review_of(r: &Record, doc: Doc) -> Option<(u32, Verdict)> {
     match (&r.kind, doc) {
-        (RecordKind::PrdReview { draft, verdict, .. }, Doc::Prd) | (RecordKind::SpecReview { draft, verdict, .. }, Doc::Spec) => Some((*draft, *verdict)),
+        (RecordKind::PrdReview { draft, verdict, .. }, Doc::Prd)
+        | (RecordKind::SpecReview { draft, verdict, .. }, Doc::Spec)
+        | (RecordKind::BreakdownReview { draft, verdict, .. }, Doc::Breakdown) => Some((*draft, *verdict)),
         _ => None,
     }
 }
@@ -227,6 +351,12 @@ pub(crate) fn ideating_since(events: &[HistoryEvent], states: &FeatureStates, tr
         }
         _ => None,
     })
+}
+
+/// When a person last put the item where it is, from which its limits are counted and a hand-back is this stay's:
+/// [`ideating_since`], or for an item in Spec approved its latest move there (who made it is [`approved`]'s to judge).
+pub(crate) fn counted_from(status: &str, events: &[HistoryEvent], states: &FeatureStates, trust: &Trust, kiln: &str) -> Option<i64> {
+    if status == states.spec_approved { latest_entry(events, status).map(|e| e.at) } else { ideating_since(events, states, trust, kiln) }
 }
 
 /// How many rounds of questions were posted after `since` (all of them when `None`).
@@ -297,7 +427,7 @@ mod tests {
     use kiln_core::trust::Trust;
 
     use crate::config::FeatureConfig;
-    use crate::feature::answers::FeatureAnswer;
+    use crate::feature::answers::{FeatureAnswer, TaskSpec};
 
     const ADA: &str = "ada";
     const KILN: &str = "kiln";
@@ -365,7 +495,7 @@ mod tests {
     fn step(i: &Item) -> Step {
         let st = states();
         let trust = trust();
-        let since = i.history.as_deref().and_then(|h| ideating_since(h, &st, &trust, KILN));
+        let since = i.history.as_deref().and_then(|h| counted_from(i.status, h, &st, &trust, KILN));
         let facts = FeatureFacts {
             states: &st,
             status: i.status,
@@ -579,8 +709,8 @@ mod tests {
 
     #[test]
     fn an_item_waiting_for_a_person_or_in_a_later_status_waits() {
-        for status in ["Needs answers", "Spec review", "Spec approved", "In delivery"] {
-            assert_eq!(step(&Item { status, ..item(vec![request(), questions(10, 1)], vec![asked(11)]) }), Step::Wait, "{status}");
+        for (status, waits) in [("Needs answers", Step::Wait), ("Spec review", Step::AwaitApproval), ("In delivery", Step::Wait), ("Canceled", Step::Wait)] {
+            assert_eq!(step(&Item { status, ..item(vec![request(), questions(10, 1)], vec![asked(11)]) }), waits, "{status}");
         }
     }
 
@@ -773,5 +903,194 @@ mod tests {
         let got: Vec<&str> = new_answers(&now, &read, &trust(), KILN).iter().map(|c| c.body.as_str()).collect();
         assert_eq!(got, ["Made in the same moment."]);
         assert!(new_answers(&read, &read, &trust(), KILN).is_empty());
+    }
+
+    /// A person moved the item from Spec review to Spec approved.
+    fn approval(at: i64, by: Actor) -> HistoryEvent {
+        moved(at, by, Some("Spec review"), "Spec approved")
+    }
+
+    /// An item in Spec approved whose specification passed at 40 and was approved at 50, with these comments after it.
+    fn breaking_down(after: Vec<Comment>) -> Item {
+        Item { status: "Spec approved", ..passed_spec(after, vec![approval(50, person(ADA))]) }
+    }
+
+    fn drafted(at: i64, draft: u32) -> Comment {
+        posted(at, &crate::feature::text::breakdown_draft_record(draft, &breakdown(&["One"])))
+    }
+
+    fn breakdown(titles: &[&str]) -> BreakdownAnswer {
+        let task = |t: &&str| TaskSpec { title: t.to_string(), description: "Do it.".into(), acceptance: "Done.".into(), independence: "Alone.".into() };
+        BreakdownAnswer { tasks: titles.iter().map(task).collect() }
+    }
+
+    fn approval_of(events: &[HistoryEvent]) -> Approval {
+        approved(events, 40, "Spec approved", &|id| id == ADA)
+    }
+
+    #[test]
+    fn only_a_trusted_persons_move_into_spec_approved_after_the_newest_spec_record_approves() {
+        assert_eq!(approval_of(&[approval(41, person(ADA))]), Approval::Approved { by: ADA.into() });
+        // Before the specification was recorded, or at its very time, it is another one that was approved.
+        for at in [39, 40] {
+            assert_eq!(approval_of(&[approval(at, person(ADA))]), Approval::Waiting, "{at}");
+        }
+        assert_eq!(approval_of(&[]), Approval::Waiting);
+        assert_eq!(approval_of(&[moved(50, person(ADA), Some("Spec approved"), "Spec review")]), Approval::Waiting, "a move out approves nothing");
+        assert_eq!(approval_of(&[approval(50, person("mallory"))]), Approval::Waiting);
+        // The latest move there is judged, not an earlier one.
+        assert_eq!(approval_of(&[approval(50, person(ADA)), approval(60, person("mallory"))]), Approval::Waiting);
+        assert_eq!(approval_of(&[approval(50, person("mallory")), approval(60, person(ADA))]), Approval::Approved { by: ADA.into() });
+        // In the step: approved, it is broken down; a specification recorded later is not approved.
+        assert_eq!(step(&breaking_down(vec![])), Step::Breakdown { draft: 1, findings: None });
+        assert_eq!(step(&breaking_down(vec![spec(60, 2)])), Step::AwaitApproval);
+        // Straight from Handed Back counts as well: it is the move there that approves.
+        let released = Item { history: Some(vec![moved(50, person(ADA), Some("Handed Back"), "Spec approved")]), ..breaking_down(vec![]) };
+        assert_eq!(step(&released), Step::Breakdown { draft: 1, findings: None });
+    }
+
+    #[test]
+    fn a_move_by_an_app_or_unknown_actor_does_not() {
+        let not_a_person = [ActorKind::App, ActorKind::Bot, ActorKind::Unknown].map(|kind| Actor { id: ADA.into(), kind });
+        for by in not_a_person.into_iter().chain([person("mallory"), person("")]) {
+            assert_eq!(approval_of(&[approval(50, by.clone())]), Approval::Waiting, "{by:?}");
+            let i = Item { history: Some(vec![approval(50, by.clone())]), ..breaking_down(vec![]) };
+            assert_eq!(step(&i), Step::AwaitApproval, "{by:?}");
+        }
+        // Nor does Kiln's own account, told as a person: it is an allowed author, for its records.
+        let i = Item { history: Some(vec![approval(50, person(KILN))]), ..breaking_down(vec![]) };
+        assert_eq!(step(&i), Step::AwaitApproval);
+        // Whatever was drafted, filed or handed back is not gone on with either.
+        for after in [vec![drafted(60, 1), reviewed(70, Doc::Breakdown, 1, "")], vec![posted(60, "**Factory \u{b7} handed back** (feature)\n\nWhy.")]] {
+            let i = Item { history: Some(vec![approval(50, person("mallory"))]), ..breaking_down(after) };
+            assert_eq!(step(&i), Step::AwaitApproval);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_history_does_not() {
+        let i = Item { history: None, ..breaking_down(vec![]) };
+        assert!(matches!(step(&i), Step::Skip(why) if why.contains("history") && why.contains("Spec approved")), "{:?}", step(&i));
+    }
+
+    #[test]
+    fn an_approved_item_still_needs_a_trusted_creator_and_a_specification_of_kilns() {
+        for creator in [None, Some(person("mallory"))] {
+            let i = Item { creator, ..breaking_down(vec![]) };
+            assert!(matches!(step(&i), Step::Skip(why) if why.contains("creator")), "{:?}", step(&i));
+        }
+        let forged = Comment { author: "mallory".into(), ..spec(30, 1) };
+        for comments in [vec![], vec![forged]] {
+            let i = Item { status: "Spec approved", ..drafting(comments, vec![approval(50, person(ADA))]) };
+            assert!(matches!(step(&i), Step::Skip(why) if why.contains("no specification")), "{:?}", step(&i));
+        }
+    }
+
+    #[test]
+    fn a_move_back_to_ideating_is_a_change_request() {
+        // From Spec approved as from Spec review: the comment is what to change, and what was drafted of a breakdown stays out of it.
+        let h = vec![approval(50, person(ADA)), moved(80, person(ADA), Some("Spec approved"), "Ideating")];
+        let after = vec![drafted(60, 1), comment(70, ADA, "Also trams.")];
+        assert_eq!(step(&passed_spec(after.clone(), h.clone())), Step::ReviseSpec { draft: 2 });
+        assert_eq!(step(&passed_spec(vec![drafted(60, 1)], h)), Step::ReturnToSpecReview { draft: 1, since: 80 });
+        // The new specification has a breakdown of its own, numbered on from the old one's, once it is approved.
+        let revised = [after, vec![spec(90, 2), reviewed(95, Doc::Spec, 2, "")]].concat();
+        let i = |after: Vec<Comment>| Item { status: "Spec approved", ..passed_spec(after, vec![approval(50, person(ADA)), approval(99, person(ADA))]) };
+        assert_eq!(step(&i(revised.clone())), Step::Breakdown { draft: 2, findings: None });
+        assert_eq!(step(&i([revised, vec![drafted(105, 2)]].concat())), Step::ReviewBreakdown { draft: 2 });
+    }
+
+    #[test]
+    fn a_breakdown_is_drafted_reviewed_filed_and_then_the_item_moves_on() {
+        let mut c = vec![drafted(60, 1)];
+        assert_eq!(step(&breaking_down(c.clone())), Step::ReviewBreakdown { draft: 1 });
+        c.push(reviewed(70, Doc::Breakdown, 1, "One needs two."));
+        assert_eq!(step(&breaking_down(c.clone())), Step::Breakdown { draft: 2, findings: Some("1. One needs two.".into()) });
+        c.push(drafted(80, 2));
+        assert_eq!(step(&breaking_down(c.clone())), Step::ReviewBreakdown { draft: 2 });
+        c.push(reviewed(90, Doc::Breakdown, 2, ""));
+        assert_eq!(step(&breaking_down(c.clone())), Step::CreateTasks { draft: 2 });
+        c.push(posted(100, &crate::feature::text::breakdown_record(&["CLM-7".to_string(), "CLM-8".to_string()])));
+        assert_eq!(step(&breaking_down(c.clone())), Step::MoveInDelivery { tasks: vec!["CLM-7".into(), "CLM-8".into()] });
+        // The record of an earlier specification's tasks, or someone else's, files nothing of this one.
+        let old = posted(20, &crate::feature::text::breakdown_record(&["CLM-7".to_string()]));
+        let at_its_time = Comment { created_at: 30, ..old.clone() };
+        let forged = Comment { author: "mallory".into(), created_at: 60, ..old.clone() };
+        for other in [old, at_its_time, forged] {
+            assert_eq!(step(&breaking_down(vec![other])), Step::Breakdown { draft: 1, findings: None });
+        }
+        // Nor does a draft made by the time of the specification count: it is of the one before, and only its number is used up.
+        for at in [29, 30] {
+            assert_eq!(step(&breaking_down(vec![drafted(at, 1)])), Step::Breakdown { draft: 2, findings: None }, "{at}");
+        }
+        // And one someone else wrote is none at all.
+        let forged = vec![Comment { author: "mallory".into(), ..drafted(60, 1) }];
+        assert_eq!(step(&breaking_down(forged)), Step::Breakdown { draft: 1, findings: None });
+    }
+
+    #[test]
+    fn a_breakdown_of_zero_or_too_many_tasks_is_refused() {
+        assert_eq!(check_breakdown(&breakdown(&["A"]), 2), Ok(()));
+        assert_eq!(check_breakdown(&breakdown(&["A", "B"]), 2), Ok(()));
+        for titles in [&[][..], &["A", "B", "C"]] {
+            let why = check_breakdown(&breakdown(titles), 2).unwrap_err();
+            assert!(why.contains(&format!("{} tasks", titles.len())) && why.contains("1 to 2"), "{why}");
+        }
+    }
+
+    #[test]
+    fn duplicate_or_blank_titles_are_refused() {
+        for same in ["Show stops", " show STOPS ", "Show  stops", "Show\nstops", "Show\u{0}stops"] {
+            let why = check_breakdown(&breakdown(&["Show stops", "Show lines", same]), 10).unwrap_err();
+            assert_eq!(why, "task 3 has the title of an earlier task", "{same:?}");
+        }
+        for blank in ["", "  \n", "\u{0}"] {
+            assert_eq!(check_breakdown(&breakdown(&["A", blank, blank]), 10).unwrap_err(), "task 2 has no title; task 3 has no title", "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn a_task_whose_texts_would_be_cut_when_filed_is_refused() {
+        let task = |title: usize, description: usize, acceptance: usize| {
+            let mut b = breakdown(&["A"]);
+            b.tasks[0] =
+                TaskSpec { title: "é".repeat(title), description: "é".repeat(description), acceptance: "é".repeat(acceptance), ..b.tasks[0].clone() };
+            check_breakdown(&b, 10)
+        };
+        assert_eq!(task(TASK_TITLE_MAX, TASK_TEXT_MAX - 1, 1), Ok(()));
+        assert!(task(TASK_TITLE_MAX + 1, 1, 1).unwrap_err().contains("title of task 1 is 201 characters"));
+        assert!(task(1, TASK_TEXT_MAX, 1).unwrap_err().contains("task 1 are 16001 characters"));
+    }
+
+    #[test]
+    fn a_breakdown_the_review_cannot_make_independent_hands_back() {
+        let c: Vec<Comment> =
+            (1..=3u32).flat_map(|n| [drafted(50 + i64::from(n) * 10, n), reviewed(55 + i64::from(n) * 10, Doc::Breakdown, n, &format!("F{n}."))]).collect();
+        let got = step(&breaking_down(c.clone()));
+        assert!(matches!(&got, Step::HandBack(why) if why.contains("breakdown") && why.contains("review_rounds") && why.contains("1. F3.")), "{got:?}");
+        assert!(matches!(step(&breaking_down(c[..5].to_vec())), Step::ReviewBreakdown { draft: 3 }), "the last draft gets its review");
+        // Approved again by a person, the reviews are counted anew, and the newest findings are not lost.
+        let again = Item { history: Some(vec![approval(50, person(ADA)), approval(100, person(ADA))]), ..breaking_down(c) };
+        assert_eq!(step(&again), Step::Breakdown { draft: 4, findings: Some("1. F3.".into()) });
+    }
+
+    #[test]
+    fn a_hand_back_recorded_since_the_approval_is_finished_and_an_older_one_is_done_with() {
+        let handed = |at| posted(at, "**Factory \u{b7} handed back** (feature)\n\nWhy.");
+        assert!(matches!(step(&breaking_down(vec![drafted(60, 1), handed(70)])), Step::HandBack(_)));
+        for at in [45, 50] {
+            assert_eq!(step(&breaking_down(vec![handed(at)])), Step::Breakdown { draft: 1, findings: None }, "{at}");
+        }
+    }
+
+    #[test]
+    fn the_findings_on_the_current_breakdown_are_given_only_when_it_did_not_pass() {
+        let found = |i: &Item| breakdown_findings(&i.records, &i.comments).map(str::to_string);
+        let c = vec![drafted(60, 1), reviewed(70, Doc::Breakdown, 1, "One needs two.")];
+        assert_eq!(found(&breaking_down(c.clone())), Some("1. One needs two.".into()));
+        assert_eq!(found(&breaking_down([c.clone(), vec![drafted(80, 2)]].concat())), None);
+        assert_eq!(found(&breaking_down([c.clone(), vec![drafted(80, 2), reviewed(90, Doc::Breakdown, 2, "")]].concat())), None);
+        assert_eq!(found(&breaking_down([c, vec![spec(95, 2)]].concat())), None, "it was of an earlier specification");
+        assert_eq!(found(&breaking_down(vec![])), None);
     }
 }

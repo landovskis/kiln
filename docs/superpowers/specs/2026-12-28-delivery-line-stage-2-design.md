@@ -46,6 +46,7 @@ A feature item's place is read from its status and records, never stored. Intake
 - `**Factory · ready**`: the station's answer "nothing is missing", posted before the first draft so a pass killed afterwards does not ask the station again.
 - `**Factory · prd** (draft N)` and `**Factory · spec** (draft N)`: a draft; the highest counting `N` is current.
 - `**Factory · prd review** (draft N) k: pass|findings` and `**Factory · spec review** (draft N) k: pass|findings`: a review of that draft, with its findings in the body (the parse mirrors `Review`).
+- `**Factory · breakdown draft** (draft N)` and `**Factory · breakdown review** (draft N) k: pass|findings`: the tasks as JSON, and a review of them. A pass killed while it files the tasks goes on from the draft that passed. The drafts of a revised specification are numbered on.
 - `**Factory · breakdown**`: the task identifiers, one per line, posted after every task exists.
 - `**Factory · task** <feature id>`: posted on each task, so a task can show it belongs to an approved specification without reading relations.
 

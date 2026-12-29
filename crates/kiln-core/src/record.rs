@@ -118,6 +118,16 @@ pub enum RecordKind {
         k: u32,
         verdict: Verdict,
     },
+    /// A draft of the tasks the approved specification is to be split into; none of them exists yet.
+    BreakdownDraft {
+        draft: u32,
+    },
+    /// Review `k` of breakdown draft `draft`.
+    BreakdownReview {
+        draft: u32,
+        k: u32,
+        verdict: Verdict,
+    },
     /// The identifiers of the tasks made from the specification, one per line.
     Breakdown {
         tasks: Vec<String>,
@@ -188,6 +198,11 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
             let (draft, k, verdict) = draft_review(tail)?;
             RecordKind::SpecReview { draft, k, verdict }
         }
+        "breakdown draft" => RecordKind::BreakdownDraft { draft: numbered(tail, "draft")? },
+        "breakdown review" => {
+            let (draft, k, verdict) = draft_review(tail)?;
+            RecordKind::BreakdownReview { draft, k, verdict }
+        }
         "breakdown" => {
             let tasks: Vec<String> = lines.map(str::trim).skip_while(|l| l.is_empty()).map_while(identifier).map(str::to_string).collect();
             if tasks.is_empty() {
@@ -195,7 +210,7 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
             }
             RecordKind::Breakdown { tasks }
         }
-        "task" => RecordKind::Task { feature: tail.split_whitespace().next()?.to_string() },
+        "task" => RecordKind::Task { feature: identifier(tail)?.to_string() },
         "reminder" => {
             let state = tail.strip_prefix('(')?.strip_suffix(')')?;
             if state.is_empty() {
@@ -464,6 +479,30 @@ mod tests {
         assert_eq!(parse("**Factory \u{b7} breakdown**\nCLM-1\nCLM-2\n"), Some(RecordKind::Breakdown { tasks: vec![s("CLM-1"), s("CLM-2")] }));
         assert_eq!(parse("**Factory \u{b7} task** CLM-9"), Some(RecordKind::Task { feature: s("CLM-9") }));
         assert_eq!(parse("**Factory \u{b7} task** CLM-9\nwhy"), Some(RecordKind::Task { feature: s("CLM-9") }));
+    }
+
+    #[test]
+    fn a_breakdowns_draft_and_review_are_not_the_breakdown_itself() {
+        assert_eq!(parse("**Factory \u{b7} breakdown draft** (draft 2)\nCLM-1"), Some(RecordKind::BreakdownDraft { draft: 2 }));
+        assert_eq!(
+            parse("**Factory \u{b7} breakdown review** (draft 2) 1: findings\n1. One."),
+            Some(RecordKind::BreakdownReview { draft: 2, k: 1, verdict: Verdict::Findings })
+        );
+        assert_eq!(
+            parse("**Factory \u{b7} breakdown review** (draft 3) 1: pass"),
+            Some(RecordKind::BreakdownReview { draft: 3, k: 1, verdict: Verdict::Pass })
+        );
+        for bad in ["breakdown draft**", "breakdown draft** (draft x)", "breakdown review** (draft 1)", "breakdown review** (draft 1) 1: maybe"] {
+            assert_eq!(parse(&format!("**Factory \u{b7} {bad}")), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_task_record_names_one_work_item_and_nothing_else() {
+        // It exempts a work item's plan from approval, so a header that is not exactly Kiln's is no record.
+        for tail in ["", " CLM", " CLM-", " CLM-x", " CLM-9 and more", " CLM-9 CLM-10", " <feature id>", " `CLM-9`"] {
+            assert_eq!(parse(&format!("**Factory \u{b7} task**{tail}")), None, "{tail:?}");
+        }
     }
 
     #[test]

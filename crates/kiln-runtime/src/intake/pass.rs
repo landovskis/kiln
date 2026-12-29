@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use crate::intake::intake_text::{self, TESTS_FLOW_OFF, handed_back, parse_feasible, triage_feasible};
+use crate::intake::plan_approval;
 use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
 use crate::intake::plan_repo::{plan_repo, plan_repo_for};
 use crate::intake::queue_rules::QueueConfig;
@@ -399,21 +400,26 @@ fn post_plan(env: &IntakeEnv, id: &str, plan: &str) -> PlanEnd {
     if let Err(e) = env.writer.post_comment(id, &intake_text::plan(plan)) {
         return PlanEnd::Failed(format!("{id}: the plan could not be posted: {e}"));
     }
-    match hold_for_approval(env, id) {
+    match hold_for_approval(env, id, &now) {
         Ok(()) => PlanEnd::Posted,
         Err(reason) => PlanEnd::Failed(reason),
     }
 }
 
 /// Moves the issue whose plan was just posted to Plan Review and tells the person, when plans posted now need a person's
-/// approval (`[plan] require_approval_from` has come and `linear.states.planReview` is set). A failed move is the pass's
+/// approval (`[plan] require_approval_from` has come and `linear.states.planReview` is set) and the issue is not a task of
+/// an approved specification (`issue` as read just before the plan was posted). A failed move is the pass's
 /// failure, not swallowed: the plan stays posted, and the implement loop holds an unapproved plan before it builds it.
-fn hold_for_approval(env: &IntakeEnv, id: &str) -> Result<(), String> {
+fn hold_for_approval(env: &IntakeEnv, id: &str, issue: &IssueText) -> Result<(), String> {
     let (Ok(plan), Some(review)) = (&env.cfg.plan, env.cfg.place.plan_review.as_deref()) else {
         return Ok(());
     };
     // The plan is posted now, so its record is dated no earlier than this reading of the clock.
     if plan.require_approval_from.is_none_or(|from| crate::notify::system_ms() < from) {
+        return Ok(());
+    }
+    let records: Vec<Record> = issue.comments.iter().filter_map(parse_record).collect();
+    if plan_approval::is_task(&records, &|who| env.trust.allows(who)) {
         return Ok(());
     }
     env.writer.set_state(id, review).map_err(|e| format!("{id}: the plan was posted but the issue could not be moved to {review}: {e}"))?;
@@ -1910,6 +1916,15 @@ mod tests {
         cfg.place.plan_review = None;
         let got = plan_run_in(cfg, vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)]);
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
+    }
+
+    #[test]
+    fn a_tasks_plan_is_posted_and_not_held_for_approval() {
+        let task = |author: &str| comment(author, "**Factory \u{b7} task** CLM-1");
+        let got = plan_run_in(approval_config(0), vec![issue(vec![task(TRUSTED)])], Flow::Code, vec![plan_ok(CODE)]);
+        assert_eq!((got.end, got.writes), (PlanEnd::Posted, vec![format!("comment CLM-7 {}", intake_text::plan(CODE))]));
+        let forged = plan_run_in(approval_config(0), vec![issue(vec![task("mallory")])], Flow::Code, vec![plan_ok(CODE)]);
+        assert_eq!(forged.writes[1], "state CLM-7 Plan Review");
     }
 
     #[test]

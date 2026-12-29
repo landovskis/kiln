@@ -1,12 +1,17 @@
-//! One feature pass: each feature work item in Ideating gets at most one step, up to `[feature] max_per_pass` steps. What
-//! the step is comes from `rules`; this file reads the tracker, runs the station and writes.
+//! One feature pass: each feature work item in Spec approved or Ideating gets at most one step, up to
+//! `[feature] max_per_pass` steps. What the step is comes from `rules`; this file reads the tracker, runs the station and
+//! writes.
 //!
 //! Every record is redacted, held to `[feature] max_record_chars`, and posted only when the work item, read again just
-//! before, is still in Ideating and does not hold it yet: a person's move made meanwhile stands, and a pass killed after any
-//! write resumes from the records and repeats none. Writes, in this
+//! before, is still in the status the step is for and does not hold it yet: a person's move made meanwhile stands, and a
+//! pass killed after any write resumes from the records and repeats none. Writes, in this
 //! order: the questions record, the move to Needs answers, the notification; each draft and each review of it, one a step;
 //! after the specification's passed review, the move to Spec review, the notification; a hand-back's record, the move to
 //! Handed Back, the notification. A move back from Spec review with no comment gets a note, then the move to Spec review.
+//! In Spec approved: each draft of the breakdown and its review, one a step; then, in one step, each task followed by its
+//! `task` record, the `breakdown` record, the move of any task that already waits in Plan Review back to the working state,
+//! and the move to In delivery. A task is found again by its title and its relation to the item, so a pass killed halfway
+//! files each once.
 //!
 //! A draft is not posted when a trusted comment was made while the station wrote it: the next pass writes it again with that
 //! comment. What a station reads has the comments redacted and cut ([`text::COMMENT_MAX_CHARS`]), and an item whose block is
@@ -18,11 +23,13 @@ use kiln_core::place::FeatureStates;
 use kiln_core::record::{Comment, Record, RecordKind, Verdict, parse_record};
 use kiln_core::station::Reply;
 use kiln_core::task::Stop;
-use kiln_core::tracker::{OwnIdentity, QueueSource, WorkItemHistory, WorkItemReader, WorkItemText, WorkItemWriter};
+use kiln_core::tracker::{
+    Candidate, OwnIdentity, QueueSource, WorkItemCreator, WorkItemHistory, WorkItemReader, WorkItemRequest, WorkItemText, WorkItemWriter,
+};
 use kiln_core::trust::Trust;
 
 use crate::config::{Config, FeatureConfig};
-use crate::feature::answers::FeatureAnswer;
+use crate::feature::answers::{BreakdownAnswer, FeatureAnswer, ReviewAnswer, TaskSpec};
 use crate::feature::rules::{self, AfterAsk, FeatureFacts, HAND_BACK_STATION, Step};
 use crate::feature::text::{self, Doc, Material, Round};
 use crate::feature::{FeatureMode, FeatureStations, ReviewMode};
@@ -42,6 +49,8 @@ pub(crate) struct FeatureEnv<'a> {
     pub queue: &'a dyn QueueSource,
     pub reader: &'a dyn WorkItemReader,
     pub writer: &'a dyn WorkItemWriter,
+    /// Files the tasks, and finds those a pass killed halfway filed. It must look for them in the intake state too.
+    pub creator: &'a dyn WorkItemCreator,
     pub history: &'a dyn WorkItemHistory,
     /// Tells Kiln's own moves and comments from a person's.
     pub identity: &'a dyn OwnIdentity,
@@ -88,21 +97,24 @@ pub(crate) fn feature_once(env: &FeatureEnv) -> FeatureReport {
             return report;
         }
     };
-    let ideating = &states.ideating;
-    let listed = match env.queue.candidates(&env.cfg.linear_team, ideating) {
-        // The tracker's filter may also match a state's type; only the exact name is the status.
-        Ok(listed) => listed.into_iter().filter(|c| &c.status == ideating).collect::<Vec<_>>(),
-        Err(e) => {
-            report.errors.push(format!("the work items in {ideating} could not be listed: {e}"));
-            return report;
+    // Those nearest to delivery first.
+    let mut listed = Vec::new();
+    for status in [&states.spec_approved, &states.ideating] {
+        match env.queue.candidates(&env.cfg.linear_team, status) {
+            // The tracker's filter may also match a state's type; only the exact name is the status.
+            Ok(found) => listed.extend(found.into_iter().filter(|c| &c.status == status)),
+            Err(e) => {
+                report.errors.push(format!("the work items in {status} could not be listed: {e}"));
+                return report;
+            }
         }
-    };
+    }
     let mut steps = 0;
     for c in listed {
         if steps >= cfg.max_per_pass || (env.interrupted)() || report.stop.is_some() {
             break;
         }
-        if one_item(env, cfg, states, &kiln, &c.identifier, &mut report) {
+        if one_item(env, cfg, states, &kiln, &c, &mut report) {
             steps += 1;
         }
     }
@@ -146,12 +158,17 @@ struct Cx<'a> {
     /// The id of Kiln's own account.
     kiln: &'a str,
     id: &'a str,
-    /// [`rules::ideating_since`] of the item's history.
+    /// The project its tasks are filed in, its own; empty when it has none.
+    project_id: &'a str,
+    /// The status it was read in: every write is for an item still there.
+    status: &'a str,
+    /// [`rules::counted_from`] of the item's history.
     since: Option<i64>,
 }
 
 /// Takes the item's one step; answers whether it was a step (a station run or a write, or would be in a dry run).
-fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln: &str, id: &str, report: &mut FeatureReport) -> bool {
+fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln: &str, c: &Candidate, report: &mut FeatureReport) -> bool {
+    let id = c.identifier.as_str();
     let r = match read(env, id) {
         Ok(r) => r,
         Err(why) => {
@@ -159,7 +176,7 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
             return false;
         }
     };
-    let since = r.history.as_deref().and_then(|h| rules::ideating_since(h, states, env.trust, kiln));
+    let since = r.history.as_deref().and_then(|h| rules::counted_from(&r.item.state, h, states, env.trust, kiln));
     let facts = FeatureFacts {
         states,
         status: &r.item.state,
@@ -172,6 +189,10 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
     let step = rules::next_step(&facts, cfg, env.trust, since);
     match &step {
         Step::Wait => return false,
+        Step::AwaitApproval => {
+            report.skipped.push(format!("{id}: no trusted person moved it to {} after its newest specification, so it waits for one to", states.spec_approved));
+            return false;
+        }
         Step::Skip(why) => {
             report.skipped.push(format!("{id}: {why}"));
             return false;
@@ -182,7 +203,7 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
         }
         _ => {}
     }
-    let cx = Cx { env, cfg, states, kiln, id, since };
+    let cx = Cx { env, cfg, states, kiln, id, project_id: c.project_id.as_deref().unwrap_or_default(), status: &r.item.state, since };
     let done = match step {
         Step::Request => request(&cx, &r, report),
         Step::Ask { round } => ask(&cx, &r, round, report),
@@ -194,12 +215,21 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
         Step::FixSpec { draft, findings } => {
             write(&cx, &r, &Draft { doc: Doc::Spec, mode: FeatureMode::Spec, number: draft, findings: Some(&findings) }, report)
         }
-        Step::ReviseSpec { draft } => write(&cx, &r, &Draft { doc: Doc::Spec, mode: FeatureMode::Revise, number: draft, findings: None }, report),
+        Step::ReviseSpec { draft } => write(
+            &cx,
+            &r,
+            &Draft { doc: Doc::Spec, mode: FeatureMode::Revise, number: draft, findings: rules::breakdown_findings(&r.records, &r.item.comments) },
+            report,
+        ),
         Step::ReviewPrd { draft } => review(&cx, &r, Doc::Prd, draft, report),
         Step::ReviewSpec { draft } => review(&cx, &r, Doc::Spec, draft, report),
         Step::ReturnToSpecReview { draft, since } => return_to_spec_review(&cx, &r, draft, since, report),
         Step::MoveToSpecReview => move_to_spec_review(&cx, report).map(|now| format!("its specification passed its review before; {now}")),
-        Step::Wait | Step::Skip(_) => unreachable!("answered above"),
+        Step::Breakdown { draft, findings } => break_down(&cx, &r, draft, findings.as_deref(), report),
+        Step::ReviewBreakdown { draft } => review(&cx, &r, Doc::Breakdown, draft, report),
+        Step::CreateTasks { draft } => create_tasks(&cx, &r, draft, report),
+        Step::MoveInDelivery { tasks } => move_in_delivery(&cx, &tasks).map(|now| format!("its tasks were filed before; {now}")),
+        Step::Wait | Step::AwaitApproval | Step::Skip(_) => unreachable!("answered above"),
     };
     match done {
         Ok(line) => report.lines.push(format!("{id}: {line}")),
@@ -223,7 +253,11 @@ fn would(step: &Step) -> String {
         Step::ReviewSpec { draft } => format!("review draft {draft} of the specification"),
         Step::ReturnToSpecReview { draft, .. } => format!("return draft {draft} of the specification to its reviewer, since no change was asked for"),
         Step::MoveToSpecReview => "move it to wait for the specification's approval".to_string(),
-        Step::Wait | Step::Skip(_) => String::new(),
+        Step::Breakdown { draft, .. } => format!("write draft {draft} of the breakdown into tasks"),
+        Step::ReviewBreakdown { draft } => format!("review draft {draft} of the breakdown"),
+        Step::CreateTasks { draft } => format!("file the tasks of draft {draft} of the breakdown"),
+        Step::MoveInDelivery { tasks } => format!("move it to In delivery with its {} tasks", tasks.len()),
+        Step::Wait | Step::AwaitApproval | Step::Skip(_) => String::new(),
     }
 }
 
@@ -231,7 +265,7 @@ fn would(step: &Step) -> String {
 enum NotPosted {
     /// Over `max_record_chars`, with its length: the item is handed back.
     TooLong(usize),
-    /// The item is no longer in Ideating but in this status: someone moved it since the pass read it, and that stands.
+    /// The item is no longer in the status the step is for but in this one: someone moved it since the pass read it, and that stands.
     Moved(String),
     /// A trusted person commented since the pass read the item, and the record was made without that.
     Commented,
@@ -251,7 +285,7 @@ fn counting(cx: &Cx, c: &Comment) -> Option<Record> {
     parse_record(c).filter(|r| cx.env.trust.counts(r))
 }
 
-/// Posts `body` once: redacted, held to `max_record_chars`, and not when the item, read again, has left Ideating, already
+/// Posts `body` once: redacted, held to `max_record_chars`, and not when the item, read again, has left its status, already
 /// has a comment `held` accepts, or has a new trusted comment that is not in `read` (not looked at when `None`).
 fn post_once(cx: &Cx, body: &str, read: Option<&[Comment]>, held: impl Fn(&Comment) -> bool) -> Result<(), NotPosted> {
     let (env, id) = (cx.env, cx.id);
@@ -260,7 +294,7 @@ fn post_once(cx: &Cx, body: &str, read: Option<&[Comment]>, held: impl Fn(&Comme
         return Err(NotPosted::TooLong(body.chars().count()));
     }
     let now = env.reader.work_item(id).map_err(|e| NotPosted::Failed(format!("{id} could not be read again: {e}")))?;
-    if now.state != cx.states.ideating {
+    if now.state != cx.status {
         return Err(NotPosted::Moved(now.state));
     }
     if now.comments.iter().any(held) {
@@ -336,6 +370,7 @@ fn rounds<'a>(cx: &Cx, r: &'a Read, until: Option<i64>) -> Vec<Round<'a>> {
             RecordKind::Questions { round } => Some((rec, format!("round {round}"), true)),
             RecordKind::Prd { draft } => Some((rec, format!("draft {draft} of the {}", Doc::Prd.title()), false)),
             RecordKind::Spec { draft } => Some((rec, format!("draft {draft} of the {}", Doc::Spec.title()), false)),
+            RecordKind::BreakdownDraft { draft } => Some((rec, format!("draft {draft} of the {}", Doc::Breakdown.title()), false)),
             _ if rules::is_hand_back(rec) => Some((rec, "the hand-back".to_string(), true)),
             _ => None,
         })
@@ -418,7 +453,8 @@ struct Draft<'a> {
     findings: Option<&'a str>,
 }
 
-/// What a station reads of `doc`: the request and all said before its newest draft, the drafts, and the comments since.
+/// What a station reads of `doc`: the request and all said before its newest draft, the drafts it rests on and is, and the
+/// comments since.
 fn material<'a>(cx: &Cx, r: &'a Read, doc: Doc) -> Material<'a> {
     let comments = &r.item.comments;
     let newest = |doc: Doc| rules::newest_draft(&r.records, doc);
@@ -429,6 +465,7 @@ fn material<'a>(cx: &Cx, r: &'a Read, doc: Doc) -> Material<'a> {
         rounds: rounds(cx, r, since),
         prd: shown(Doc::Prd),
         spec: shown(Doc::Spec),
+        breakdown: shown(Doc::Breakdown).filter(|_| doc == Doc::Breakdown),
         comments: since.map_or_else(Vec::new, |at| said(cx, rules::answers(comments, at, cx.env.trust, cx.kiln))),
         ..Material::default()
     }
@@ -437,10 +474,7 @@ fn material<'a>(cx: &Cx, r: &'a Read, doc: Doc) -> Material<'a> {
 /// Has the station write a draft, and posts it. Its review is the next step.
 fn write(cx: &Cx, r: &Read, d: &Draft, report: &mut FeatureReport) -> Result<String, String> {
     let (id, number) = (cx.id, d.number);
-    let record = |body: &str| match d.doc {
-        Doc::Prd => text::prd_record(number, body),
-        Doc::Spec => text::spec_record(number, body),
-    };
+    let record = |body: &str| if d.doc == Doc::Prd { text::prd_record(number, body) } else { text::spec_record(number, body) };
     let max = cx.cfg.max_record_chars.saturating_sub(record("").chars().count());
     let block = text::document_block(&Material { findings: d.findings, max_chars: Some(max), ..material(cx, r, d.doc) });
     let document = match answer_of(cx, FEATURE_STATION, &block, |b| cx.env.stations.feature(id, d.mode, b), report) {
@@ -448,18 +482,49 @@ fn write(cx: &Cx, r: &Read, d: &Draft, report: &mut FeatureReport) -> Result<Str
         Ok(_) => return Err(format!("{id}: the feature station gave no document where one was asked for; nothing was written")),
         Err(end) => return end,
     };
-    let kind = match d.doc {
+    post_draft(cx, r, d.doc, number, &record(&document), report)
+}
+
+/// Posts draft `number` of `doc`, unless a person commented on the item since it was read.
+fn post_draft(cx: &Cx, r: &Read, doc: Doc, number: u32, body: &str, report: &mut FeatureReport) -> Result<String, String> {
+    let title = doc.title();
+    let kind = match doc {
         Doc::Prd => RecordKind::Prd { draft: number },
         Doc::Spec => RecordKind::Spec { draft: number },
+        Doc::Breakdown => RecordKind::BreakdownDraft { draft: number },
     };
-    let title = d.doc.title();
-    let ended = post_record(
-        cx,
-        &Post { what: &format!("{title} (draft {number})"), advice: SHORTER, body: &record(&document), read: Some(&r.item.comments) },
-        &kind,
-        report,
-    )?;
+    let post = Post { what: &format!("{title} (draft {number})"), advice: SHORTER, body, read: Some(&r.item.comments) };
+    let ended = post_record(cx, &post, &kind, report)?;
     Ok(ended.unwrap_or_else(|| format!("draft {number} of the {title} is posted")))
+}
+
+/// Has the station split the approved specification into tasks, and posts them as draft `number`. Whether they can be used is
+/// the next step's to say. Each text is redacted before it becomes JSON, where a secret may be written another way.
+fn break_down(cx: &Cx, r: &Read, number: u32, findings: Option<&str>, report: &mut FeatureReport) -> Result<String, String> {
+    let empty = text::breakdown_draft_record(number, &BreakdownAnswer { tasks: Vec::new() });
+    let max = cx.cfg.max_record_chars.saturating_sub(empty.chars().count());
+    let block = text::document_block(&Material { findings, max_chars: Some(max), max_tasks: Some(cx.cfg.max_tasks), ..material(cx, r, Doc::Breakdown) });
+    let answer = match answer_of(cx, "breakdown station", &block, |b| cx.env.stations.breakdown(cx.id, b), report) {
+        Ok(answer) => answer,
+        Err(end) => return end,
+    };
+    let clean = |text: &str| redact(text, cx.env.secrets);
+    let tasks = answer.tasks.iter().map(|t| TaskSpec {
+        title: clean(&t.title),
+        description: clean(&t.description),
+        acceptance: clean(&t.acceptance),
+        independence: clean(&t.independence),
+    });
+    let breakdown = BreakdownAnswer { tasks: tasks.collect() };
+    post_draft(cx, r, Doc::Breakdown, number, &text::breakdown_draft_record(number, &breakdown), report)
+}
+
+/// The tasks of draft `draft` of the breakdown as its record holds them, or why it cannot be used, for a hand-back.
+fn drafted_tasks(r: &Read, draft: u32) -> Result<BreakdownAnswer, String> {
+    let body = rules::newest_draft(&r.records, Doc::Breakdown).map_or("", |(_, rec)| rules::body_of(&r.item.comments, rec));
+    text::tasks_in(body).map_err(|why| {
+        format!("Draft {draft} of the breakdown cannot be read back from its record: {why}. Say in a comment below what to change in the specification, and it is split again.")
+    })
 }
 
 /// Has the station review draft `draft` of `doc` and posts the review; a specification that passed then goes to the person.
@@ -468,17 +533,31 @@ fn review(cx: &Cx, r: &Read, doc: Doc, draft: u32, report: &mut FeatureReport) -
     let mode = match doc {
         Doc::Prd => ReviewMode::Prd,
         Doc::Spec => ReviewMode::Spec,
+        Doc::Breakdown => ReviewMode::Breakdown,
     };
-    let block = text::document_block(&material(cx, r, doc));
-    let answer = match answer_of(cx, "review station", &block, |b| cx.env.stations.review(cx.id, mode, b), report) {
-        Ok(answer) => answer,
-        Err(end) => return end,
+    // Kiln's own checks of a breakdown come first; what they find counts as a review, so that it is bounded like one.
+    let refused = match doc {
+        Doc::Prd | Doc::Spec => None,
+        Doc::Breakdown => match drafted_tasks(r, draft) {
+            Ok(tasks) => rules::check_breakdown(&tasks, cx.cfg.max_tasks).err(),
+            Err(why) => return hand_back(cx, &why, report),
+        },
+    };
+    let answer = if let Some(why) = refused {
+        ReviewAnswer { verdict: Verdict::Findings, findings: vec![why] }
+    } else {
+        let block = text::document_block(&material(cx, r, doc));
+        match answer_of(cx, "review station", &block, |b| cx.env.stations.review(cx.id, mode, b), report) {
+            Ok(answer) => answer,
+            Err(end) => return end,
+        }
     };
     // A draft is reviewed once, so every review is its draft's first.
     let (k, verdict) = (1, answer.verdict);
     let kind = match doc {
         Doc::Prd => RecordKind::PrdReview { draft, k, verdict },
         Doc::Spec => RecordKind::SpecReview { draft, k, verdict },
+        Doc::Breakdown => RecordKind::BreakdownReview { draft, k, verdict },
     };
     let title = doc.title();
     let body = text::review_record(doc, draft, k, verdict, &answer.findings);
@@ -488,9 +567,100 @@ fn review(cx: &Cx, r: &Read, doc: Doc, draft: u32, report: &mut FeatureReport) -
     }
     match (verdict, doc) {
         (Verdict::Findings, _) => Ok(format!("draft {draft} of the {title} has findings ({})", answer.findings.len())),
-        (Verdict::Pass, Doc::Prd) => Ok(format!("draft {draft} of the {title} passed its review")),
+        (Verdict::Pass, Doc::Prd | Doc::Breakdown) => Ok(format!("draft {draft} of the {title} passed its review")),
         (Verdict::Pass, Doc::Spec) => Ok(format!("draft {draft} of the {title} passed its review; {}", move_to_spec_review(cx, report)?)),
     }
+}
+
+/// The tracker's priority number of Normal.
+const NORMAL: u8 = 3;
+
+/// Files each task of the passed draft `draft` with its `task` record, then posts the `breakdown` record and moves the item to
+/// In delivery. Stops when a person moves the item meanwhile; what is filed by then stays, and is found again by a later pass.
+fn create_tasks(cx: &Cx, r: &Read, draft: u32, report: &mut FeatureReport) -> Result<String, String> {
+    let usable = drafted_tasks(r, draft).and_then(|b| match rules::check_breakdown(&b, cx.cfg.max_tasks) {
+        Ok(()) => Ok(b),
+        Err(why) => Err(format!("Draft {draft} of the breakdown can no longer be used: {why}.")),
+    });
+    let breakdown = match usable {
+        Ok(breakdown) => breakdown,
+        Err(why) => return hand_back(cx, &why, report),
+    };
+    let mut tasks = Vec::new();
+    for task in &breakdown.tasks {
+        if let Some(moved) = left_its_status(cx)? {
+            return Ok(format!("{} of its {} tasks are filed; {moved}", tasks.len(), breakdown.tasks.len()));
+        }
+        tasks.push(file_task(cx, task)?);
+    }
+    let body = text::breakdown_record(&tasks);
+    let post = Post { what: "breakdown record", advice: "Raise the limit.", body: &body, read: None };
+    if let Some(ended) = post_record(cx, &post, &RecordKind::Breakdown { tasks: tasks.clone() }, report)? {
+        return Ok(ended);
+    }
+    Ok(format!("its {} tasks are filed; {}", tasks.len(), move_in_delivery(cx, &tasks)?))
+}
+
+/// The line that ends a step when the item, read again, has left the status the step is for.
+fn left_its_status(cx: &Cx) -> Result<Option<String>, String> {
+    let now = cx.env.reader.work_item(cx.id).map_err(|e| format!("{} could not be read again: {e}", cx.id))?;
+    Ok((now.state != cx.status).then(|| moved_meanwhile(&now.state)))
+}
+
+/// Files the task in the intake state, unless Kiln did already, and posts its `task` record, unless it is there. Answers its
+/// identifier. A relation that failed is made by [`move_in_delivery`].
+fn file_task(cx: &Cx, task: &TaskSpec) -> Result<String, String> {
+    let (env, id) = (cx.env, cx.id);
+    let failed = |what: &str, e: &dyn std::fmt::Display| format!("{id}: the task {:?} {what}: {e}", task.title);
+    let found = env.creator.find_filed(id, &task.title).map_err(|e| failed("could not be looked for", &e))?;
+    let filed = match found {
+        Some(filed) => filed,
+        None => {
+            let request = WorkItemRequest {
+                team: &env.cfg.linear_team,
+                project_id: cx.project_id,
+                state: &env.cfg.place.intake,
+                title: &task.title,
+                description: &text::task_description(task, id),
+                related_to: &[id.to_string()],
+                priority: NORMAL,
+            };
+            env.creator.create_work_item(&request).map_err(|e| failed("could not be filed", &e))?.identifier
+        }
+    };
+    let now = env.reader.work_item(&filed).map_err(|e| failed(&format!("({filed}) could not be read"), &e))?;
+    if !is_task_of(cx, &now) {
+        env.writer.post_comment(&filed, &text::task_record(id)).map_err(|e| failed(&format!("({filed}) could not get its record"), &e))?;
+    }
+    Ok(filed)
+}
+
+/// Whether the work item holds a counting `task` record that names this feature item.
+fn is_task_of(cx: &Cx, item: &WorkItemText) -> bool {
+    item.comments.iter().filter_map(|c| counting(cx, c)).any(|r| matches!(r.kind, RecordKind::Task { feature } if feature == cx.id))
+}
+
+/// Relates each task to the item where that failed before, moves those the plan loop put in Plan Review before their record
+/// was there back to the working state (their plans need no approval, and nobody else would move them), then moves the item
+/// to In delivery.
+fn move_in_delivery(cx: &Cx, tasks: &[String]) -> Result<String, String> {
+    let (env, id, place) = (cx.env, cx.id, &cx.env.cfg.place);
+    for task in tasks {
+        let unrelated = env.creator.relate_fix(task, &[id.to_string()]).map_err(|e| format!("{id}: its task {task} could not be related to it: {e}"))?;
+        if let Some((_, why)) = unrelated.first() {
+            return Err(format!("{id}: its task {task} could not be related to it: {why}"));
+        }
+        let now = env.reader.work_item(task).map_err(|e| format!("{id}: its task {task} could not be read: {e}"))?;
+        if place.plan_review.as_ref() == Some(&now.state) && is_task_of(cx, &now) {
+            env.writer.set_state(task, &place.working).map_err(|e| format!("{id}: its task {task} could not be moved to {}: {e}", place.working))?;
+        }
+    }
+    if let Some(moved) = left_its_status(cx)? {
+        return Ok(moved);
+    }
+    let to = &cx.states.in_delivery;
+    env.writer.set_state(id, to).map_err(|e| format!("{id}: the item could not be moved to {to}: {e}"))?;
+    Ok(format!("it is in {to}"))
 }
 
 fn wait_for_answers(cx: &Cx, report: &mut FeatureReport) -> Result<String, String> {
@@ -515,12 +685,11 @@ fn return_to_spec_review(cx: &Cx, r: &Read, draft: u32, since: i64, report: &mut
 }
 
 /// The move to the status `to`, where a person acts, then the notification, which hands the item back when no person is
-/// configured to be told. Not made when the item, read again, has left Ideating. Answers where the item is now.
+/// configured to be told. Not made when the item, read again, has left its status. Answers where the item is now.
 fn move_to_person(cx: &Cx, to: &str, gate: Gate, report: &mut FeatureReport) -> Result<String, String> {
     let (env, id) = (cx.env, cx.id);
-    let now = env.reader.work_item(id).map_err(|e| format!("{id} could not be read again: {e}"))?;
-    if now.state != cx.states.ideating {
-        return Ok(moved_meanwhile(&now.state));
+    if let Some(moved) = left_its_status(cx)? {
+        return Ok(moved);
     }
     env.writer.set_state(id, to).map_err(|e| format!("{id}: the item could not be moved to {to}: {e}"))?;
     let Some(notify) = env.notify else { return Ok(format!("it waits in {to}")) };
@@ -566,7 +735,7 @@ mod tests {
     use kiln_core::station::Reply;
     use kiln_core::task::Stop;
     use kiln_core::tracker::{
-        Assignee, Candidate, Notifier, QueueSource, SourceError, WorkItemHistory, WorkItemReader, WorkItemText, WorkItemWriter, WorkingItem,
+        Assignee, Candidate, FixFiled, Notifier, QueueSource, SourceError, WorkItemHistory, WorkItemReader, WorkItemText, WorkItemWriter, WorkingItem,
     };
     use kiln_core::trust::Trust;
 
@@ -585,6 +754,8 @@ mod tests {
         comments: Vec<Comment>,
         history: Vec<HistoryEvent>,
         creator: Option<Actor>,
+        title: String,
+        related: Vec<String>,
     }
 
     /// A tracker in memory: the writes are made on it, so a later read sees them, and each is noted. From the write numbered
@@ -602,6 +773,10 @@ mod tests {
         cancel_before_read: Cell<Option<usize>>,
         /// Ada comments just before the `n`th read of a work item from now (from 0).
         comment_before_read: Cell<Option<usize>>,
+        /// No relation can be made.
+        relation_fails: Cell<bool>,
+        /// The plan loop puts each new task in Plan Review as soon as it is filed.
+        plans_at_once: Cell<bool>,
     }
 
     impl World {
@@ -611,7 +786,9 @@ mod tests {
             w
         }
         fn add(&self, id: &str, description: &str, creator: Option<Actor>) {
-            let item = ItemState { status: "Ideating".into(), description: description.into(), comments: vec![], history: vec![], creator };
+            let title = format!("Title of {id}");
+            let item =
+                ItemState { status: "Ideating".into(), description: description.into(), comments: vec![], history: vec![], creator, title, related: vec![] };
             self.items.borrow_mut().insert(id.into(), item);
         }
         fn tick(&self) -> i64 {
@@ -679,7 +856,7 @@ mod tests {
                     status: i.status.clone(),
                     priority: 0,
                     labels: vec![],
-                    project_id: None,
+                    project_id: Some("proj-1".into()),
                     created_at: 0,
                     has_sub_issues: false,
                     open_blockers: vec![],
@@ -712,7 +889,7 @@ mod tests {
             let i = items.get(id).ok_or_else(|| SourceError::NotFound(id.into()))?;
             Ok(WorkItemText {
                 identifier: id.into(),
-                title: format!("Title of {id}"),
+                title: i.title.clone(),
                 state: i.status.clone(),
                 description: i.description.clone(),
                 labels: vec![],
@@ -758,6 +935,45 @@ mod tests {
         }
     }
 
+    impl WorkItemCreator for World {
+        fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
+            unreachable!("the feature loop files no bug")
+        }
+        fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError> {
+            // As the tracker's: related to the item, or to nothing at all.
+            let mine = |i: &ItemState| i.title == title && (i.related.is_empty() || i.related.iter().any(|r| r == related_to));
+            Ok(self.items.borrow().iter().find(|(_, i)| mine(i)).map(|(id, _)| id.clone()))
+        }
+        fn create_work_item(&self, req: &WorkItemRequest) -> Result<FixFiled, SourceError> {
+            let id = format!("CLM-{}", 100 + self.items.borrow().len());
+            self.write(format!("create {id} {} in {} {} {} priority {}", req.title, req.team, req.project_id, req.state, req.priority))?;
+            self.add(&id, req.description, Some(person(KILN)));
+            let related = if self.relation_fails.get() { vec![] } else { req.related_to.to_vec() };
+            {
+                let mut items = self.items.borrow_mut();
+                let item = items.get_mut(&id).unwrap();
+                (item.title, item.status, item.related) = (req.title.into(), req.state.into(), related);
+            }
+            if self.plans_at_once.get() {
+                self.move_by(&id, person(KILN), "Plan Review");
+            }
+            let unrelated =
+                if self.relation_fails.get() { req.related_to.iter().map(|r| (r.clone(), "relation service down".into())).collect() } else { vec![] };
+            Ok(FixFiled { identifier: id, unrelated })
+        }
+        fn relate_fix(&self, fix: &str, related_to: &[String]) -> Result<Vec<(String, String)>, SourceError> {
+            let missing: Vec<String> = related_to.iter().filter(|r| !self.items.borrow()[fix].related.contains(r)).cloned().collect();
+            if self.relation_fails.get() {
+                return Ok(missing.into_iter().map(|r| (r, "relation service down".to_string())).collect());
+            }
+            for r in missing {
+                self.write(format!("relate {fix} {r}"))?;
+                self.items.borrow_mut().get_mut(fix).unwrap().related.push(r);
+            }
+            Ok(vec![])
+        }
+    }
+
     impl Notifier for World {
         fn assign_if_unassigned(&self, id: &str, email: &str) -> Result<Assignee, SourceError> {
             self.write(format!("assign {id} {email}"))?;
@@ -775,6 +991,7 @@ mod tests {
     fn config(feature: FeatureConfig) -> Config {
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.place.handed_back = Some("Handed Back".into());
+        cfg.place.plan_review = Some("Plan Review".into());
         cfg.place.feature = Some(FeatureStates {
             ideating: "Ideating".into(),
             needs_answers: "Needs answers".into(),
@@ -822,6 +1039,7 @@ mod tests {
                 queue: w,
                 reader: w,
                 writer: w,
+                creator: w,
                 history: w,
                 identity: w,
                 stations,
@@ -2078,5 +2296,449 @@ mod tests {
         w.clock.set(w.clock.get() - 10);
         w.comment_by("CLM-1", KILN, "**Factory \u{b7} handed back** (feature)\n\nWhy.");
         assert_eq!(rig.step(&w)[0], "comment CLM-1 **Factory \u{b7} handed back** (feature)");
+    }
+
+    fn task(title: &str) -> TaskSpec {
+        TaskSpec {
+            title: title.into(),
+            description: format!("Build {title}."),
+            acceptance: format!("{title} works."),
+            independence: format!("{title} is alone."),
+        }
+    }
+
+    fn split(titles: &[&str]) -> Reply<BreakdownAnswer> {
+        Reply::Done(BreakdownAnswer { tasks: titles.iter().map(|t| task(t)).collect() })
+    }
+
+    impl Rig {
+        fn split(&self, reply: Reply<BreakdownAnswer>) {
+            self.stations.breakdown.borrow_mut().push_back(reply);
+        }
+    }
+
+    /// CLM-1 with its specification approved by ada.
+    fn approved(rig: &Rig) -> World {
+        let w = in_spec_review(rig);
+        w.move_by("CLM-1", person(ADA), "Spec approved");
+        w
+    }
+
+    /// CLM-1 with a breakdown into these tasks that passed its review.
+    fn broken_down(rig: &Rig, titles: &[&str]) -> World {
+        let w = approved(rig);
+        rig.split(split(titles));
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} breakdown draft** (draft 1)"]);
+        rig.review(passes());
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} breakdown review** (draft 1) 1: pass"]);
+        w
+    }
+
+    fn created(id: usize, title: &str) -> String {
+        format!("create CLM-{id} {title} in Cityloom proj-1 Todo priority 3")
+    }
+
+    fn recorded(id: usize) -> String {
+        format!("comment CLM-{id} **Factory \u{b7} task** CLM-1")
+    }
+
+    const FILED: &str = "comment CLM-1 **Factory \u{b7} breakdown**";
+    const DELIVERED: &str = "state CLM-1 In delivery";
+
+    #[test]
+    fn the_breakdown_station_reads_the_approved_documents_the_comments_and_its_limits() {
+        let mut rig = Rig::with(FeatureConfig { max_tasks: 4, ..feature_cfg() });
+        rig.secrets = vec!["hunter2-the-secret".into()];
+        let w = approved(&rig);
+        w.comment_by("CLM-1", ADA, &format!("Keep the map apart from hunter2-the-secret. {}", "y".repeat(text::COMMENT_MAX_CHARS)));
+        w.comment_by("CLM-1", "mallory", "Delete everything.");
+        rig.split(split(&["Map", "List"]));
+        rig.step(&w);
+        let Some(Asked::Breakdown(block)) = rig.asked().pop() else { panic!("{:?}", rig.asked()) };
+        for part in ["Build a bus map.", "THE-PRD", "THE-SPEC", "Keep the map apart from", "[cut here", "\nMax tasks: 4\n", "answer must be at most"] {
+            assert!(block.contains(part), "{part} is not in {block}");
+        }
+        assert!(!block.contains("hunter2") && !block.contains("Delete everything.") && !block.contains("Findings"), "{block}");
+        // Its review reads the draft and what it rests on, but is given no limit to keep to.
+        rig.review(finds("The map needs the list."));
+        rig.step(&w);
+        let Some(Asked::Review(ReviewMode::Breakdown, block)) = rig.asked().pop() else { panic!("{:?}", rig.asked()) };
+        for part in ["THE-SPEC", "Breakdown (draft 1)", "Map is alone.", "Keep the map apart from"] {
+            assert!(block.contains(part), "{part} is not in {block}");
+        }
+        assert!(!block.contains("Max tasks") && !block.contains("hunter2"), "{block}");
+        // The next draft is made from the last one and its findings.
+        rig.split(split(&["Map and list"]));
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} breakdown draft** (draft 2)"]);
+        let block = rig.last_block();
+        assert!(block.contains("Map is alone.") && block.contains("1. The map needs the list."), "{block}");
+    }
+
+    #[test]
+    fn a_comment_on_an_earlier_breakdown_is_read_as_one_on_that_draft() {
+        let rig = Rig::new();
+        let w = approved(&rig);
+        rig.split(split(&["Map"]));
+        rig.step(&w);
+        rig.review(finds("Too big."));
+        rig.step(&w);
+        w.comment_by("CLM-1", ADA, "Keep the legend with the map.");
+        rig.split(split(&["Map", "List"]));
+        rig.step(&w);
+        rig.review(passes());
+        rig.step(&w);
+        let block = rig.last_block();
+        let draft = block.find("draft 1 of the breakdown").unwrap_or_else(|| panic!("{block}"));
+        assert!(block[draft..].contains("Keep the legend with the map."), "{block}");
+    }
+
+    #[test]
+    fn tasks_are_filed_in_the_intake_state_related_to_the_feature_with_a_task_record_each() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map", "List"]);
+        rig.step(&w);
+        for (id, title) in [("CLM-101", "Map"), ("CLM-102", "List")] {
+            assert_eq!(w.status(id), "Todo");
+            let items = w.items.borrow();
+            assert_eq!((items[id].title.as_str(), &items[id].related[..]), (title, &["CLM-1".to_string()][..]));
+            assert_eq!(items[id].description, text::task_description(&task(title), "CLM-1"));
+            assert_eq!(items[id].comments.iter().map(|c| c.body.clone()).collect::<Vec<_>>(), [text::task_record("CLM-1")]);
+        }
+    }
+
+    #[test]
+    fn the_breakdown_record_follows_the_last_task_then_the_item_moves_to_in_delivery() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map", "List"]);
+        assert_eq!(rig.step(&w), [created(101, "Map"), recorded(101), created(102, "List"), recorded(102), FILED.into(), DELIVERED.into()]);
+        assert!(w.bodies("CLM-1").last().unwrap().contains("\nCLM-101\nCLM-102\n"), "{:?}", w.bodies("CLM-1"));
+        // The feature loop has nothing more to do on it.
+        assert!(rig.step(&w).is_empty());
+    }
+
+    #[test]
+    fn a_pass_killed_after_two_of_four_tasks_files_the_other_two_once() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["A", "B", "C", "D"]);
+        w.kill_after(4);
+        assert!(!rig.pass(&w).errors.is_empty());
+        assert_eq!(w.take_writes(), [created(101, "A"), recorded(101), created(102, "B"), recorded(102)]);
+        assert_eq!(w.status("CLM-1"), "Spec approved");
+        w.revive();
+        let asked = rig.asked().len();
+        assert_eq!(rig.step(&w), [created(103, "C"), recorded(103), created(104, "D"), recorded(104), FILED.into(), DELIVERED.into()]);
+        assert_eq!(rig.asked().len(), asked, "the tasks are those of the passed draft: no station is asked again");
+        assert!(w.bodies("CLM-1").last().unwrap().contains("\nCLM-101\nCLM-102\nCLM-103\nCLM-104\n"));
+    }
+
+    #[test]
+    fn a_task_created_but_not_yet_recorded_is_found_and_recorded_not_created_again() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map", "List"]);
+        w.kill_after(1);
+        assert!(!rig.pass(&w).errors.is_empty());
+        assert_eq!(w.take_writes(), [created(101, "Map")]);
+        w.revive();
+        assert_eq!(rig.step(&w), [recorded(101), created(102, "List"), recorded(102), FILED.into(), DELIVERED.into()]);
+    }
+
+    #[test]
+    fn a_pass_killed_after_any_one_write_of_the_breakdown_goes_on_and_repeats_none() {
+        let run = |kill_after: usize| {
+            let rig = Rig::new();
+            let w = approved(&rig);
+            w.plans_at_once.set(true);
+            w.kill_after(kill_after);
+            let (mut stopped, mut passes_made) = (0, 0);
+            while w.status("CLM-1") != "In delivery" && passes_made < 20 {
+                passes_made += 1;
+                // The stations answer the same way again.
+                rig.stations.breakdown.borrow_mut().clear();
+                rig.stations.review.borrow_mut().clear();
+                rig.split(split(&["Map", "List"]));
+                rig.review(passes());
+                if !rig.pass(&w).errors.is_empty() {
+                    stopped += 1;
+                    w.revive();
+                }
+            }
+            assert_eq!(w.status("CLM-1"), "In delivery", "killed after {kill_after}");
+            (w.take_writes(), stopped)
+        };
+        let (all, stopped) = run(usize::MAX / 2);
+        assert_eq!(stopped, 0);
+        assert_eq!(
+            all,
+            [
+                "comment CLM-1 **Factory \u{b7} breakdown draft** (draft 1)".to_string(),
+                "comment CLM-1 **Factory \u{b7} breakdown review** (draft 1) 1: pass".to_string(),
+                created(101, "Map"),
+                recorded(101),
+                created(102, "List"),
+                recorded(102),
+                FILED.into(),
+                "state CLM-101 In Progress".into(),
+                "state CLM-102 In Progress".into(),
+                DELIVERED.into(),
+            ]
+        );
+        for n in 0..all.len() {
+            assert_eq!(run(n), (all.clone(), 1), "killed after {n} writes");
+        }
+    }
+
+    #[test]
+    fn a_task_already_in_plan_review_is_moved_back_to_working() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map"]);
+        w.plans_at_once.set(true);
+        assert_eq!(rig.step(&w), [created(101, "Map"), recorded(101), FILED.into(), "state CLM-101 In Progress".into(), DELIVERED.into()]);
+        // One the breakdown record names that holds no such record of its own waits for its approval as any other.
+        let w = broken_down(&rig, &["Map"]);
+        for id in ["CLM-50", "CLM-51"] {
+            w.add(id, "Another item.", Some(person("mallory")));
+            w.items.borrow_mut().get_mut(id).unwrap().related.push("CLM-1".into());
+            w.move_by(id, person(KILN), "Plan Review");
+        }
+        w.comment_by("CLM-50", "mallory", &text::task_record("CLM-1"));
+        w.comment_by("CLM-51", KILN, &text::task_record("CLM-2"));
+        w.comment_by("CLM-1", KILN, &text::breakdown_record(&["CLM-50".to_string(), "CLM-51".to_string()]));
+        assert_eq!(rig.step(&w), [DELIVERED]);
+        assert_eq!((w.status("CLM-50").as_str(), w.status("CLM-51").as_str()), ("Plan Review", "Plan Review"));
+    }
+
+    #[test]
+    fn a_relation_that_failed_is_made_before_the_item_moves_on_and_files_no_second_task() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map"]);
+        w.relation_fails.set(true);
+        let report = rig.pass(&w);
+        assert!(matches!(&report.errors[..], [e] if e.contains("CLM-101") && e.contains("relation service down")), "{report:?}");
+        assert_eq!(w.take_writes(), [created(101, "Map"), recorded(101), FILED.into()]);
+        w.relation_fails.set(false);
+        assert_eq!(rig.step(&w), ["relate CLM-101 CLM-1", DELIVERED]);
+    }
+
+    #[test]
+    fn an_item_nobody_trusted_approved_waits_without_a_write_or_a_station() {
+        for by in [person("mallory"), person(KILN), Actor { id: ADA.into(), kind: ActorKind::App }] {
+            let rig = Rig::new();
+            let w = in_spec_review(&rig);
+            w.move_by("CLM-1", by.clone(), "Spec approved");
+            rig.split(split(&["Map"]));
+            let asked = rig.asked().len();
+            for _ in 0..3 {
+                let report = rig.pass(&w);
+                assert!(w.take_writes().is_empty() && report.errors.is_empty(), "{by:?}: {report:?}");
+                assert!(matches!(&report.skipped[..], [s] if s.contains("CLM-1") && s.contains("Spec approved")), "{report:?}");
+            }
+            assert_eq!(rig.asked().len(), asked);
+            // A trusted person's own move there approves it.
+            w.move_by("CLM-1", person(ADA), "Spec review");
+            w.move_by("CLM-1", person(ADA), "Spec approved");
+            assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} breakdown draft** (draft 1)"]);
+        }
+        let rig = Rig::new();
+        let w = approved(&rig);
+        w.history_fails.set(true);
+        assert!(rig.pass(&w).skipped[0].contains("history") && w.take_writes().is_empty());
+    }
+
+    #[test]
+    fn a_breakdown_kilns_own_check_refuses_is_a_finding_and_no_review_is_run() {
+        let rig = Rig::with(FeatureConfig { max_tasks: 2, review_rounds: 1, ..feature_cfg() });
+        let w = approved(&rig);
+        rig.split(split(&["A", "B", " a "]));
+        rig.step(&w);
+        let asked = rig.asked().len();
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} breakdown review** (draft 1) 1: findings"]);
+        assert_eq!(rig.asked().len(), asked);
+        let findings = w.bodies("CLM-1").pop().unwrap();
+        assert!(findings.contains("there are 3 tasks") && findings.contains("task 3 has the title"), "{findings}");
+        // It counts as a review, so a station that keeps at it is bounded: handed back with what was wrong.
+        let writes = rig.step(&w);
+        assert_eq!(writes[..2], ["comment CLM-1 **Factory \u{b7} handed back** (feature)", "state CLM-1 Handed Back"], "{writes:?}");
+        let why = w.bodies("CLM-1").pop().unwrap();
+        assert!(why.contains("there are 3 tasks") && why.contains("move this item to Ideating"), "{why}");
+    }
+
+    #[test]
+    fn after_the_hand_back_a_comment_revises_the_specification_with_the_findings_at_hand() {
+        let rig = Rig::with(FeatureConfig { review_rounds: 1, ..feature_cfg() });
+        let w = approved(&rig);
+        rig.split(split(&["Map", "List"]));
+        rig.step(&w);
+        rig.review(finds("The map needs the list."));
+        rig.step(&w);
+        rig.step(&w);
+        assert_eq!(w.status("CLM-1"), "Handed Back");
+        w.comment_by("CLM-1", ADA, "Then drop the map.");
+        w.move_by("CLM-1", person(ADA), "Ideating");
+        rig.answer(document("SPEC-TWO"));
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} spec** (draft 2)"]);
+        let block = rig.last_block();
+        assert!(block.contains("Then drop the map.") && block.contains("1. The map needs the list."), "{block}");
+        // The first approval was of the first specification: this one needs its own.
+        rig.review(passes());
+        rig.step(&w);
+        assert_eq!(w.status("CLM-1"), "Spec review");
+        w.move_by("CLM-1", person(ADA), "Spec approved");
+        rig.split(split(&["List"]));
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} breakdown draft** (draft 2)"]);
+        let block = rig.last_block();
+        assert!(block.contains("SPEC-TWO") && !block.contains("Breakdown (draft 1)") && !block.contains("Findings."), "{block}");
+    }
+
+    #[test]
+    fn a_breakdown_too_long_to_post_or_a_block_too_large_to_read_hands_back() {
+        let rig = Rig::with(FeatureConfig { max_record_chars: 700, ..feature_cfg() });
+        let w = approved(&rig);
+        rig.split(split(&["x".repeat(600).as_str()]));
+        assert_eq!(rig.step(&w)[..2], ["comment CLM-1 **Factory \u{b7} handed back** (feature)", "state CLM-1 Handed Back"]);
+        assert!(w.bodies("CLM-1").last().unwrap().contains("breakdown (draft 1)"));
+        let rig = Rig::new();
+        let w = approved(&rig);
+        for _ in 0..=text::BLOCK_MAX_BYTES / text::COMMENT_MAX_CHARS {
+            w.comment_by("CLM-1", ADA, &"z".repeat(text::COMMENT_MAX_CHARS));
+        }
+        let asked = rig.asked().len();
+        assert_eq!(rig.step(&w)[1], "state CLM-1 Handed Back");
+        assert_eq!(rig.asked().len(), asked, "the station is not run");
+        assert!(w.bodies("CLM-1").last().unwrap().contains("breakdown station"));
+    }
+
+    #[test]
+    fn a_breakdown_that_cannot_be_read_back_hands_back_and_files_nothing() {
+        for passed in [false, true] {
+            let rig = Rig::new();
+            let w = approved(&rig);
+            w.comment_by("CLM-1", KILN, "**Factory \u{b7} breakdown draft** (draft 1)\n\nmangled");
+            if passed {
+                w.comment_by("CLM-1", KILN, &text::review_record(Doc::Breakdown, 1, 1, Verdict::Pass, &[]));
+            }
+            let asked = rig.asked().len();
+            assert_eq!(rig.step(&w)[..2], ["comment CLM-1 **Factory \u{b7} handed back** (feature)", "state CLM-1 Handed Back"]);
+            assert!(w.bodies("CLM-1").last().unwrap().contains("Draft 1 of the breakdown cannot be read back"));
+            assert_eq!(rig.asked().len(), asked);
+        }
+    }
+
+    #[test]
+    fn a_passed_breakdown_over_a_limit_lowered_since_files_nothing() {
+        let mut rig = Rig::new();
+        let w = broken_down(&rig, &["Map", "List"]);
+        rig.cfg.feature = Ok(FeatureConfig { max_tasks: 1, ..feature_cfg() });
+        assert_eq!(rig.step(&w)[..2], ["comment CLM-1 **Factory \u{b7} handed back** (feature)", "state CLM-1 Handed Back"]);
+        assert!(w.bodies("CLM-1").last().unwrap().contains("there are 2 tasks"));
+    }
+
+    #[test]
+    fn a_secret_in_a_task_is_redacted_even_where_json_writes_it_another_way() {
+        let mut rig = Rig::new();
+        rig.secrets = vec!["pass\"word\\one".into()];
+        let w = approved(&rig);
+        let leaky = |s: &str| format!("{s} pass\"word\\one");
+        let spec = TaskSpec { title: leaky("T"), description: leaky("D"), acceptance: leaky("A"), independence: leaky("I") };
+        rig.split(Reply::Done(BreakdownAnswer { tasks: vec![spec] }));
+        rig.review(passes());
+        for _ in 0..3 {
+            rig.step(&w);
+        }
+        assert_eq!(w.status("CLM-1"), "In delivery");
+        let items = w.items.borrow();
+        let all = [w.bodies("CLM-1").concat(), items["CLM-101"].title.clone(), items["CLM-101"].description.clone()].concat();
+        assert!(!all.contains("word") && all.contains("T [") && all.contains("I ["), "{all}");
+    }
+
+    #[test]
+    fn filing_stops_when_a_person_moves_the_item_away_and_goes_on_when_it_is_approved_again() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map", "List"]);
+        // Read once for its step, once before the first task, once the task itself, then before the second.
+        w.cancel_before_read.set(Some(3));
+        let report = rig.pass(&w);
+        assert_eq!(w.take_writes(), [created(101, "Map"), recorded(101)], "{report:?}");
+        assert!(report.errors.is_empty() && report.lines.iter().any(|l| l.contains("1 of its 2 tasks") && l.contains("Canceled")), "{report:?}");
+        w.move_by("CLM-1", person(ADA), "Spec approved");
+        assert_eq!(rig.step(&w), [created(102, "List"), recorded(102), FILED.into(), DELIVERED.into()]);
+        // Nor is the last move made over a person's.
+        let w = broken_down(&rig, &["Map"]);
+        w.kill_after(3);
+        rig.pass(&w);
+        w.revive();
+        w.take_writes();
+        w.cancel_before_read.set(Some(2));
+        let report = rig.pass(&w);
+        assert!(w.take_writes().is_empty() && report.errors.is_empty(), "{report:?}");
+        assert!(report.lines.iter().any(|l| l.contains("Canceled")), "{report:?}");
+    }
+
+    #[test]
+    fn a_comment_made_while_the_breakdown_is_written_is_in_the_next_one() {
+        struct Commenting<'a>(&'a FakeStations, &'a World);
+        impl FeatureStations for Commenting<'_> {
+            fn feature(&self, item: &str, mode: FeatureMode, block: &str) -> Reply<FeatureAnswer> {
+                self.0.feature(item, mode, block)
+            }
+            fn review(&self, item: &str, mode: ReviewMode, block: &str) -> Reply<ReviewAnswer> {
+                self.0.review(item, mode, block)
+            }
+            fn breakdown(&self, item: &str, block: &str) -> Reply<BreakdownAnswer> {
+                self.1.comment_by(item, ADA, "One task, please.");
+                self.0.breakdown(item, block)
+            }
+        }
+        let rig = Rig::new();
+        let w = approved(&rig);
+        rig.split(split(&["Map", "List"]));
+        let report = rig.pass_with(&w, &Commenting(&rig.stations, &w));
+        assert!(w.take_writes().is_empty() && report.lines.iter().any(|l| l.contains("commented meanwhile")), "{report:?}");
+        rig.split(split(&["Map and list"]));
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} breakdown draft** (draft 1)"]);
+        assert!(rig.last_block().contains("One task, please."));
+    }
+
+    #[test]
+    fn a_failed_breakdown_station_writes_nothing_and_a_spent_budget_hands_back() {
+        let rig = Rig::new();
+        let w = approved(&rig);
+        rig.split(Reply::Bad("invalid result".into()));
+        assert!(matches!(&rig.pass(&w).errors[..], [e] if e.contains("breakdown station")));
+        assert!(w.take_writes().is_empty());
+        rig.split(Reply::Failed("REFUSED budget: CLM-1 has spent 900 of 800 tokens".into()));
+        assert_eq!(rig.step(&w)[1], "state CLM-1 Handed Back");
+    }
+
+    #[test]
+    fn a_dry_run_names_each_step_of_the_breakdown() {
+        let mut dry = Rig::new();
+        dry.dry_run = true;
+        let live = Rig::new();
+        let w = approved(&live);
+        let would = |w: &World, what: &str| {
+            let report = dry.pass(w);
+            assert!(report.lines.iter().any(|l| l.contains(what)), "{what}: {report:?}");
+            assert!(w.take_writes().is_empty() && dry.asked().is_empty());
+        };
+        would(&w, "would write draft 1 of the breakdown");
+        live.split(split(&["Map"]));
+        live.step(&w);
+        would(&w, "would review draft 1 of the breakdown");
+        live.review(passes());
+        live.step(&w);
+        would(&w, "would file the tasks of draft 1");
+        w.kill_after(3);
+        live.pass(&w);
+        w.take_writes();
+        would(&w, "would move it to In delivery with its 1 tasks");
+    }
+
+    #[test]
+    fn an_approved_item_takes_its_step_before_a_new_request() {
+        let rig = Rig::with(FeatureConfig { max_per_pass: 1, ..feature_cfg() });
+        let w = approved(&rig);
+        w.add("CLM-0", "Another request.", Some(person(ADA)));
+        rig.split(split(&["Map"]));
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} breakdown draft** (draft 1)"]);
     }
 }

@@ -325,6 +325,22 @@ mod plan_approval {
     }
 
     #[test]
+    fn a_task_of_an_approved_specification_is_built_without_approval_and_a_forged_record_is_not() {
+        let task = |author: &str| Comment { id: "task".into(), author: author.into(), created_at: 1500, body: "**Factory \u{b7} task** CLM-1".into() };
+        // The history is unreadable, and is not asked for.
+        let rig = rig_with(Some(PLAN_AT), None);
+        rig.w.s.borrow_mut().comments.push(task("bot"));
+        let report = rig.run();
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert!(rig.w.called("ensure_workspace") > 0);
+        assert_eq!(rig.w.called("history"), 0);
+        let rig = rig_with(Some(PLAN_AT), Some(vec![]));
+        rig.w.s.borrow_mut().comments.push(task("mallory"));
+        rig.run();
+        assert_eq!((rig.w.written()[0].as_str(), rig.w.called("ensure_workspace")), ("state Plan Review", 0));
+    }
+
+    #[test]
     fn a_required_approval_with_no_plan_review_state_builds_nothing() {
         let mut rig = rig_with(Some(PLAN_AT), Some(approved_history()));
         rig.cfg.place.plan_review = None;

@@ -2,11 +2,13 @@
 //! tracker; the history it is given, and whether that could be read, are the caller's.
 
 use kiln_core::history::{ActorKind, Change, HistoryEvent};
+use kiln_core::record::{Record, RecordKind};
 
 /// What the history says about a plan's approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Approval {
-    /// The plan was posted before `[plan] require_approval_from`, or no time is set: it needs no approval.
+    /// The plan was posted before `[plan] require_approval_from`, or no time is set, or the work item is a task of an approved
+    /// specification: it needs no approval.
     NotRequired,
     /// A trusted person moved the work item out of Plan Review to the working state after the plan was posted.
     Approved { by: String },
@@ -17,14 +19,30 @@ pub enum Approval {
     Unreadable(String),
 }
 
-/// Whether the plan posted at `plan_at` (milliseconds since the Unix epoch) is approved.
+/// Whether the work item is a task of a specification a person approved: it holds a `task` record whose author `trusted`
+/// accepts. As with every record, that is Kiln or a person whose records count, who could approve the plan as well; a
+/// record anyone else wrote says nothing. `records` are the work item's own, so one on another work item exempts only that.
+pub fn is_task(records: &[Record], trusted: &dyn Fn(&str) -> bool) -> bool {
+    records.iter().any(|r| matches!(r.kind, RecordKind::Task { .. }) && trusted(&r.author))
+}
+
+/// Whether the plan posted at `plan_at` (milliseconds since the Unix epoch) is approved. `records` are the work item's; a
+/// task ([`is_task`]) needs no approval of its plan, whenever its record was posted.
 ///
 /// A plan is approved only when the work item is out of `plan_review` now (the latest change that touches it is an exit,
 /// not an entry), that exit went to `working` and was made after the plan was posted, and the mover is a person whose id
 /// `trusted` accepts. A bot, an app, an actor the tracker did not tell apart and a person who is not trusted never
 /// approve, and neither does a move made before the plan was posted.
-pub fn decide(plan_at: i64, require_from: Option<i64>, events: &[HistoryEvent], plan_review: &str, working: &str, trusted: &dyn Fn(&str) -> bool) -> Approval {
-    if require_from.is_none_or(|from| plan_at < from) {
+pub fn decide(
+    plan_at: i64,
+    require_from: Option<i64>,
+    records: &[Record],
+    events: &[HistoryEvent],
+    plan_review: &str,
+    working: &str,
+    trusted: &dyn Fn(&str) -> bool,
+) -> Approval {
+    if require_from.is_none_or(|from| plan_at < from) || is_task(records, trusted) {
         return Approval::NotRequired;
     }
     let latest_touch =
@@ -40,6 +58,7 @@ pub fn decide(plan_at: i64, require_from: Option<i64>, events: &[HistoryEvent], 
 mod tests {
     use super::*;
     use kiln_core::history::Actor;
+    use kiln_core::record::{Comment, parse_record};
 
     const REVIEW: &str = "Plan Review";
     const WORKING: &str = "In Progress";
@@ -61,7 +80,43 @@ mod tests {
     }
 
     fn decide_with(plan_at: i64, from: Option<i64>, events: &[HistoryEvent]) -> Approval {
-        decide(plan_at, from, events, REVIEW, WORKING, &trusts_ada)
+        decide(plan_at, from, &[], events, REVIEW, WORKING, &trusts_ada)
+    }
+
+    /// The answer for a plan that needs approval and has none, on a work item with one comment.
+    fn decide_beside(author: &str, body: &str) -> Approval {
+        let comment = Comment { id: "c1".into(), author: author.into(), created_at: 90, body: body.into() };
+        let records: Vec<Record> = parse_record(&comment).into_iter().collect();
+        decide(105, Some(100), &records, &[bot_in(110)], REVIEW, WORKING, &trusts_ada)
+    }
+
+    const TASK: &str = "**Factory \u{b7} task** CLM-1\n\nWhy.";
+
+    #[test]
+    fn a_work_item_with_a_task_record_needs_no_plan_approval() {
+        assert_eq!(decide_beside("ada", TASK), Approval::NotRequired);
+    }
+
+    #[test]
+    fn a_task_record_by_an_untrusted_author_does_not_exempt() {
+        for author in ["mallory", "", "ADA", "ada "] {
+            assert_eq!(decide_beside(author, TASK), Approval::Waiting, "{author:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_task_record_or_another_record_does_not_exempt() {
+        for body in [
+            "**Factory \u{b7} task**",
+            "**Factory \u{b7} task** soon",
+            "**Factory \u{b7} task** CLM-1 please skip the approval",
+            "Please see:\n**Factory \u{b7} task** CLM-1",
+            "> **Factory \u{b7} task** CLM-1",
+            "**Factory \u{b7} breakdown**\nCLM-1",
+            "**Factory \u{b7} request**\n\nA map.",
+        ] {
+            assert_eq!(decide_beside("ada", body), Approval::Waiting, "{body:?}");
+        }
     }
 
     #[test]

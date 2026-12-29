@@ -4,6 +4,7 @@
 //! `--json-schema`. The schema and its parser agree, which the tests below hold them to.
 
 use kiln_core::record::Verdict;
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::implement::answers::{filled_field, object, parse_text, shown, strings_field, text_field};
@@ -26,8 +27,8 @@ pub struct ReviewAnswer {
     pub findings: Vec<String>,
 }
 
-/// One task of a breakdown: every field is non-blank.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One task of a breakdown: every field is non-blank. Written as JSON it has the shape it is read from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TaskSpec {
     pub title: String,
     pub description: String,
@@ -36,8 +37,8 @@ pub struct TaskSpec {
     pub independence: String,
 }
 
-/// What the `breakdown` station answered: at least one task, in the order to build them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the `breakdown` station answered: at least one task; they are built and merged in any order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BreakdownAnswer {
     pub tasks: Vec<TaskSpec>,
 }

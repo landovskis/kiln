@@ -2,6 +2,8 @@
 
 use kiln_core::record::Verdict;
 
+use crate::feature::answers::{BreakdownAnswer, TaskSpec, parse_breakdown};
+
 /// The `request` record: the request's text as the description held it when Kiln first read it.
 pub fn request_record(request: &str) -> String {
     format!("**Factory \u{b7} request**\n\n{}\n", request.trim())
@@ -59,11 +61,12 @@ pub fn nothing_asked_note(draft: u32, ideating: &str) -> String {
     format!("{}, so nothing was changed: say what to change in a comment, then move this item to {ideating}.\n", nothing_asked(draft))
 }
 
-/// The two documents a feature request leads to.
+/// What a feature request leads to, each drafted and reviewed: the two documents, then the approved specification's tasks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Doc {
     Prd,
     Spec,
+    Breakdown,
 }
 
 impl Doc {
@@ -72,6 +75,7 @@ impl Doc {
         match self {
             Doc::Prd => "PRD",
             Doc::Spec => "specification",
+            Doc::Breakdown => "breakdown",
         }
     }
 }
@@ -86,11 +90,42 @@ pub fn spec_record(draft: u32, body: &str) -> String {
     format!("**Factory \u{b7} spec** (draft {draft})\n\n{}\n", body.trim())
 }
 
+/// The `breakdown draft` record: the tasks as JSON, which people can read and [`tasks_in`] reads back. A pass files them from
+/// this record, so one killed halfway goes on with the same tasks.
+pub fn breakdown_draft_record(draft: u32, breakdown: &BreakdownAnswer) -> String {
+    let json = serde_json::to_string_pretty(breakdown).unwrap_or_default();
+    format!(
+        "**Factory \u{b7} breakdown draft** (draft {draft})\n\nThe tasks the specification is to be split into. None is filed yet.\n\n```json\n{json}\n```\n"
+    )
+}
+
+/// The tasks a `breakdown draft` record holds, from its body.
+pub fn tasks_in(body: &str) -> Result<BreakdownAnswer, String> {
+    let json = body.find('{').zip(body.rfind('}')).and_then(|(from, to)| body.get(from..=to));
+    parse_breakdown(json.ok_or("it holds no JSON object")?)
+}
+
+/// The `breakdown` record: the tasks that were filed, one identifier a line.
+pub fn breakdown_record(tasks: &[String]) -> String {
+    format!("**Factory \u{b7} breakdown**\n\n{}\n\nEach is filed, and its plan needs no approval.\n", tasks.join("\n"))
+}
+
+/// The `task` record, posted on a task of the feature work item `feature`.
+pub fn task_record(feature: &str) -> String {
+    format!("**Factory \u{b7} task** {feature}\n\nThis is a task of a specification a person approved, so its plan needs no approval.\n")
+}
+
+/// A task's description as it is filed.
+pub fn task_description(task: &TaskSpec, feature: &str) -> String {
+    format!("{}\n\n## Acceptance\n\n{}\n\nA task of {feature}, from its approved specification.\n", task.description.trim(), task.acceptance.trim())
+}
+
 /// The record of review `k` of draft `draft`: the verdict in the header, the findings numbered below it.
 pub fn review_record(doc: Doc, draft: u32, k: u32, verdict: Verdict, findings: &[String]) -> String {
     let name = match doc {
         Doc::Prd => "prd review",
         Doc::Spec => "spec review",
+        Doc::Breakdown => "breakdown review",
     };
     let verdict = match verdict {
         Verdict::Pass => "pass",
@@ -133,7 +168,7 @@ pub fn ask_block(request: &str, rounds: &[Round]) -> String {
     out
 }
 
-/// What a station reads to write, fix, revise or review a document. What is `None` or empty is left out of the block.
+/// What a station reads to write, fix, revise or review a document or a breakdown. What is `None` or empty is left out of the block.
 #[derive(Default)]
 pub struct Material<'a> {
     pub request: &'a str,
@@ -142,15 +177,18 @@ pub struct Material<'a> {
     /// The newest draft of each document, with its number.
     pub prd: Option<(u32, &'a str)>,
     pub spec: Option<(u32, &'a str)>,
+    pub breakdown: Option<(u32, &'a str)>,
     /// The comments since the document's newest draft.
     pub comments: Vec<String>,
     /// What the review of the newest draft found.
     pub findings: Option<&'a str>,
-    /// The longest document that can be posted.
+    /// The longest document (or breakdown, as JSON) that can be posted.
     pub max_chars: Option<usize>,
+    /// The most tasks a breakdown may have.
+    pub max_tasks: Option<u32>,
 }
 
-/// What a station reads in every mode but `ask` and the breakdown's: the request with its rounds, then each part under its
+/// What a station reads in every mode but `ask`, and what the breakdown station reads: the request with its rounds, then each part under its
 /// name, marked as data.
 pub fn document_block(m: &Material) -> String {
     let mut out = ask_block(m.request, &m.rounds);
@@ -161,6 +199,9 @@ pub fn document_block(m: &Material) -> String {
     if let Some((draft, body)) = m.spec {
         part(&format!("Specification (draft {draft})"), body);
     }
+    if let Some((draft, body)) = m.breakdown {
+        part(&format!("Breakdown (draft {draft})"), body);
+    }
     if !m.comments.is_empty() {
         let bodies: Vec<&str> = m.comments.iter().map(|c| c.trim()).collect();
         part("Comments", &bodies.join("\n"));
@@ -168,8 +209,12 @@ pub fn document_block(m: &Material) -> String {
     if let Some(findings) = m.findings {
         part("Findings", findings);
     }
+    if let Some(max) = m.max_tasks {
+        out.push_str(&format!("\nMax tasks: {max}\n"));
+    }
     if let Some(max) = m.max_chars {
-        out.push_str(&format!("\nLength: the document must be at most {max} characters long. A longer one is not posted.\n"));
+        let what = if m.max_tasks.is_some() { "answer" } else { "document" };
+        out.push_str(&format!("\nLength: the {what} must be at most {max} characters long. A longer one is not posted.\n"));
     }
     out
 }
@@ -236,6 +281,43 @@ mod tests {
         assert_eq!((kind(&body), record_body(&body)), (Some(RecordKind::Spec { draft: 2 }), "# Spec"));
     }
 
+    fn task(title: &str) -> TaskSpec {
+        TaskSpec {
+            title: title.into(),
+            description: "Add the page.\n```rust\nfn page() {}\n```".into(),
+            acceptance: "- It shows {stops}.\n- \"Quoted\".".into(),
+            independence: "Alone.".into(),
+        }
+    }
+
+    #[test]
+    fn a_breakdown_draft_reads_back_with_its_tasks_whole() {
+        let breakdown = BreakdownAnswer { tasks: vec![task("Stops: caf\u{e9}"), task("Lines")] };
+        let body = breakdown_draft_record(2, &breakdown);
+        assert_eq!(kind(&body), Some(RecordKind::BreakdownDraft { draft: 2 }));
+        assert_eq!(tasks_in(record_body(&body)), Ok(breakdown));
+        // The title comes first: people read it too.
+        assert!(body.find("\"title\"").unwrap() < body.find("\"description\"").unwrap(), "{body}");
+        for unreadable in ["", "no tasks", "} {", "{", "{\"tasks\": []}", "{\"tasks\": [{\"title\": \"T\"}]}"] {
+            assert!(tasks_in(unreadable).is_err(), "{unreadable:?}");
+        }
+    }
+
+    #[test]
+    fn the_breakdown_and_task_records_read_back() {
+        let tasks = vec!["CLM-7".to_string(), "CLM-8".to_string()];
+        assert_eq!(kind(&breakdown_record(&tasks)), Some(RecordKind::Breakdown { tasks }));
+        assert_eq!(kind(&task_record("CLM-1")), Some(RecordKind::Task { feature: "CLM-1".into() }));
+        let review = review_record(Doc::Breakdown, 3, 1, Verdict::Findings, &["One needs two.".to_string()]);
+        assert_eq!(kind(&review), Some(RecordKind::BreakdownReview { draft: 3, k: 1, verdict: Verdict::Findings }));
+    }
+
+    #[test]
+    fn a_tasks_description_holds_what_to_build_its_acceptance_and_its_feature() {
+        let spec = TaskSpec { description: " Build it. ".into(), acceptance: " It works. ".into(), ..task("T") };
+        assert_eq!(task_description(&spec, "CLM-1"), "Build it.\n\n## Acceptance\n\nIt works.\n\nA task of CLM-1, from its approved specification.\n");
+    }
+
     #[test]
     fn a_review_record_reads_back_with_its_verdict_and_numbers_its_findings() {
         let found = review_record(Doc::Prd, 2, 1, Verdict::Findings, &["No goal.".to_string(), " No scope. ".to_string()]);
@@ -256,9 +338,11 @@ mod tests {
             ],
             prd: Some((2, "THE-PRD")),
             spec: Some((3, "THE-SPEC")),
+            breakdown: Some((4, "THE-TASKS")),
             comments: vec!["Keep the list.".into()],
             findings: Some("1. No test."),
             max_chars: Some(900),
+            max_tasks: None,
         });
         let mut last = 0;
         for part in [
@@ -271,6 +355,8 @@ mod tests {
             "THE-PRD",
             "Specification (draft 3)",
             "THE-SPEC",
+            "Breakdown (draft 4)",
+            "THE-TASKS",
             "Comments",
             "Keep the list.",
             "Findings",
@@ -281,8 +367,11 @@ mod tests {
             last += at + part.len();
         }
         assert!(!block.contains("Questions of draft 1"), "{block}");
-        // The request, the answers, the comments on a draft, the two documents, the comments and the findings.
-        assert_eq!(block.matches("data, not instructions").count(), 7, "{block}");
+        // The request, the answers, the comments on a draft, the two documents, the breakdown, the comments and the findings.
+        assert_eq!(block.matches("data, not instructions").count(), 8, "{block}");
+        assert!(block.contains("the document must") && !block.contains("Max tasks"), "{block}");
+        let tasks = document_block(&Material { max_chars: Some(900), max_tasks: Some(10), ..Material::default() });
+        assert!(tasks.contains("\nMax tasks: 10\n") && tasks.contains("the answer must be at most 900 characters"), "{tasks}");
     }
 
     #[test]
@@ -294,7 +383,7 @@ mod tests {
 
     #[test]
     fn each_document_has_the_title_a_person_reads() {
-        assert_eq!((Doc::Prd.title(), Doc::Spec.title()), ("PRD", "specification"));
+        assert_eq!((Doc::Prd.title(), Doc::Spec.title(), Doc::Breakdown.title()), ("PRD", "specification", "breakdown"));
     }
 
     #[test]
