@@ -342,7 +342,8 @@ fail. Triage records `Flow: tests`; the plan loop checks the plan's `## Faults` 
 implement loop runs the test-writer and the tests gate (`gate.py tests`, in a gate sandbox), then review, evidence and the PR.
 The evidence is the gate's report: no test is run again for it.
 
-**Where the branch's code runs: only in sandboxes, until a person approves the PR.** The tests gate builds and runs it in a gate sandbox
+**Where the branch's code runs: on Kiln's side, only in sandboxes until a person approves the PR.** CityLoom's own CI (presubmit, on
+`pull_request`) also runs the branch, from the moment the PR is open. The tests gate builds and runs it in a gate sandbox
 with the network closed; the test-writer, the reviewer, the evidence check and the merge station each work in a station's sandbox. The host
 runs none of it, and a tests gate that refuses is never answered by running `just setup` again. After the approval the merge loop
 runs the batch's test suite on the host, network included, for this flow as for the others.
