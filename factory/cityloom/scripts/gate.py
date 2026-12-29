@@ -88,7 +88,9 @@ Known residual risks of the tests gate (rules 1 and 2), which no text reading cl
 the whitelist of macros above; new tests run in the same process as the old ones (the environment, the working folder,
 statics, files, `std::panic::set_hook`), and the per-test results of rule 3 catch only an old test whose result is missing
 or failing; and a new test that reads the product's own source can "catch" every fault without testing any behaviour, which
-the proof by faults (`_prove_native`) must account for.
+the proof by faults (`_prove_native`) must account for; a test body may also start subprocesses (`std::process::Command`),
+use the network, and (`#[sqlx::test(migrations = …, fixtures(…))]`) run SQL from a folder it adds on the shared Postgres.
+No symbolic link, submodule or mode change (the executable bit included) is taken anywhere (`_special_modes`).
 Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
 passes built as the green gate builds it (`--config=ci`), none of the base's is gone or newly ignored, a new one that is
 ignored or did not run fails, and `scripts/ci/bazel_complete.py`, `just format-check` and the version line (the base's)
@@ -514,6 +516,8 @@ def _not_plain(item: CodeItem) -> Optional[str]:
         bare = re.sub(r"#\s*!?\s*\[[^\]]*\]", "", code).strip()
         if not _PLAIN_USE.fullmatch(bare):
             return "is not a test, a module or `use` of one explicit path: new tests call the product's code and std's, and bring no helpers"
+        if re.split(r"\W+", bare.rstrip("; "))[-1] in _VALUE_MACROS:
+            return "names one of std's value macros, which it could point to another: a new test may not"
     return None
 
 
@@ -1569,6 +1573,24 @@ class Gate:
             report.problems.append(f"{len(made)} entries: more than the {LIMITS['native']} faults a native test can be proved against")
         return report
 
+    def _special_modes(self, base: str, head: str, changed: List[str]) -> Tuple[List[str], List[str]]:
+        """What git stores that is not a file's text: a symbolic link (what it holds is its target, and the compiler and
+        Bazel read what it points to), a submodule, and a mode that changes (the executable bit) of a file that exists.
+        None is taken, anywhere; the other changed paths are given back."""
+        modes = self._modes(base, head)
+        problems, rest = [], []
+        for path in sorted(changed):
+            old, new = modes.get(path, (_ABSENT, _ABSENT))
+            if "120000" in (old, new):
+                problems.append(f"{path}: a symbolic link, which the tests flow does not take: the compiler and Bazel read what it points to")
+            elif "160000" in (old, new):
+                problems.append(f"{path}: a submodule, which the tests flow does not take")
+            elif old != new and _ABSENT not in (old, new):
+                problems.append(f"{path}: its mode changes ({old} to {new}), which the tests flow may not do")
+            else:
+                rest.append(path)
+        return problems, rest
+
     def _binary_files(self, base: str, head: str, changed: List[str]) -> Tuple[List[str], List[str]]:
         """The files that are not text, judged without reading them, and the changed paths that are text. A file added
         to a test folder is an addition; a changed or removed one, one elsewhere, and a Rust file that is no text, are
@@ -1682,7 +1704,9 @@ class Gate:
         changed = self._changed(base, head)
 
         # Rules 1 and 2, from the history alone.
-        report.problems, changed = self._binary_files(base, head, changed)
+        report.problems, changed = self._special_modes(base, head, changed)
+        found, changed = self._binary_files(base, head, changed)
+        report.problems += found
         report.problems += self._only_tests(base, head, changed)
         report.problems += self._tests_kept(base, head, changed)
         if report.problems:
@@ -1725,7 +1749,9 @@ class Gate:
 
     def _blob(self, rev: str, path: str) -> Tuple[bool, Optional[str]]:
         """Whether the file is there at `rev`, and its text: None when it is not UTF-8 text (or holds a NUL)."""
-        shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True)
+        # `cat-file blob`, not `show`: `show` reads `[`, `*` and `?` of a path that is not there as a pattern, and finds an
+        # empty file; a symbolic link would give its target, which `_special_modes` refuses before anything is read.
+        shown = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], cwd=self.repo, capture_output=True)
         if shown.returncode != 0:
             return False, None
         try:
@@ -1739,7 +1765,7 @@ class Gate:
 
     def _exact(self, rev: str, path: str) -> Optional[str]:
         """As `_show`, but the blob as it is: UTF-8 whatever the locale, and no line ending translated."""
-        shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True)
+        shown = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], cwd=self.repo, capture_output=True)
         return shown.stdout.decode("utf-8") if shown.returncode == 0 else None
 
     def _declared_for_tests(self, rev: str, path: str) -> bool:
@@ -1753,7 +1779,7 @@ class Gate:
         return False
 
     def _blocks_at(self, rev: str, path: str) -> List[str]:
-        shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
+        shown = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
         return cfg_test_blocks(shown.stdout) if shown.returncode == 0 else []
 
 

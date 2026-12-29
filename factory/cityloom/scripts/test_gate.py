@@ -1707,3 +1707,112 @@ def test_tests_fails_a_rust_file_that_is_not_text(repo: Repo, tests_bazel: Branc
         "crates/x/src/tests.rs: a Rust file that is not UTF-8 text, which the gate cannot read",
         "crates/x/tests/bad.rs: a Rust file that is not UTF-8 text, which the gate cannot read",
     ]
+
+
+# Links, submodules and modes: what git stores for them is not the file the compiler and Bazel read.
+LINK_PROBLEM = "a symbolic link, which the tests flow does not take: the compiler and Bazel read what it points to"
+
+
+def place(repo: Repo, spec: dict) -> None:
+    """Files of the worktree: text, bytes, `("link", target)`, `("mode", 0o755, text)`, or None to remove."""
+    for name, what in spec.items():
+        file = repo.root / name
+        if file.is_symlink() or file.exists():
+            file.unlink()
+        if what is None:
+            continue
+        file.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(what, tuple) and what[0] == "link":
+            os.symlink(what[1], file)
+        elif isinstance(what, tuple):
+            file.write_text(what[2], encoding="utf-8")
+            file.chmod(what[1])
+        elif isinstance(what, bytes):
+            file.write_bytes(what)
+        else:
+            file.write_text(what, encoding="utf-8")
+
+
+def special(repo: Repo, bazel: FakeBazel, base: dict, head: dict, gitlink: str | None = None) -> list[str]:
+    place(repo, base)
+    first = commit_fake(repo, OLD, {**BASE_FILES, **SUPPORTED})
+    place(repo, head)
+    commit_fake(repo, NEW_PASSING)
+    if gitlink:
+        repo.git("update-index", "--add", "--cacheinfo", f"160000,{first},{gitlink}")
+        repo.git("commit", "-q", "--amend", "--no-edit")
+        (repo.root / gitlink).mkdir(parents=True, exist_ok=True)  # a submodule that is not checked out is an empty folder
+    return gate.Gate(repo.root, runner=bazel).tests(first, faults_file(repo)).problems
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "crates/x/tests/it_link.rs",
+        "crates/x/tests/data/link.txt",
+        "crates/x/tests/a b/ünï.rs",
+        "crates/x/tests/-dash.rs",
+        "crates/x/data.rs",
+    ],
+)
+def test_tests_fails_a_symbolic_link_added_anywhere(repo: Repo, tests_bazel: BranchBazel, name: str) -> None:
+    assert special(repo, tests_bazel, {}, {name: ("link", "data/golden.txt")}) == [f"{name}: {LINK_PROBLEM}"]
+
+
+def test_tests_fails_a_file_replaced_by_a_link_and_a_link_by_a_file(repo: Repo, tests_bazel: BranchBazel) -> None:
+    path = "crates/x/tests/data/golden.txt"
+    assert special(repo, tests_bazel, {}, {path: ("link", "../../../../../outside")}) == [f"{path}: {LINK_PROBLEM}"]
+
+
+def test_tests_fails_a_link_replaced_by_a_file(repo: Repo, tests_bazel: BranchBazel) -> None:
+    path = "crates/x/tests/data/link.txt"
+    assert special(repo, tests_bazel, {path: ("link", "golden.txt")}, {path: "text\n"}) == [f"{path}: {LINK_PROBLEM}"]
+
+
+def test_tests_fails_a_link_to_a_place_outside_the_repository(repo: Repo, tests_bazel: BranchBazel) -> None:
+    path = "crates/x/tests/data/out.txt"
+    assert special(repo, tests_bazel, {}, {path: ("link", "/etc/passwd")}) == [f"{path}: {LINK_PROBLEM}"]
+
+
+def test_tests_fails_a_submodule_added(repo: Repo, tests_bazel: BranchBazel) -> None:
+    path = "crates/x/tests/vendored"
+    assert special(repo, tests_bazel, {}, {}, gitlink=path) == [f"{path}: a submodule, which the tests flow does not take"]
+
+
+@pytest.mark.parametrize("path", ["crates/x/src/tests.rs", "crates/x/tests/data/golden.txt"])
+def test_tests_fails_a_change_of_mode_alone(repo: Repo, tests_bazel: BranchBazel, path: str) -> None:
+    text = SUPPORTED[path] if path in SUPPORTED else BASE_FILES[path]
+    problems = special(repo, tests_bazel, {}, {path: ("mode", 0o755, text)})
+    assert problems == [f"{path}: its mode changes (100644 to 100755), which the tests flow may not do"]
+
+
+def test_tests_fails_the_two_hidden_rust_files(repo: Repo, tests_bazel: BranchBazel) -> None:
+    # A test that is a link to " ", a file of that name beside it that holds the Rust, which the compiler builds.
+    rust = "impl crate::Probe {\n    pub fn value(&self) -> u32 {\n        2\n    }\n}\n"
+    problems = special(repo, tests_bazel, {}, {"crates/x/tests/zz.rs": ("link", " "), "crates/x/tests/ ": rust})
+    assert problems == [f"crates/x/tests/zz.rs: {LINK_PROBLEM}"]
+    zq = "\n#[cfg(test)]\nmod zq {\n    mod tests {\n        mod m;\n    }\n}\n"
+    head = {"crates/x/src/lib.rs": HELPED + zq, "crates/x/src/zq/tests/m.rs": ("link", " "), "crates/x/src/zq/tests/ ": rust}
+    assert f"crates/x/src/zq/tests/m.rs: {LINK_PROBLEM}" in special(repo, tests_bazel, {}, head)
+
+
+# `git show rev:path` reads `[`, `*` and `?` of a path that is not there as a pattern, and finds an empty file.
+
+
+@pytest.mark.parametrize("name", ["a[1].txt", "a*.txt", "a?.txt"])
+def test_tests_allows_a_fixture_added_whose_name_has_a_pattern_character(repo: Repo, tests_bazel: BranchBazel, name: str) -> None:
+    assert special(repo, tests_bazel, {}, {f"crates/x/tests/data/{name}": "more\n"}) == [UNPROVED]
+
+
+@pytest.mark.parametrize("name", ["a[1].txt", "a*.txt"])
+def test_tests_fails_a_changed_fixture_whose_name_has_a_pattern_character(repo: Repo, tests_bazel: BranchBazel, name: str) -> None:
+    path = f"crates/x/tests/data/{name}"
+    assert special(repo, tests_bazel, {path: "one\n"}, {path: "two\n"}) == [f"{path}: an existing test fixture is changed or gone"]
+
+
+def test_tests_fails_a_use_that_points_a_value_macro_to_another(repo: Repo, tests_bazel: BranchBazel) -> None:
+    added = "\nmod extra {\n    use dep::assert_eq;\n\n    #[test]\n    fn t() {}\n}\n"
+    problems = supported(repo, tests_bazel, {"crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"] + added})
+    assert problems == [
+        "crates/x/src/tests.rs: `use dep::assert_eq;` names one of std's value macros, which it could point to another: a new test may not"
+    ]
