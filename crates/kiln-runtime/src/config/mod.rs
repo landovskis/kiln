@@ -329,6 +329,8 @@ pub struct MergeConfig {
     pub integration_dir: PathBuf,
     /// How long the batch's test run may take, in minutes. Default 180.
     pub test_timeout_minutes: u32,
+    /// The most runs of CI a search for the work item that breaks CI may spend, over the whole search. Default 3.
+    pub bisect_max_runs: u32,
 }
 
 /// The deploy loop's settings (`[deploy]` in Kiln's TOML).
@@ -908,6 +910,12 @@ fn parse_ideate(section: Option<&toml::Value>, factory: &Value) -> Result<Ideate
 /// The merge test run's default patience, in minutes.
 const DEFAULT_TEST_TIMEOUT_MINUTES: u32 = 180;
 
+/// The keys `[merge]` knows.
+const MERGE_KEYS: [&str; 4] = ["enabled", "integration_dir", "test_timeout_minutes", "bisect_max_runs"];
+
+/// The runs of CI a bisect of a red batch may spend, unless `[merge] bisect_max_runs` says otherwise.
+pub const DEFAULT_BISECT_MAX_RUNS: u32 = 3;
+
 /// Reads `[merge]`: every key is optional, one problem per bad key, whatever the others hold.
 fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<MergeConfig, Vec<String>> {
     let mut problems = Vec::new();
@@ -917,6 +925,9 @@ fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<Me
         Some(toml::Value::Table(t)) => t,
         Some(_) => return Err(vec!["merge must be a table".to_string()]),
     };
+    for key in table.keys().filter(|k| !MERGE_KEYS.contains(&k.as_str())) {
+        problems.push(format!("merge.{key} is not a setting of the merge loop"));
+    }
     let enabled = match table.get("enabled") {
         None => false,
         Some(toml::Value::Boolean(b)) => *b,
@@ -945,7 +956,15 @@ fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<Me
             DEFAULT_TEST_TIMEOUT_MINUTES
         }
     };
-    if problems.is_empty() { Ok(MergeConfig { enabled, integration_dir, test_timeout_minutes }) } else { Err(problems) }
+    let bisect_max_runs = match table.get("bisect_max_runs") {
+        None => DEFAULT_BISECT_MAX_RUNS,
+        Some(toml::Value::Integer(n)) if *n >= 1 && u32::try_from(*n).is_ok() => *n as u32,
+        Some(_) => {
+            problems.push("merge.bisect_max_runs must be a whole number of 1 or more".to_string());
+            DEFAULT_BISECT_MAX_RUNS
+        }
+    };
+    if problems.is_empty() { Ok(MergeConfig { enabled, integration_dir, test_timeout_minutes, bisect_max_runs }) } else { Err(problems) }
 }
 
 /// The docs gate's default patience, in minutes (a site build and its checks).
@@ -2397,6 +2416,20 @@ mod tests {
         assert!(load(dir.path(), &toml_with("[deploy]\nenabled = true\n")).unwrap().deploy().unwrap().enabled);
         let cfg = load(dir.path(), &toml_with("[deploy]\nenabled = \"yes\"\n")).expect("a bad [deploy] stops no other command");
         assert_eq!(cfg.deploy().unwrap_err(), ["deploy.enabled must be true or false"]);
+    }
+
+    #[test]
+    fn bisect_max_runs_defaults_to_three_and_must_be_positive() {
+        let (dir, token) = setup();
+        let toml_with = |merge: &str| toml_for(dir.path(), &format!("{}\n[merge]\n{merge}", good_toml(&token)));
+        assert_eq!(load(dir.path(), &toml_with("")).unwrap().merge().unwrap().bisect_max_runs, 3);
+        assert_eq!(load(dir.path(), &toml_with("bisect_max_runs = 5\n")).unwrap().merge().unwrap().bisect_max_runs, 5);
+        let cfg = load(dir.path(), &toml_with("bisect_max_run = 2\n")).unwrap();
+        assert_eq!(cfg.merge().unwrap_err(), ["merge.bisect_max_run is not a setting of the merge loop"], "a misspelt key is refused");
+        for bad in ["0", "-1", "\"3\"", "2.5", "true"] {
+            let cfg = load(dir.path(), &toml_with(&format!("bisect_max_runs = {bad}\n"))).unwrap();
+            assert_eq!(cfg.merge().unwrap_err(), ["merge.bisect_max_runs must be a whole number of 1 or more"], "{bad}");
+        }
     }
 
     #[test]

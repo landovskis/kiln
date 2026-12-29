@@ -122,6 +122,11 @@ paused = false
 # integration_dir = "/srv/worktrees/integration"
 # How long the batch's test run may take, in minutes. Default 180.
 # test_timeout_minutes = 180
+# When a batch is red, the loop splits it in two (by PR number) and builds the halves one after the other, each after the
+# previous deploy, to find the work item that breaks CI. This is the most CI runs the whole search may spend (1 or more;
+# the red run that began it is not counted). A work item found alone is handed back with no stop; a search that spends
+# its runs without finding one hands back everything under suspicion and records a stop. Default 3.
+# bisect_max_runs = 3
 
 # The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln-runtime implement once` is live by
 # default and refuses unless enabled is true here, and the

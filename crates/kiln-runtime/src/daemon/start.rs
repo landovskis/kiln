@@ -124,7 +124,7 @@ mod tests {
         cfg.deploy = Ok(config::DeployConfig { enabled: s.deploy });
         cfg.intake = Ok(config::IntakeConfig { enabled: s.intake });
         cfg.plan = Ok(config::PlanConfig { enabled: s.plan, require_approval_from: None });
-        cfg.merge = Ok(config::MergeConfig { enabled: s.merge, integration_dir: "i".into(), test_timeout_minutes: 180 });
+        cfg.merge = Ok(config::MergeConfig { enabled: s.merge, integration_dir: "i".into(), test_timeout_minutes: 180, bisect_max_runs: 3 });
         cfg.implement = Ok(config::ImplementConfig {
             enabled: s.implement,
             scratch_dir: "s".into(),

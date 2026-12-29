@@ -14,6 +14,7 @@ use kiln_core::facts::IssueKey;
 use kiln_core::place::{Loop, Place};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use crate::merge::bisect::BisectState;
 use crate::shadow::status::loop_name;
 
 mod catalog;
@@ -280,6 +281,10 @@ impl Store {
                 PRIMARY KEY (issue, kind)
             )",
         )?;
+        // The state of a search for the work item that breaks CI: one open search per repository.
+        db.execute_batch("CREATE TABLE IF NOT EXISTS merge_bisects (repo TEXT PRIMARY KEY, state TEXT NOT NULL)")?;
+        // The integration pull requests a bisect closed on purpose: the recovery of a lost red report leaves them alone.
+        db.execute_batch("CREATE TABLE IF NOT EXISTS merge_bisected (repo TEXT NOT NULL, pr INTEGER NOT NULL, PRIMARY KEY (repo, pr))")?;
         db.execute_batch(&MERGE_BATCHES_TABLE.replacen("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1))?;
         // Additive: a database made before `rerun_at` existed gets the column; one that has it is left alone.
         let has_rerun_at = db.prepare("SELECT 1 FROM pragma_table_info('merge_batches') WHERE name = 'rerun_at'")?.exists([])?;
@@ -533,6 +538,41 @@ impl Store {
     pub fn clear_stop(&self, now: i64) -> Result<bool, StoreError> {
         let n = self.db.execute("UPDATE merge_stops SET cleared_at = ?1 WHERE cleared_at IS NULL AND repo = ?2", params![now, self.repo])?;
         Ok(n > 0)
+    }
+
+    /// The open search for the work item that breaks CI, if there is one. A row that cannot be read back is an error:
+    /// the caller treats it as no search (and clears it).
+    pub fn bisect_state(&self) -> Result<Option<BisectState>, StoreError> {
+        let mut stmt = self.db.prepare("SELECT state FROM merge_bisects WHERE repo = ?1")?;
+        let mut rows = stmt.query_map(params![self.repo], |r| r.get::<_, String>(0))?;
+        match rows.next().transpose()? {
+            None => Ok(None),
+            Some(text) => serde_json::from_str(&text).map(Some).map_err(|e| StoreError::new(format!("the saved bisect cannot be read: {e}"))),
+        }
+    }
+
+    /// Saves the search, replacing the repository's earlier one.
+    pub fn save_bisect(&self, s: &BisectState) -> Result<(), StoreError> {
+        let text = serde_json::to_string(s).map_err(|e| StoreError::new(e.to_string()))?;
+        self.db.execute("INSERT OR REPLACE INTO merge_bisects (repo, state) VALUES (?1, ?2)", params![self.repo, text])?;
+        Ok(())
+    }
+
+    /// Notes that a search closed the integration PR `pr` on purpose, so that its work items were not all handed back.
+    pub fn note_bisected(&self, pr: u64) -> Result<(), StoreError> {
+        self.db.execute("INSERT OR IGNORE INTO merge_bisected (repo, pr) VALUES (?1, ?2)", params![self.repo, pr_to_sql(pr)?])?;
+        Ok(())
+    }
+
+    /// Whether a search closed the integration PR `pr` on purpose.
+    pub fn was_bisected(&self, pr: u64) -> Result<bool, StoreError> {
+        Ok(self.db.prepare("SELECT 1 FROM merge_bisected WHERE repo = ?1 AND pr = ?2")?.exists(params![self.repo, pr_to_sql(pr)?])?)
+    }
+
+    /// Ends the search; nothing when there is none.
+    pub fn clear_bisect(&self) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM merge_bisects WHERE repo = ?1", params![self.repo])?;
+        Ok(())
     }
 
     /// Records one merge pass; every pass is a row of its own. Returns the row's id.
@@ -1304,6 +1344,46 @@ mod tests {
         // Opening again changes nothing.
         let store = Store::open(&path).unwrap();
         assert_eq!(store.lineage_for(11).unwrap().unwrap().rebuilds, 1);
+    }
+
+    #[test]
+    fn a_bisect_is_saved_per_repository_replaced_and_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let (a, b) = (Store::open(&path).unwrap().scoped("o/a").unwrap(), Store::open(&path).unwrap().scoped("o/b").unwrap());
+        assert_eq!(a.bisect_state().unwrap(), None);
+        let s = BisectState { origin_pr: 5, runs_spent: 1, pending: vec![vec![1, 2]], culprits: vec![] };
+        a.save_bisect(&s).unwrap();
+        assert_eq!(a.bisect_state().unwrap(), Some(s.clone()));
+        assert_eq!(b.bisect_state().unwrap(), None, "another repository has its own");
+        let s2 = BisectState { runs_spent: 2, ..s };
+        a.save_bisect(&s2).unwrap();
+        assert_eq!(a.bisect_state().unwrap(), Some(s2));
+        a.clear_bisect().unwrap();
+        assert_eq!(a.bisect_state().unwrap(), None);
+        a.clear_bisect().unwrap();
+    }
+
+    #[test]
+    fn a_bisected_integration_pr_is_remembered_per_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let (a, b) = (Store::open(&path).unwrap().scoped("o/a").unwrap(), Store::open(&path).unwrap().scoped("o/b").unwrap());
+        assert!(!a.was_bisected(50).unwrap());
+        a.note_bisected(50).unwrap();
+        a.note_bisected(50).unwrap();
+        assert!(a.was_bisected(50).unwrap());
+        assert!(!a.was_bisected(51).unwrap() && !b.was_bisected(50).unwrap());
+    }
+
+    #[test]
+    fn a_bisect_row_that_cannot_be_read_is_an_error_and_clearing_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        store.db.execute("INSERT INTO merge_bisects (repo, state) VALUES ('', 'not json')", []).unwrap();
+        assert!(store.bisect_state().is_err());
+        store.clear_bisect().unwrap();
+        assert_eq!(store.bisect_state().unwrap(), None);
     }
 
     #[test]

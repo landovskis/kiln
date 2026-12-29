@@ -451,7 +451,18 @@ and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root
   integration worktree is derived from it. Before a batch it checks the host: the GitHub App's key, `gh auth status` as
   the person, `just`, `npm` and `docker info`; one missing refuses with exit 2 before anything is pushed.
 - `[merge]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off), `integration_dir` (absolute path;
-  default `<main checkout>/../worktrees/integration`) and `test_timeout_minutes` (default 180).
+  default `<main checkout>/../worktrees/integration`), `test_timeout_minutes` (default 180) and `bisect_max_runs`
+  (default 3, at least 1). A key `[merge]` does not know is refused.
+- **A red batch is bisected.** With a database, a batch that is red is not handed back whole. It is split in two by
+  ascending PR number, and the halves are built one after the other as ordinary batches (each on the then-current `main`,
+  after the previous deploy is recorded, and never past an open stop). A red half is split again; a green half is merged
+  and the other is tried next; a head that moved, or an approval that went, drops that PR out of its half. A red batch of
+  one is the culprit: it is handed back with the CI failure and **no stop**, and what is left of the search stays approved
+  and goes in an ordinary batch. The whole search spends at most `bisect_max_runs` runs of CI (the red run that began it
+  is not counted); out of runs with no culprit, everything still under suspicion is handed back and a stop is recorded
+  (`kiln-runtime merge clear` closes it). The search is kept in the database's `merge_bisects` table (one per repository),
+  and the integration PRs it closes are noted in `merge_bisected` so that the recovery of a lost red report leaves them
+  alone. A search the database cannot give back is dropped, and a red batch is handed back whole, as without a database.
 - A lock file `merge.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
   `another pass is running` and exits 0. Each live pass records a row in the database's `merge_passes` table and prints
   a `merge:` status line: the last pass and its outcome, or the open stop as `stopped at <step>: <reason>`.

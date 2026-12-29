@@ -28,8 +28,9 @@ use crate::git::github::GhRunner;
 use crate::linear::projects::Projects;
 use crate::linear::write::IssueWriter;
 use crate::merge::batch_cmd::BatchPy;
+use crate::merge::bisect::{self, BisectStep};
 use crate::merge::github::{MergeReads, PrState, ReviewsError, RunSummary};
-use crate::merge::integrate::{Env, IGh, LeftReason, Progress, Stop, StoreRerun, StoreRuns, note_stop, run_dispatch, write_private};
+use crate::merge::integrate::{Env, IGh, LeftReason, Progress, Red, Stop, StoreRerun, StoreRuns, note_stop, run_dispatch, write_private};
 use crate::shared::handback::enter_handed_back;
 use crate::shared::shell::Shell;
 use crate::shared::source::{IssueSource, PrSource};
@@ -163,11 +164,26 @@ fn merge_once_run(env: &MergeEnv) -> MergeReport {
         sent: HashSet::new(),
         complete: true,
         records_ok: true,
+        all_approved: Vec::new(),
+        bisecting: false,
+        bisect_lost: false,
     };
     if let Err(e) = pass.run() {
         pass.r.errors.push(e);
     }
     pass.r
+}
+
+/// What a red batch calls for.
+enum AfterRed {
+    /// Every included work item goes back to a person.
+    HandBackAll,
+    /// The batch was split: nothing is handed back.
+    Split,
+    /// The search ended on these PRs, which are handed back; no stop.
+    Culprits { prs: Vec<u64>, searched: bool },
+    /// The search spent its runs: these PRs are handed back and a stop is recorded.
+    GiveUp { prs: Vec<u64>, origin: u64, max: u32 },
 }
 
 /// Why a PR is not on the list after it is read again.
@@ -203,6 +219,12 @@ struct Pass<'e, 'a> {
     complete: bool,
     /// Section 1's **Missing records** was done whole (section 2's first clause).
     records_ok: bool,
+    /// Every PR the gates approved, before a search for the work item that breaks CI narrowed the list to one group.
+    all_approved: Vec<ApprovedPr>,
+    /// Whether a search narrowed this pass's list.
+    bisecting: bool,
+    /// A saved search could not be read this pass and was dropped: a red batch is then handed back whole.
+    bisect_lost: bool,
 }
 
 /// The lines of `text` that do not start `Integration PR:`: that line is the pass's to write, and
@@ -402,6 +424,16 @@ impl Pass<'_, '_> {
                 Ok(mut c) => closed.append(&mut c),
                 Err(e) => self.unread(format!("the closed PRs of {branch} could not be read: {e}")),
             }
+        }
+        // A batch a search closed on purpose is not a lost report: its work items are still being tried.
+        if let Some(store) = self.env.store {
+            closed.retain(|b| match store.was_bisected(b.number) {
+                Ok(bisected) => !bisected,
+                Err(e) => {
+                    self.r.notes.push(format!("whether #{} was closed by a bisect could not be read, so it is treated as a lost red report: {e}", b.number));
+                    true
+                }
+            });
         }
         if closed.is_empty() {
             return Ok(());
@@ -640,6 +672,8 @@ impl Pass<'_, '_> {
             Some(why) => Dispatch::No(why.clone()),
             None => decide_dispatch(clear.is_ok(), &open, list, complete),
         };
+        self.all_approved = approved.clone();
+        let approved = self.narrow_to_bisect(approved);
         let mut d = decide(&approved, self.complete);
         let mut list = approved;
         if matches!(d, Dispatch::Batch(_) | Dispatch::Resume { .. }) {
@@ -647,6 +681,9 @@ impl Pass<'_, '_> {
                 return Ok(());
             }
             list = self.reread(list);
+            if list.is_empty() && self.bisecting && self.complete {
+                self.skip_bisect_group();
+            }
             d = decide(&list, self.complete);
         }
         self.leave_foreign(&mut d);
@@ -681,6 +718,220 @@ impl Pass<'_, '_> {
         self.r.dispatched = true;
         let progress = self.env.integrate.run(d, &list);
         self.handle(progress, &list)
+    }
+
+    /// The most runs of CI a search may spend.
+    fn bisect_max_runs(&self) -> u32 {
+        self.env.cfg.merge().map_or(crate::config::DEFAULT_BISECT_MAX_RUNS, |m| m.bisect_max_runs)
+    }
+
+    /// While a search for the work item that breaks CI is open, only its next group is dispatched: the PRs of that group
+    /// that are still approved. A group with none left is skipped. A search the database cannot give back is dropped,
+    /// and the pass goes on with the whole list, as it did before there were searches.
+    fn narrow_to_bisect(&mut self, approved: Vec<ApprovedPr>) -> Vec<ApprovedPr> {
+        let Some(store) = self.env.store else {
+            return approved;
+        };
+        let max = self.bisect_max_runs();
+        let mut state = match store.bisect_state() {
+            Ok(None) => return approved,
+            Ok(Some(s)) => s,
+            Err(e) => {
+                self.r.notes.push(format!("a search for the work item that breaks CI is dropped: {e}"));
+                self.drop_bisect(store);
+                return approved;
+            }
+        };
+        loop {
+            match bisect::step(&state, max) {
+                BisectStep::Dispatch(group) => {
+                    let list: Vec<ApprovedPr> = approved.iter().filter(|p| group.contains(&p.number)).cloned().collect();
+                    if !list.is_empty() {
+                        self.bisecting = true;
+                        self.r.notes.push(format!(
+                            "searching for the work item that breaks CI: this batch is {}",
+                            list.iter().map(|p| format!("#{}", p.number)).collect::<Vec<_>>().join(", ")
+                        ));
+                        return list;
+                    }
+                    state = bisect::skip(state, max).0;
+                    if let Err(e) = store.save_bisect(&state) {
+                        self.r.notes.push(format!("a search for the work item that breaks CI is dropped: {e}"));
+                        self.drop_bisect(store);
+                        return approved;
+                    }
+                }
+                // A search that is already over, or out of runs, is not carried on: the work items go on as a batch.
+                BisectStep::Done { .. } | BisectStep::GiveUp => {
+                    self.drop_bisect(store);
+                    return approved;
+                }
+            }
+        }
+    }
+
+    /// Every member of the group about to be built dropped out in the re-read: the group goes without a run.
+    fn skip_bisect_group(&mut self) {
+        let Some(store) = self.env.store else {
+            return;
+        };
+        let max = self.bisect_max_runs();
+        match store.bisect_state() {
+            Ok(Some(state)) => {
+                if let Err(e) = store.save_bisect(&bisect::skip(state, max).0) {
+                    self.r.notes.push(format!("a search for the work item that breaks CI could not move on: {e}"));
+                    self.drop_bisect(store);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                self.r.notes.push(format!("a search for the work item that breaks CI is dropped: {e}"));
+                self.drop_bisect(store);
+            }
+        }
+    }
+
+    /// A search that could not be kept or read goes, and a red batch of this pass is handed back whole.
+    fn drop_bisect(&mut self, store: &Store) {
+        self.bisect_lost = true;
+        self.end_bisect(store);
+    }
+
+    fn end_bisect(&mut self, store: &Store) {
+        if let Err(e) = store.clear_bisect() {
+            self.r.errors.push(format!("a search for the work item that breaks CI could not be cleared: {e}"));
+        }
+    }
+
+    /// What a red batch calls for. With a database the batch is not handed back at once: the search splits it, or, when
+    /// it ends, names who to hand back. Without one, or when anything cannot be kept, every work item is handed back.
+    fn after_red(&mut self, red: &Red, closed: Option<u64>) -> AfterRed {
+        let Some(store) = self.env.store else {
+            return AfterRed::HandBackAll;
+        };
+        if self.bisect_lost {
+            return AfterRed::HandBackAll;
+        }
+        // An integration PR left open is resumed by the next pass, which a split would fight with.
+        if closed.is_none() && !red.state_left.starts_with("no integration PR was opened") {
+            self.drop_bisect(store);
+            return AfterRed::HandBackAll;
+        }
+        let max = self.bisect_max_runs();
+        let group: Vec<u64> = red.included.iter().map(|i| i.pr).collect();
+        let (state, step, searched) = match store.bisect_state() {
+            Ok(Some(s)) => {
+                let (s, step) = bisect::on_red(s, &group, max);
+                (s, step, true)
+            }
+            Ok(None) => {
+                let s = bisect::start(&group, closed.unwrap_or(0));
+                let step = bisect::step(&s, max);
+                (s, step, false)
+            }
+            Err(e) => {
+                self.r.notes.push(format!("a search for the work item that breaks CI is dropped, and the batch is handed back whole: {e}"));
+                self.drop_bisect(store);
+                return AfterRed::HandBackAll;
+            }
+        };
+        let everything_is_handed_back = matches!(&step, BisectStep::Done { culprits } if !searched && *culprits == group);
+        if !everything_is_handed_back
+            && let Some(b) = closed
+            && let Err(e) = store.note_bisected(b)
+        {
+            self.r.notes.push(format!("the closed integration PR could not be marked, so the batch is handed back whole: {e}"));
+            self.drop_bisect(store);
+            return AfterRed::HandBackAll;
+        }
+        match step {
+            BisectStep::Dispatch(_) => match store.save_bisect(&state) {
+                Ok(()) => AfterRed::Split,
+                Err(e) => {
+                    self.r.notes.push(format!("the search could not be kept, so the batch is handed back whole: {e}"));
+                    self.drop_bisect(store);
+                    AfterRed::HandBackAll
+                }
+            },
+            BisectStep::Done { culprits } => {
+                self.end_bisect(store);
+                AfterRed::Culprits { prs: culprits, searched }
+            }
+            BisectStep::GiveUp => {
+                self.end_bisect(store);
+                let prs = state.pending.concat();
+                AfterRed::GiveUp { prs, origin: state.origin_pr, max }
+            }
+        }
+    }
+
+    /// After a merged batch: the search, if one is open, moves on. A search out of runs hands back what is left.
+    fn after_green(&mut self, merged: &[u64]) -> Result<(), String> {
+        let Some(store) = self.env.store else {
+            return Ok(());
+        };
+        let max = self.bisect_max_runs();
+        let state = match store.bisect_state() {
+            Ok(None) => return Ok(()),
+            Ok(Some(s)) => s,
+            Err(e) => {
+                self.r.notes.push(format!("a search for the work item that breaks CI is dropped: {e}"));
+                self.drop_bisect(store);
+                return Ok(());
+            }
+        };
+        let (state, step) = bisect::on_green(state, merged, max);
+        match step {
+            BisectStep::Dispatch(_) => {
+                if let Err(e) = store.save_bisect(&state) {
+                    self.r.notes.push(format!("a search for the work item that breaks CI is dropped: {e}"));
+                    self.drop_bisect(store);
+                }
+            }
+            BisectStep::Done { .. } => self.end_bisect(store),
+            BisectStep::GiveUp => {
+                self.end_bisect(store);
+                let prs = state.pending.concat();
+                self.give_up(&prs, state.origin_pr, max, "", &[], None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A search that spent its runs: what is under suspicion is handed back together, and a stop is recorded.
+    fn give_up(
+        &mut self,
+        prs: &[u64],
+        origin: u64,
+        max: u32,
+        red_text: &str,
+        known: &[crate::merge::integrate::Included],
+        url: Option<&str>,
+    ) -> Result<(), String> {
+        let why = format!("the {max} runs of the search for the work item that breaks CI were spent without finding it");
+        let reason = if red_text.is_empty() { why.clone() } else { format!("{red_text}\nBisect: {why}") };
+        let mut handed = Vec::new();
+        for pr in prs {
+            let issue = known
+                .iter()
+                .find(|i| i.pr == *pr)
+                .and_then(|i| i.issue.clone())
+                .or_else(|| self.all_approved.iter().find(|p| p.number == *pr).and_then(|p| p.issue.clone()));
+            match issue {
+                Some(id) => {
+                    self.hand_back(&id, "red", &reason, url)?;
+                    handed.push(format!("#{pr}"));
+                }
+                None => self.r.notes.push(format!("#{pr} has no issue that is approved now: nothing handed back")),
+            }
+        }
+        if let Some(store) = self.env.store {
+            let stop = Stop { step: "bisect".to_string(), why, state_left: format!("handed back: {}", handed.join(", ")) };
+            if let Some(note) = note_stop(store, &stop, (origin != 0).then_some(origin), None, self.env.now) {
+                self.r.notes.push(note);
+            }
+        }
+        Ok(())
     }
 
     /// Resuming an integration PR can merge it, rebuild it or close it, and closing deletes its branch. So Kiln does that
@@ -828,6 +1079,8 @@ impl Pass<'_, '_> {
                 for s in &m.state_left {
                     self.r.notes.push(format!("State left: {s}"));
                 }
+                let merged_prs: Vec<u64> = m.included.iter().map(|i| i.pr).collect();
+                self.after_green(&merged_prs)?;
             }
             Progress::Red(red) => {
                 let what = strip_integration_lines(&red.what);
@@ -855,11 +1108,28 @@ impl Pass<'_, '_> {
                     list_of(&red.included),
                     if left.is_empty() { "none".to_string() } else { left.join("; ") }
                 );
-                for inc in &red.included {
-                    match &inc.issue {
-                        Some(id) => self.hand_back(id, "red", &reason, url.as_deref())?,
-                        None => self.r.notes.push(format!("#{} has no issue: nothing handed back", inc.pr)),
+                let hand_back_included = |this: &mut Self, only: Option<&[u64]>, reason: &str| -> Result<(), String> {
+                    for inc in red.included.iter().filter(|i| only.is_none_or(|o| o.contains(&i.pr))) {
+                        match &inc.issue {
+                            Some(id) => this.hand_back(id, "red", reason, url.as_deref())?,
+                            None => this.r.notes.push(format!("#{} has no issue: nothing handed back", inc.pr)),
+                        }
                     }
+                    Ok(())
+                };
+                match self.after_red(&red, closed_integration_pr(&red.state_left)) {
+                    AfterRed::HandBackAll => hand_back_included(self, None, &reason)?,
+                    AfterRed::Split => {
+                        self.r.notes.push(format!(
+                            "Red batch of {}: not handed back, the search for the work item that breaks CI goes on",
+                            red.included.iter().map(|i| format!("#{}", i.pr)).collect::<Vec<_>>().join(", ")
+                        ));
+                    }
+                    AfterRed::Culprits { prs, searched } => {
+                        let reason = if searched { format!("{reason}\nBisect: alone, this work item is red, so it is the one that breaks CI") } else { reason };
+                        hand_back_included(self, Some(&prs), &reason)?;
+                    }
+                    AfterRed::GiveUp { prs, origin, max } => self.give_up(&prs, origin, max, &reason, &red.included, url.as_deref())?,
                 }
                 self.r.notes.extend(left.iter().map(|l| format!("Left out: {l}")));
                 self.r.notes.push(format!("State left: {state_left}"));
@@ -1768,13 +2038,12 @@ mod tests {
         assert_eq!(writes[0], "label CLM-2: S-needs-review");
     }
 
-    /// A live pass with the Handed Back status configured.
+    /// A live pass with the Handed Back status configured. It has no database, so a red batch is handed back whole
+    /// (with one, it is bisected: see the tests of the search below).
     fn run_handed_back(w: &World) -> MergeReport {
-        let dir = tempfile::tempdir().unwrap();
-        let store = store_that_opened(&dir, &[50]);
         let mut cfg = cfg();
         cfg.place.handed_back = Some("Handed Back".to_string());
-        run_with_cfg(cfg, w, Some(&store), false)
+        run_with_cfg(cfg, w, None, false)
     }
 
     #[test]
@@ -1820,12 +2089,10 @@ mod tests {
             Progress::Red(Red { what: "just test: FAILED".into(), included: vec![included(1), included(2)], left_out: vec![], state_left: STATE_LEFT.into() });
         // Writes: label, comment, state, then the assignment of CLM-1 (index 3) fails.
         w.fail_write.set(Some(3));
-        let dir = tempfile::tempdir().unwrap();
-        let store = store_that_opened(&dir, &[50]);
         let mut cfg = cfg();
         cfg.place.handed_back = Some("Handed Back".to_string());
         cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
-        let r = run_with_cfg(cfg, &w, Some(&store), false);
+        let r = run_with_cfg(cfg, &w, None, false);
         let writes = writes(&w);
         assert_eq!(&writes[..3], ["label CLM-1: S-needs-review", writes[1].as_str(), "state CLM-1: Handed Back"], "{writes:?}");
         assert!(writes.iter().any(|x| x == "state CLM-2: Handed Back"), "the second work item is still handed back: {writes:?}");
@@ -1838,10 +2105,278 @@ mod tests {
         let w = two();
         *w.progress.borrow_mut() =
             Progress::Red(Red { what: "just test: FAILED".into(), included: vec![included(1), included(2)], left_out: vec![], state_left: STATE_LEFT.into() });
-        run(&w);
+        run_with(&w, None, false);
         let writes = writes(&w);
         assert_eq!(writes.len(), 4, "{writes:?}");
         assert!(writes.iter().all(|x| !x.starts_with("state ")), "{writes:?}");
+    }
+
+    // ---- bisecting a red batch ----
+
+    fn four() -> World {
+        World::new().with_pr(1).with_pr(2).with_pr(3).with_pr(4)
+    }
+
+    fn red_of(ns: &[u64]) -> Progress {
+        Progress::Red(Red {
+            what: "just test: FAILED".into(),
+            included: ns.iter().map(|n| included(*n)).collect(),
+            left_out: vec![],
+            state_left: STATE_LEFT.into(),
+        })
+    }
+
+    fn open_store(dir: &tempfile::TempDir) -> Store {
+        Store::open(&dir.path().join("db")).unwrap()
+    }
+
+    fn with_max_runs(max: u32) -> Config {
+        let mut c = cfg();
+        c.merge = Ok(crate::config::MergeConfig { enabled: true, integration_dir: "/i".into(), test_timeout_minutes: 180, bisect_max_runs: max });
+        c
+    }
+
+    fn dispatched_numbers(w: &World) -> Vec<Vec<u64>> {
+        w.calls
+            .borrow()
+            .iter()
+            .map(|d| match d {
+                Dispatch::Batch(l) | Dispatch::Resume { approved: l, .. } => l.iter().map(|p| p.number).collect(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_red_batch_is_split_not_handed_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let w = four();
+        *w.progress.borrow_mut() = red_of(&[1, 2, 3, 4]);
+        let r = run_with(&w, Some(&store), false);
+        assert!(writes(&w).is_empty(), "{:?}", writes(&w));
+        assert!(r.hand_backs.is_empty());
+        assert_eq!(
+            store.bisect_state().unwrap(),
+            Some(crate::merge::bisect::BisectState { origin_pr: 50, runs_spent: 0, pending: vec![vec![10, 11], vec![12, 13]], culprits: vec![] })
+        );
+        assert!(store.open_stop().unwrap().is_none(), "the cause is not unknown yet, but nothing is stopped");
+        assert!(store.was_bisected(50).unwrap(), "the closed integration PR is marked, so the recovery leaves it alone");
+    }
+
+    #[test]
+    fn the_next_pass_dispatches_only_the_first_half() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11, 12, 13], 50)).unwrap();
+        let w = four();
+        run_with(&w, Some(&store), false);
+        assert_eq!(dispatched_numbers(&w), [vec![10, 11]]);
+    }
+
+    #[test]
+    fn a_half_waits_for_the_previous_deploy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let state = crate::merge::bisect::start(&[10, 11, 12, 13], 50);
+        store.save_bisect(&state).unwrap();
+        let w = four();
+        *w.postsubmit.borrow_mut() = Ok(RunSummary { status: "in_progress".into(), conclusion: None, ..success() });
+        run_with(&w, Some(&store), false);
+        assert!(w.calls.borrow().is_empty());
+        assert_eq!(store.bisect_state().unwrap(), Some(state), "the search waits as it was");
+    }
+
+    #[test]
+    fn a_half_does_not_pass_an_open_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11, 12, 13], 50)).unwrap();
+        store
+            .record_stop(&crate::store::MergeStop { id: 0, step: "s".into(), reason: "r".into(), integration_pr: None, head: None, at: 1, cleared_at: None })
+            .unwrap();
+        let w = four();
+        run_with(&w, Some(&store), false);
+        assert!(w.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_lone_red_item_is_handed_back_without_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11], 50)).unwrap();
+        let w = two();
+        *w.progress.borrow_mut() = red_of(&[1]);
+        let r = run_with(&w, Some(&store), false);
+        let writes = writes(&w);
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert_eq!(writes[0], "label CLM-1: S-needs-review");
+        assert!(writes[1].starts_with("comment CLM-1: **Factory \u{b7} handed back** (merge)") && writes[1].contains("just test: FAILED"), "{writes:?}");
+        assert_eq!(r.hand_backs.len(), 1);
+        assert!(store.open_stop().unwrap().is_none());
+        assert_eq!(store.bisect_state().unwrap(), None, "the search is over");
+    }
+
+    #[test]
+    fn giving_up_hands_back_the_rest_and_records_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11, 12, 13], 50)).unwrap();
+        let w = four();
+        *w.progress.borrow_mut() = red_of(&[1, 2]);
+        let r = run_with_cfg(with_max_runs(1), &w, Some(&store), false);
+        let labels: Vec<_> = writes(&w).into_iter().filter(|x| x.starts_with("label ")).collect();
+        assert_eq!(labels, ["label CLM-1: S-needs-review", "label CLM-2: S-needs-review", "label CLM-3: S-needs-review", "label CLM-4: S-needs-review"]);
+        assert_eq!(r.hand_backs.len(), 4);
+        let stop = store.open_stop().unwrap().expect("a stop is recorded");
+        assert_eq!(stop.step, "bisect");
+        assert_eq!(store.bisect_state().unwrap(), None);
+    }
+
+    #[test]
+    fn a_green_half_is_merged_and_the_search_moves_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11, 12, 13], 50)).unwrap();
+        let w = four();
+        *w.progress.borrow_mut() = merged(vec![included(1), included(2)], vec![]);
+        run_with(&w, Some(&store), false);
+        let state = store.bisect_state().unwrap().unwrap();
+        assert_eq!((state.runs_spent, state.pending), (1, vec![vec![12, 13]]));
+    }
+
+    #[test]
+    fn the_last_green_half_ends_the_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let mut state = crate::merge::bisect::start(&[10, 11, 12, 13], 50);
+        state.pending.remove(0);
+        store.save_bisect(&state).unwrap();
+        let w = four();
+        *w.progress.borrow_mut() = merged(vec![included(3), included(4)], vec![]);
+        run_with(&w, Some(&store), false);
+        assert_eq!(store.bisect_state().unwrap(), None);
+        assert!(store.open_stop().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_head_that_changed_between_halves_drops_out_of_the_half() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11, 12, 13], 50)).unwrap();
+        let mut w = four();
+        w.prs.get_mut(&11).unwrap().head = Seq::new(vec![World::head(2), World::head(2), H1.to_string()]);
+        let r = run_with(&w, Some(&store), false);
+        assert_eq!(dispatched_numbers(&w), [vec![10]]);
+        assert!(r.prs.iter().any(|l| l.number == 11 && l.what.contains("dropped before the dispatch")), "{:?}", r.prs);
+    }
+
+    #[test]
+    fn a_half_nobody_in_is_approved_any_more_is_skipped_not_stuck() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11, 12, 13], 50)).unwrap();
+        // Only #12 and #13 are still in review.
+        let w = World::new().with_pr(3).with_pr(4);
+        run_with(&w, Some(&store), false);
+        assert_eq!(dispatched_numbers(&w), [vec![12, 13]]);
+        assert_eq!(store.bisect_state().unwrap().unwrap().pending, vec![vec![12, 13]], "the empty half was left behind");
+    }
+
+    #[test]
+    fn a_lost_database_rebuilds_nothing_and_hands_back_as_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.db.execute("INSERT INTO merge_bisects (repo, state) VALUES ('', '{broken')", []).unwrap();
+        // A pass that dispatches goes on with the whole list, and the row is not left to stick.
+        let w = four();
+        run_with(&w, Some(&store), false);
+        assert_eq!(dispatched_numbers(&w), [vec![10, 11, 12, 13]]);
+        assert_eq!(store.bisect_state().unwrap(), None);
+        // A red batch with the row corrupt hands every included item back.
+        store.db.execute("INSERT INTO merge_bisects (repo, state) VALUES ('', '{broken')", []).unwrap();
+        let w = two();
+        *w.progress.borrow_mut() = red_of(&[1, 2]);
+        let r = run_with(&w, Some(&store), false);
+        assert_eq!(r.hand_backs.len(), 2, "{r:?}");
+        assert_eq!(store.bisect_state().unwrap(), None);
+        // No database at all is the same.
+        let w = two();
+        *w.progress.borrow_mut() = red_of(&[1, 2]);
+        assert_eq!(run_with(&w, None, false).hand_backs.len(), 2);
+    }
+
+    #[test]
+    fn a_red_batch_whose_integration_pr_is_still_open_is_handed_back_not_split() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let w = two();
+        let state_left = "integration PR #50 could not be closed (status Some(1): no) and is still open; branch integration/x is kept on origin".to_string();
+        *w.progress.borrow_mut() = Progress::Red(Red { what: "x".into(), included: vec![included(1), included(2)], left_out: vec![], state_left });
+        let r = run_with(&w, Some(&store), false);
+        assert_eq!(r.hand_backs.len(), 2);
+        assert_eq!(store.bisect_state().unwrap(), None);
+    }
+
+    #[test]
+    fn the_recovery_of_a_lost_red_report_leaves_a_bisected_integration_pr_alone() {
+        let closed = |w: &World| {
+            *w.kept.borrow_mut() = Ok(vec!["integration/x".into()]);
+            let lines = vec![BatchLine { pr: 10, head: World::head(1), issue: Some("CLM-1".into()), level: "patch".into() }];
+            w.closed.borrow_mut().insert("integration/x".into(), vec![ClosedBatch { number: 50, url: url(50), bot: true, lines }]);
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let w = World::new().with_pr(1);
+        closed(&w);
+        run_with(&w, Some(&store), false);
+        assert_eq!(writes(&w).len(), 2, "without the mark the item is handed back: {:?}", writes(&w));
+        let w = World::new().with_pr(1);
+        closed(&w);
+        store.note_bisected(50).unwrap();
+        run_with(&w, Some(&store), false);
+        assert!(writes(&w).is_empty(), "{:?}", writes(&w));
+    }
+
+    #[test]
+    fn a_search_never_schedules_more_than_bisect_max_runs_batches() {
+        for max in 1..=4u32 {
+            let dir = tempfile::tempdir().unwrap();
+            let store = open_store(&dir);
+            let w = four();
+            // A batch is red when it holds CLM-2, and merges when it does not.
+            *w.on_run.borrow_mut() = Some(Box::new(|w: &World| {
+                let nums: Vec<u64> = match w.calls.borrow().last() {
+                    Some(Dispatch::Batch(l)) => l.iter().map(|p| p.number - 9).collect(),
+                    other => panic!("{other:?}"),
+                };
+                *w.progress.borrow_mut() = if nums.contains(&2) { red_of(&nums) } else { merged(nums.iter().map(|n| included(*n)).collect(), vec![]) };
+            }));
+            let mut searching = false;
+            for _ in 0..12 {
+                // What merged is deployed before the next pass.
+                for n in 1..=4 {
+                    w.edit_issue(n, |v| {
+                        if v.comments.iter().any(|c| c.starts_with("**Factory \u{b7} merged**"))
+                            && !v.comments.iter().any(|c| c.starts_with("**Factory \u{b7} deployed**"))
+                        {
+                            add_comment(v, "**Factory \u{b7} deployed** https://github.com/o/r/actions/runs/1");
+                        }
+                    });
+                }
+                run_with_cfg(with_max_runs(max), &w, Some(&store), false);
+                match store.bisect_state().unwrap() {
+                    Some(_) => searching = true,
+                    // The search is over; what is approved after it is an ordinary batch, not its run.
+                    None if searching => break,
+                    None => {}
+                }
+            }
+            let calls = w.calls.borrow().len() as u32;
+            assert!(calls <= max + 1, "max {max}: {calls} batches (the red one that began the search and at most {max} more)");
+            assert_eq!(store.bisect_state().unwrap(), None, "max {max}: the search ended");
+            assert_eq!(store.open_stop().unwrap().is_some(), max == 2 || max == 1, "max {max}: a stop only where the runs ran out");
+        }
     }
 
     #[test]

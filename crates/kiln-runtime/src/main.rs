@@ -911,7 +911,7 @@ mod tests {
 
     fn cfg_with_merge(enabled: bool) -> Config {
         let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: PathBuf::from("/srv/w"), test_timeout_minutes: 180 });
+        cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: PathBuf::from("/srv/w"), test_timeout_minutes: 180, bisect_max_runs: 3 });
         cfg
     }
 
@@ -1314,7 +1314,7 @@ mod tests {
             cfg.worktrees = base.join("w");
             cfg.db_path = base.join("state").join("kiln.db");
             cfg.tracker_token_file = token;
-            cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: base.join("integration"), test_timeout_minutes: 180 });
+            cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: base.join("integration"), test_timeout_minutes: 180, bisect_max_runs: 3 });
             MergeWorld { dir, root, cfg }
         }
 
