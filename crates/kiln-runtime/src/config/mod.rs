@@ -401,9 +401,11 @@ pub struct RunnerConfig {
     pub memory: String,
     /// How long a station may run before it is killed.
     pub timeout_seconds: u64,
-    /// The repository a station's sandbox clones. No default: it is the operator's.
+    /// The repository a station's sandbox clones. The operator's, or with a `[workspace]` the repository's own `source`
+    /// folder.
     pub source_repo: PathBuf,
-    /// The git remote the coordinator's disposable clone (`source_repo`) fetches. No default: it is the operator's.
+    /// The git remote the coordinator's disposable clone (`source_repo`) fetches. The operator's, or with a `[workspace]`
+    /// the repository's GitHub address.
     pub source_remote: String,
     /// The numeric uid a station's Claude runs as inside the sandbox.
     pub restricted_uid: u32,
@@ -1756,7 +1758,8 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         if !worktrees.is_empty() {
             mounted.push(("the worktrees", worktrees_dir(root, &worktrees)));
         }
-        mounted.extend(runner.as_ref().ok().map(|r| ("runner.source_repo", r.source_repo.clone())));
+        let source = if paired.is_some() { "the source clone" } else { "runner.source_repo" };
+        mounted.extend(runner.as_ref().ok().map(|r| (source, r.source_repo.clone())));
         let gate = implement_section.as_ref().ok().and_then(|i| i.gate_sandbox.as_ref());
         mounted.extend(gate.map(|g| ("implement.gate_sandbox.tiles_dir", g.tiles_dir.clone())));
         sandbox = parse_sandbox(raw.sandbox.as_ref(), std::env::var_os("HOME").map(PathBuf::from).as_deref(), needed, &mounted);

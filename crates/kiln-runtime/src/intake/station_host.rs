@@ -84,7 +84,7 @@ pub(crate) fn prepare_host(
     err: &mut dyn Write,
 ) -> Result<(), String> {
     let tip = source_repo::refresh(&runner.source_repo, &runner.source_remote, git).map_err(|e| format!("the source clone could not be refreshed: {e}"))?;
-    let _ = writeln!(err, "source clone at {tip}");
+    let _ = writeln!(err, "source clone {} at {tip}", runner.source_repo.display());
     let problems = selfcheck(sandbox, runner, now());
     if !stations_enabled(&problems) {
         return Err(format!("the sandbox self-check failed, so no station was run: {}", problems.join("; ")));
