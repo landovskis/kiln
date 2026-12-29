@@ -86,7 +86,9 @@ Kiln was built in phases, each one switched on separately:
 - **A hosted service.** Kiln runs on one machine the owner controls (launchd on a Mac is the documented setup). There is
   no multi-user mode, no remote API and no authentication other than the workbench's token for hidden tests.
 - **Working on several machines at once.** Every lock is a file beside the database.
-- **Writing from the workbench.** The workbench reads; it never writes to the database, the tracker, the code host or git.
+- **Writing from the workbench**, except pauses. The workbench writes whether a project is paused (`project_pauses`) and
+  nothing else: nothing more in the database, and nothing to the tracker, the code host or git. That request takes no
+  token; its `Host` and `Origin` checks stop web pages, not programs on the machine.
 
 ## Scenarios
 
@@ -118,7 +120,7 @@ The workspace has four crates:
 | `kiln-core` | What any loop is built from: the runner of tasks, gates and guards and the run types; the `Tracker`, `CodeHost`, `Sandbox` and `Provider` interfaces; and what every loop shares, such as where a work item is (`place`), its records and whose records count. No I/O. |
 | `kiln-runtime` | The `kiln-runtime` command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops and each loop's rules, the store. |
 | `kiln-api` | The types the workbench's server and page share, and the store's tables, which the coordinator and the workbench both use. |
-| `kiln-workbench` | The `kiln-workbench` command: a read-only HTTP API over Kiln's SQLite file, and the Leptos front end, compiled to WebAssembly, that it serves. |
+| `kiln-workbench` | The `kiln-workbench` command: an HTTP API over Kiln's SQLite file (read-only but for project pauses), and the Leptos front end, compiled to WebAssembly, that it serves. |
 
 `crates/kiln-runtime/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `daemon`, `shadow`), with
 the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`). A loop's rules, the pure

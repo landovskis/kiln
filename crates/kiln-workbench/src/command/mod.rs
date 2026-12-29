@@ -18,10 +18,10 @@ pub fn bind_addr(config: &Config) -> SocketAddr {
     SocketAddr::from((BIND_ADDRESS, config.port))
 }
 
-/// Builds the app over the read-only store; a configured token file must load.
+/// Builds the app over the store at `db_path`; a configured token file must load.
 pub fn build_app(config: &Config, now: Box<dyn Fn() -> i64 + Send + Sync>) -> Result<App, String> {
     let workbench = WorkbenchConfig { stale_after_secs: config.stale_after_secs, heavy_builds: None, hidden_token_file: config.hidden_token_file.clone() };
-    // The reader opens nothing here: a missing database reads as empty and is never created.
+    // Nothing is opened here: a missing database reads as empty, and neither a read nor a write creates it.
     // Phase 3 (the daemon) supplies the real judging and hidden-test sources; until then the
     // defaults (judging unavailable, no hidden reports) stay.
     let mut app = App::new(Reader::open(&config.db_path), workbench, config.port, now);

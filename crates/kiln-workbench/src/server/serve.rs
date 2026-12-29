@@ -1,9 +1,13 @@
 //! A thin blocking adapter between `tiny_http` and the pure `http` types.
 
+use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use crate::server::http::{Guard, Req, Resp, harden};
+use crate::server::http::{Guard, Req, Resp, fixed, harden};
+
+/// The longest `POST` body taken, in bytes: a pause state is far shorter.
+const MAX_BODY: u64 = 1024;
 
 /// Why the server could not start.
 #[derive(Debug)]
@@ -52,8 +56,8 @@ pub fn serve_on(addr: SocketAddr, handler: impl Fn(Req) -> Resp + Send + Sync + 
     let thread = {
         let server = Arc::clone(&server);
         std::thread::spawn(move || {
-            for request in server.incoming_requests() {
-                let resp = handle(&guard, &handler, &request);
+            for mut request in server.incoming_requests() {
+                let resp = handle(&guard, &handler, &mut request);
                 let _ = request.respond(to_tiny(resp));
             }
         })
@@ -74,19 +78,34 @@ fn header(request: &tiny_http::Request, name: &'static str) -> Option<String> {
     request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
 }
 
-fn handle(guard: &Guard, handler: &impl Fn(Req) -> Resp, request: &tiny_http::Request) -> Resp {
-    let req = Req {
+fn handle(guard: &Guard, handler: &impl Fn(Req) -> Resp, request: &mut tiny_http::Request) -> Resp {
+    let mut req = Req {
         method: request.method().as_str().to_string(),
         path: request.url().to_string(),
         host: header(request, "Host"),
         origin: header(request, "Origin"),
         authorization: header(request, "Authorization"),
+        content_type: header(request, "Content-Type"),
+        body: Vec::new(),
     };
     // The one place every response passes, whoever built it.
-    harden(match guard.check(&req) {
+    harden(match guard.check(&req).and_then(|()| read_body(&mut req, request)) {
         Ok(()) => handler(req),
         Err(resp) => resp,
     })
+}
+
+/// Puts a `POST`'s body in `req`. Called only for a request the guard let through, so a refused one is never read.
+fn read_body(req: &mut Req, request: &mut tiny_http::Request) -> Result<(), Resp> {
+    if req.method != "POST" {
+        return Ok(());
+    }
+    // One byte past the limit tells a body that is too long from one that just fits, whatever length it claims.
+    request.as_reader().take(MAX_BODY + 1).read_to_end(&mut req.body).map_err(|_| fixed(400, "bad request", &[]))?;
+    if req.body.len() as u64 > MAX_BODY {
+        return Err(fixed(413, "payload too large", &[]));
+    }
+    Ok(())
 }
 
 fn to_tiny(resp: Resp) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
@@ -102,7 +121,10 @@ fn to_tiny(resp: Resp) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use crate::server::reader::Reader;
+    use crate::server::router::{App, WorkbenchConfig};
+    use crate::server::testdb::{self, TempDir};
+    use std::io::Write;
     use std::net::TcpStream;
 
     fn ok(_: Req) -> Resp {
@@ -182,6 +204,102 @@ mod tests {
         // Duplicate Host: the first wins (current behaviour).
         let r = raw(p, &format!("GET / HTTP/1.1\r\nHost: {host}\r\nHost: evil.test\r\nConnection: close\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        h.stop();
+    }
+
+    /// The workbench's app over a store with one project, served; the connection sees what it wrote.
+    fn pausing(dir: &TempDir) -> (Handle, u16, rusqlite::Connection) {
+        let db = testdb::full(&dir.db());
+        testdb::catalog_project(&db, "o/r", "p1", "Cityloom", "cityloom", false);
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let config = WorkbenchConfig { stale_after_secs: 1800, heavy_builds: None, hidden_token_file: None };
+        let app = App::new(Reader::open(&dir.db()), config, port, Box::new(|| 100));
+        let h = serve_on(([127, 0, 0, 1], port).into(), move |req| app.handle(&req)).unwrap();
+        (h, port, db)
+    }
+
+    /// A pause request: `headers` follow `Host`, and `rest` is the length header, the blank line and the body.
+    fn pause(port: u16, headers: &str, rest: &str) -> String {
+        raw(port, &format!("POST /api/project/p1/pause HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Connection: close\r\n{rest}"))
+    }
+
+    fn sized(body: &str) -> String {
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    }
+
+    fn ours(port: u16) -> String {
+        format!("Origin: http://localhost:{port}\r\nContent-Type: application/json\r\n")
+    }
+
+    fn pauses(db: &rusqlite::Connection) -> i64 {
+        db.query_row("SELECT COUNT(*) FROM project_pauses", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_pause_request_arrives_with_its_body() {
+        let dir = TempDir::new();
+        let (h, port, db) = pausing(&dir);
+        let r = pause(port, &ours(port), &sized(r#"{"paused":true}"#));
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        assert!(r.ends_with(r#"{"paused":true}"#), "{r}");
+        assert_eq!(pauses(&db), 1);
+        h.stop();
+    }
+
+    #[test]
+    fn a_body_over_1024_bytes_is_413_and_writes_nothing() {
+        let dir = TempDir::new();
+        let (h, port, db) = pausing(&dir);
+        // JSON allows the padding, so only its length is wrong.
+        let body = format!("{{\"paused\":true{}}}", " ".repeat(1025 - 15));
+        assert_eq!(body.len(), 1025);
+        let chunked = format!("Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len());
+        for rest in [sized(&body), chunked] {
+            let r = pause(port, &ours(port), &rest);
+            assert!(r.starts_with("HTTP/1.1 413"), "{r}");
+            assert!(r.to_ascii_lowercase().contains("x-frame-options: deny"), "{r}");
+        }
+        assert_eq!(pauses(&db), 0);
+        // One byte less is taken.
+        let r = pause(port, &ours(port), &sized(&body.replacen(' ', "", 1)));
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        h.stop();
+    }
+
+    #[test]
+    fn a_malformed_chunked_body_is_400_and_writes_nothing() {
+        let dir = TempDir::new();
+        let (h, port, db) = pausing(&dir);
+        let r = pause(port, &ours(port), "Transfer-Encoding: chunked\r\n\r\nnot a size\r\n");
+        assert!(r.starts_with("HTTP/1.1 400"), "{r}");
+        assert_eq!(pauses(&db), 0);
+        h.stop();
+    }
+
+    #[test]
+    fn a_pause_the_guard_refuses_writes_nothing() {
+        let dir = TempDir::new();
+        let (h, port, db) = pausing(&dir);
+        let body = sized(r#"{"paused":true}"#);
+        for (headers, status) in [
+            ("Content-Type: application/json\r\n".to_string(), "403"),
+            ("Origin: http://evil.test\r\nContent-Type: application/json\r\n".to_string(), "403"),
+            (format!("Origin: http://localhost:{port}\r\nContent-Type: text/plain\r\n"), "415"),
+        ] {
+            let r = pause(port, &headers, &body);
+            assert!(r.starts_with(&format!("HTTP/1.1 {status}")), "{headers}: {r}");
+        }
+        assert_eq!(pauses(&db), 0);
+        h.stop();
+    }
+
+    /// A refused request's body is never waited for: with `Expect` the server asks for it only when it means to read.
+    #[test]
+    fn a_refused_post_is_not_asked_for_its_body() {
+        let dir = TempDir::new();
+        let (h, port, _db) = pausing(&dir);
+        let r = pause(port, "Content-Type: application/json\r\nExpect: 100-continue\r\n", "Content-Length: 0\r\n\r\n");
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
         h.stop();
     }
 }

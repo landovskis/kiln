@@ -246,6 +246,11 @@ impl Reader {
         Reader { path: path.to_path_buf() }
     }
 
+    /// The database's path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// A read-only connection, or `None` when the file is not there.
     pub(crate) fn connect(&self) -> Result<Option<Connection>, ReadError> {
         if !self.path.exists() {

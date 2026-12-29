@@ -256,9 +256,10 @@ paused = false
 # capture = false
 
 # The workbench (`kiln-workbench --config kiln.toml`), which reads this table and db_path and nothing else of this file. It
-# only reads the store: it never writes it, and a database that does not exist yet shows as an empty, stale store. The
-# repositories, products and projects shown are the ones the daemon records there. The server listens on 127.0.0.1 only;
-# there is no key to change the address, and a `bind` key is refused.
+# writes one table of the store, project_pauses, and nothing else; any program on this machine can ask it to. A database
+# that does not exist yet shows as an empty, stale store, and is never created. The repositories, products and projects
+# shown are the ones the daemon records there. The server listens on 127.0.0.1 only; there is no key to change the
+# address, and a `bind` key is refused.
 [workbench]
 # The port on 127.0.0.1 (1-65535).
 port = 8788

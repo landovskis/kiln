@@ -165,7 +165,7 @@ example `status.md`; compare reads the table's `Issue` and `Loop` columns. Then:
 
 Only its own SQLite file, at `db_path` (its folder is created if missing). Each pass records the decisions there; nothing
 reads them back to place an issue, so deleting the file changes no placement. It also holds which projects are paused,
-which is read back: deleting the file loses every change made to that, and each project takes its value from
+which is read back (the [workbench](#pausing-a-project) changes it): deleting the file loses every change made to that, and each project takes its value from
 `kiln.toml` again. Shadow mode writes nothing to Linear
 or GitHub, and nothing to git in the repository it is pointed at. With a `[workspace]` (see
 [Products and repositories](#products-and-repositories)) shadow mode and the other single-repository commands first clone the
@@ -501,13 +501,14 @@ ports it faithfully (a bug in the runbook is ported with it); the **Resume** pat
 
 The daemon records where every issue is (the shadow pass, `shadow once`, in every paired repository) after a live run of any loop, at most every five minutes for each paired repository, up to 15 minutes (three repositories or more), so the stored line, and the workbench over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
 
-`kiln-workbench` is a read-only view of the stored line: overview (what was recently completed, what needs you and what is running), the pipeline of every product (its
+`kiln-workbench` is a view of the stored line, which can also pause and resume a project: overview (what was recently completed, what needs you and what is running), the pipeline of every product (its
 issues under the phases Intake, Plan, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
 newest run, each card with its issue's), an issue (where it is among the phases, its loop runs, places, attempts and
 deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order),
 an agent run's activity (below) and health. The pipeline shows all products at once, or one chosen with the filter
-(`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. It is the
-`kiln-workbench` crate (the read-only API, the `kiln-workbench` command and the Leptos front end, compiled to
+(`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes one table of it, `project_pauses` (see
+[Pausing a project](#pausing-a-project)); it writes nothing else there, and nothing to Linear, GitHub or git. It is the
+`kiln-workbench` crate (the API, the `kiln-workbench` command and the Leptos front end, compiled to
 WebAssembly), with the types they share in `kiln-api`.
 
 The overview has three cards:
@@ -599,6 +600,28 @@ withheld feed, whose leases last six hours:
 cargo run -p kiln-workbench --example make_fixture --features test-support -- /path/fixture.db
 kiln-workbench --config /path/kiln-workbench.fixture.toml
 ```
+
+### Pausing a project
+
+`GET /api/projects` lists every project the last recording pass found, ordered by product, then name:
+
+```
+{"projects":[{"id":"<linear project id>","name":"web","product":"Shop","paused":false}]}
+```
+
+To pause or resume one, send `POST /api/project/<id>/pause` with the body `{"paused": true}` or `{"paused": false}`,
+`Content-Type: application/json` and an `Origin` header naming the workbench itself; no token is asked for. **Resuming a
+project can start work that spends API credit.**
+
+```
+curl -X POST http://127.0.0.1:8788/api/project/<id>/pause \
+  -H 'Origin: http://127.0.0.1:8788' -H 'Content-Type: application/json' -d '{"paused": true}'
+```
+
+The answer to a stored change is the body sent. Otherwise nothing is written: 400 for a body that is not that object,
+403 for a missing or foreign `Host` or `Origin`, 404 for an id that is not listed, 409 when there is no database or it
+has no pause table yet (run `kiln-runtime shadow once`), 413 for a body over 1024 bytes, 415 for another content type,
+503 when the database is busy for 2 seconds, and 500 when it cannot be written. The workbench never creates the database.
 
 ### Running and agent activity
 
@@ -693,7 +716,9 @@ Known to stay visible:
 Security:
 
 - Loopback only; the `Host` and `Origin` headers are checked, and a request with another one is refused.
-- GET only, and the answers are text only.
+- GET, and the one `POST` that [pauses or resumes a project](#pausing-a-project); the answers are text only.
+- The one write is to `project_pauses`. It needs no token: the `Host` and `Origin` checks stop web pages, not programs.
+  **Any program on this machine can send the request**, and so pause or resume a project.
 - The details of hidden tests are behind a separate bearer token, kept in `hidden_token_file` (mode 0600, refused
   otherwise). Leave the key out to turn them off. The page holds the token in memory only, never in storage or a URL.
 - Never tunnel or forward the port, and never log the token.

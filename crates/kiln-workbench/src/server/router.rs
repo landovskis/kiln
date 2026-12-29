@@ -1,15 +1,16 @@
-//! Routes `GET /api/...` to the views and turns read errors into fixed JSON errors.
+//! Routes `GET /api/...` to the views, and the one `POST` to the writer, and turns store errors into fixed JSON errors.
 
 use std::path::PathBuf;
 
-use kiln_api::ApiError;
+use kiln_api::{ApiError, PauseState};
 use serde::Serialize;
 
 use crate::server::hidden::{self, HiddenSource, Token};
-use crate::server::http::{Guard, Req, Resp};
+use crate::server::http::{Guard, Req, Resp, pause_path};
 use crate::server::judging::{JudgingSource, Unavailable};
 use crate::server::reader::{ReadError, Reader};
 use crate::server::views;
+use crate::server::writer::{self, WriteError};
 
 /// What heavy builds, when known, are counted against.
 pub const HEAVY_BUILD_LIMIT: u32 = 5;
@@ -66,6 +67,12 @@ impl App {
             return resp;
         }
         let path = req.path.split('?').next().unwrap_or("");
+        if req.method == "POST" {
+            return match pause_path(path) {
+                Some(id) => self.set_pause(id, &req.body),
+                None => not_found(),
+            };
+        }
         let parts: Vec<&str> = path.split('/').collect();
         match parts.as_slice() {
             ["", "api", "overview"] => self.respond(views::overview::overview(self).map(Some)),
@@ -92,6 +99,25 @@ impl App {
                 None => not_found(),
             },
             _ => not_found(),
+        }
+    }
+
+    /// `POST /api/project/<id>/pause`: the one request that writes.
+    fn set_pause(&self, raw_id: &str, body: &[u8]) -> Resp {
+        let Some(id) = route_key(raw_id) else {
+            return not_found();
+        };
+        // An object only: serde would also read the struct from an array.
+        let object = body.trim_ascii_start().starts_with(b"{");
+        let Some(state) = object.then(|| serde_json::from_slice::<PauseState>(body).ok()).flatten() else {
+            return error(400, "bad request");
+        };
+        match writer::set_pause(self.reader.path(), &id, state.paused, self.now()) {
+            Ok(()) => self.respond(Ok(Some(state))),
+            Err(WriteError::NotRecorded) => error(409, "no projects are recorded yet: run `kiln-runtime shadow once`"),
+            Err(WriteError::UnknownProject) => not_found(),
+            Err(WriteError::Busy) => error(503, "store busy"),
+            Err(WriteError::Broken(_)) => error(500, "store unwritable"),
         }
     }
 
@@ -208,7 +234,15 @@ pub(crate) mod support {
     }
 
     pub fn request(path: &str) -> Req {
-        Req { method: "GET".into(), path: path.into(), host: Some("localhost:4321".into()), origin: None, authorization: None }
+        Req {
+            method: "GET".into(),
+            path: path.into(),
+            host: Some("localhost:4321".into()),
+            origin: None,
+            authorization: None,
+            content_type: None,
+            body: Vec::new(),
+        }
     }
 
     pub fn get(app: &App, path: &str) -> (u16, serde_json::Value) {
@@ -220,8 +254,8 @@ pub(crate) mod support {
 
 #[cfg(test)]
 mod tests {
-    use super::route_key;
     use super::support::*;
+    use super::{App, Req, route_key};
     use crate::server::testdb::TempDir;
     use crate::server::testdb::catalog_project;
 
@@ -342,6 +376,105 @@ mod tests {
         let mut req = request("/api/overview");
         req.host = Some("evil.test".into());
         assert_eq!(app.handle(&req).status, 403);
+    }
+
+    fn post(app: &App, path: &str, body: &str) -> (u16, String) {
+        let req = Req {
+            method: "POST".into(),
+            origin: Some("http://localhost:4321".into()),
+            content_type: Some("application/json".into()),
+            body: body.into(),
+            ..request(path)
+        };
+        let resp = app.handle(&req);
+        assert!(resp.headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/json"), "{path}");
+        (resp.status, String::from_utf8(resp.body).unwrap())
+    }
+
+    fn stored(db: &rusqlite::Connection) -> Vec<(String, bool, i64)> {
+        db.prepare("SELECT project_id, paused, changed_at FROM project_pauses")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn post_pauses_a_project() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        let app = app(&dir);
+        assert_eq!(post(&app, "/api/project/p1/pause", r#"{"paused":true}"#), (200, r#"{"paused":true}"#.to_string()));
+        assert_eq!(stored(&db), [("p1".to_string(), true, NOW)]);
+        assert_eq!(get(&app, "/api/projects").1["projects"][0]["paused"], true);
+        assert_eq!(post(&app, "/api/project/p1/pause", r#"{"paused":false}"#), (200, r#"{"paused":false}"#.to_string()));
+        assert_eq!(get(&app, "/api/projects").1["projects"][0]["paused"], false);
+    }
+
+    #[test]
+    fn a_pause_decodes_the_id_and_ignores_a_query() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        assert_eq!(post(&app(&dir), "/api/project/p%31/pause?x=1", r#"{"paused":true}"#).0, 200);
+        assert_eq!(stored(&db), [("p1".to_string(), true, NOW)]);
+    }
+
+    #[test]
+    fn a_pause_of_an_unknown_or_odd_id_is_404_and_writes_nothing() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        let app = app(&dir);
+        for id in ["p9", "", "..", "%00", "p1%27"] {
+            assert_eq!(post(&app, &format!("/api/project/{id}/pause"), r#"{"paused":true}"#).0, 404, "{id}");
+        }
+        assert_eq!(stored(&db), []);
+    }
+
+    #[test]
+    fn a_body_that_is_not_the_pause_state_is_400_and_writes_nothing() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        let app = app(&dir);
+        for body in
+            ["", "not json", r#"{"paused":1,"x":2}"#, r#"{"paused":true,"x":2}"#, r#"{"paused":"true"}"#, "{}", "true", "[true]", r#"{"paused":true}{}"#]
+        {
+            assert_eq!(post(&app, "/api/project/p1/pause", body).0, 400, "{body}");
+        }
+        assert_eq!(stored(&db), []);
+    }
+
+    #[test]
+    fn a_pause_without_a_database_says_how_to_make_one() {
+        let dir = TempDir::new();
+        let (status, body) = post(&app(&dir), "/api/project/p1/pause", r#"{"paused":true}"#);
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("shadow once"), "{body}");
+        assert!(!dir.db().exists());
+    }
+
+    #[test]
+    fn a_pause_of_a_locked_store_is_503() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(post(&app(&dir), "/api/project/p1/pause", r#"{"paused":true}"#), (503, r#"{"error":"store busy"}"#.to_string()));
+        db.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(stored(&db), []);
+    }
+
+    #[test]
+    fn a_pause_of_an_unwritable_store_is_500_without_detail() {
+        let dir = TempDir::new();
+        std::fs::write(dir.db(), "this is not a database, and it is long enough to be read as one").unwrap();
+        assert_eq!(post(&app(&dir), "/api/project/p1/pause", r#"{"paused":true}"#), (500, r#"{"error":"store unwritable"}"#.to_string()));
+    }
+
+    #[test]
+    fn the_pause_path_has_nothing_to_get() {
+        let dir = TempDir::new();
+        let _db = db(&dir);
+        assert_eq!(get(&app(&dir), "/api/project/p1/pause").0, 404);
     }
 
     #[test]
