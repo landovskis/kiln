@@ -340,8 +340,8 @@ def test_faults_fails_an_entry_that_yields_none(faults_repo: Repo, tmp_path: Pat
 
 def test_faults_fails_more_than_forty_faults(repo: Repo, tmp_path: Path) -> None:
     names = [f"m{n}" for n in range(41)]
-    repo.commit({"a.ftl": "".join(f"{name} = text\n" for name in names)})
-    report = gate.Gate(repo.root).faults(plan(tmp_path, {"ftl": [{"file": "a.ftl", "messages": names}]}))
+    repo.commit({"crates/a/en.ftl": "".join(f"{name} = text\n" for name in names)})
+    report = gate.Gate(repo.root).faults(plan(tmp_path, {"ftl": [{"file": "crates/a/en.ftl", "messages": names}]}))
     assert report.problems == ["41 entries: more than the 40 faults a native test can be proved against"]
 
 

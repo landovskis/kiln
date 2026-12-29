@@ -87,6 +87,23 @@ _KEYS = {
     "rust": ({"file", "functions"}, set()),
     "ftl": ({"file", "messages"}, set()),
 }
+# What `file` may be: a source file under crates/, in plain characters. The plan is a model's text, and the plan's check reads
+# the file on the host. plan_check.rs has the same rule (`fault_file_ok`); testdata/fault_files.json holds both to it.
+_ENDS = {"rust": ".rs", "ftl": ".ftl"}
+_FILE = re.compile(r"crates(/(?!\.\.?(/|\Z))[A-Za-z0-9_.-]+)+")
+_FILE_LENGTH = 200
+
+
+def _file_ok(kind: str, file: object) -> bool:
+    return isinstance(file, str) and len(file) <= _FILE_LENGTH and file.endswith(_ENDS[kind]) and _FILE.fullmatch(file) is not None
+
+
+def _shown(text: object) -> str:
+    """A planner's text shown in a problem, plain and cut (plan_check.rs's `shown_name`)."""
+    plain = re.sub(r"[^A-Za-z0-9_.-]", "_", str(text))
+    return plain if len(plain) <= 40 else plain[:40] + "..."
+
+
 _FENCE = re.compile(r"```json\s*\n(.*?)\n```", re.S)
 
 
@@ -119,6 +136,8 @@ def read_spec(text: str) -> dict:
                 raise SpecError(f"{kind}: unknown key `{key}`")
             for key in sorted(required - set(item)):
                 raise SpecError(f"{kind}: an entry has no `{key}`")
+            if not _file_ok(kind, item["file"]):
+                raise SpecError(f"{kind}: a file must be a path under crates/ that ends in {_ENDS[kind]}, not {_shown(item['file'])}")
             for key in ("functions", "messages"):
                 if key in item and (
                     not isinstance(item[key], list) or not item[key] or not all(isinstance(n, str) and n for n in item[key])
@@ -289,6 +308,12 @@ def lister(repo: Path, scratch: Path, env: Optional[Dict[str, str]] = None) -> L
     return list_faults
 
 
+def _inside(repo: Path, file: str) -> bool:
+    """Whether the file, its links followed, is in the repository. `read_spec` refuses a path that climbs out; a link in the
+    checkout can still lead out."""
+    return (repo / file).resolve().is_relative_to(repo.resolve())
+
+
 def make(repo: Path, spec: dict, lister: Lister) -> Tuple[List[Tuple[Entry, List[Fault]]], List[str]]:
     """Every entry's faults, made from the files of `repo`, and the problems of the entries that yield none.
     `lister` gives cargo-mutants' listing for the Rust files (called once, only when there are any)."""
@@ -299,7 +324,7 @@ def make(repo: Path, spec: dict, lister: Lister) -> Tuple[List[Tuple[Entry, List
     def text(path: str) -> Optional[str]:
         if path not in texts:
             full = repo / path
-            texts[path] = read_text(full) if full.is_file() else None
+            texts[path] = read_text(full) if _inside(repo, path) and full.is_file() else None
         return texts[path]
 
     rust_files = sorted({e.file for e in entries(spec) if e.kind == "rust" and text(e.file) is not None})
@@ -309,7 +334,10 @@ def make(repo: Path, spec: dict, lister: Lister) -> Tuple[List[Tuple[Entry, List
         src = text(entry.file)
         if src is None:
             if (entry.kind, entry.file) not in missing:
-                problems.append(f"{entry.kind} {entry.file}: the file does not exist")
+                if _inside(repo, entry.file):
+                    problems.append(f"{entry.kind} {entry.file}: the file does not exist")
+                else:
+                    problems.append(f"{entry.kind} {_shown(entry.file)}: the file is outside the repository")
                 missing.add((entry.kind, entry.file))
             continue
         names = ftl_messages(src) if entry.kind == "ftl" and entry.name == "*" else [entry.name]
@@ -343,6 +371,8 @@ def take(groups: List[List[Fault]], limit: int) -> List[Fault]:
 @contextmanager
 def applied(repo: Path, fault: Fault) -> Iterator[None]:
     """The fault in its file while the block runs; the file put back byte for byte after, whatever happens."""
+    if not _inside(repo, fault.file):
+        raise SpecError(f"{_shown(fault.file)} is outside the repository")
     path = repo / fault.file
     original = path.read_bytes()
     text = read_text(path)

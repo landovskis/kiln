@@ -1528,7 +1528,7 @@ mod tests {
     use crate::shared::source::{BranchPrs, PrSource};
 
     const CODE: &str = "## Change\nOne thing.\n\n## Where\nsrc/a.rs\n\n## Slice dependencies\nNone\n\n## Tests\n- model: a.rs, a_test\n\n## Strings\nNone\n\n## Release\npatch, a fix\n\n## Out of scope\nNothing\n";
-    const TESTS: &str = "## Change\nA test.\n\n## Where\ntests/a.rs\n\n## Tests\n- model: a.rs, a_test\n\n## Faults\n```json\n{ \"rust\": [{ \"file\": \"src/a.rs\", \"functions\": [\"total\"] }] }\n```\n\n## Release\npatch\n\n## Out of scope\nNothing\n";
+    const TESTS: &str = "## Change\nA test.\n\n## Where\ntests/a.rs\n\n## Tests\n- model: a.rs, a_test\n\n## Faults\n```json\n{ \"rust\": [{ \"file\": \"crates/x/src/a.rs\", \"functions\": [\"total\"] }] }\n```\n\n## Release\npatch\n\n## Out of scope\nNothing\n";
 
     fn texts() -> TriageTexts {
         TriageTexts { how_to_build: "build it".into(), how_to_test: "test it".into(), how_to_exercise: "exercise it".into() }

@@ -72,6 +72,47 @@ def test_a_css_entry_is_a_spec_error() -> None:
         faults.read_spec(json.dumps({"css": [{"file": "a.css", "rule": "a", "property": "color", "to": "red"}]}))
 
 
+FILES = json.loads((Path(__file__).parent / "testdata" / "fault_files.json").read_text(encoding="utf-8"))  # plan_check.rs reads it too
+
+
+def spec_of(kind: str, file: object) -> str:
+    return json.dumps({kind: [{"file": file, "functions" if kind == "rust" else "messages": ["f"]}]})
+
+
+@pytest.mark.parametrize("kind, file", FILES["taken"])
+def test_a_fault_file_under_crates_is_taken(kind: str, file: str) -> None:
+    assert [e.file for e in faults.entries(faults.read_spec(spec_of(kind, file)))] == [file]
+
+
+@pytest.mark.parametrize("kind, file", FILES["refused"])
+def test_a_fault_file_that_is_no_source_of_the_repository_is_a_spec_error(kind: str, file: object) -> None:
+    with pytest.raises(faults.SpecError, match="a path under crates/"):
+        faults.read_spec(spec_of(kind, file))
+
+
+def test_a_refused_fault_file_is_shown_bounded_and_plain() -> None:
+    with pytest.raises(faults.SpecError) as why:
+        faults.read_spec(spec_of("ftl", "../`@someone`\u202e" + "x" * 500))
+    assert len(str(why.value)) < 160 and not set("`@\u202e") & set(str(why.value))
+
+
+def test_no_fault_is_made_of_a_file_outside_the_repository(tmp_path: Path) -> None:
+    """Whatever the spec's own check let through: a path that climbs out, an absolute one, a link."""
+    repo = clone(tmp_path / "repo")
+    secret = tmp_path / "credentials"
+    secret.write_text("aws_access_key_id = x\n")
+    (repo / "crates/alpha/src/en.ftl").symlink_to(secret)
+    (repo / "crates/linked").symlink_to(tmp_path)
+    for file in ["../credentials", str(secret), "crates/alpha/src/en.ftl", "crates/linked/credentials"]:
+        made, problems = faults.make(repo, {"ftl": [{"file": file, "messages": ["*"]}]}, lambda files: [])
+        assert made == [] and len(problems) == 1 and "outside the repository" in problems[0], file
+        assert "aws" not in problems[0]
+        with pytest.raises(faults.SpecError, match="outside the repository"):
+            with faults.applied(repo, faults.Fault("ftl", file, "a", "x", 0, 1, "")):
+                pass
+        assert secret.read_text() == "aws_access_key_id = x\n"
+
+
 def test_an_ftl_fault_removes_a_message_a_placeable_or_renames_a_variable() -> None:
     src = "hello = Hi { $name }, you have { $count } items\nbye = Bye\n"
     made = faults.ftl_faults(src, "hello", "a.ftl")
@@ -82,10 +123,8 @@ def test_an_ftl_fault_removes_a_message_a_placeable_or_renames_a_variable() -> N
     assert (src[: placeable.start] + placeable.replacement + src[placeable.end :]).startswith("hello = Hi , you have")
     renamed = made[3]
     assert "$name-mutant" in src[: renamed.start] + renamed.replacement + src[renamed.end :]
-    assert [e.name for e in faults.entries(faults.read_spec(json.dumps({"ftl": [{"file": "a.ftl", "messages": ["hello", "bye"]}]})))] == [
-        "hello",
-        "bye",
-    ]
+    spec = json.dumps({"ftl": [{"file": "crates/a.ftl", "messages": ["hello", "bye"]}]})
+    assert [e.name for e in faults.entries(faults.read_spec(spec))] == ["hello", "bye"]
 
 
 def test_applied_puts_the_file_back_byte_for_byte_on_error(tmp_path: Path) -> None:

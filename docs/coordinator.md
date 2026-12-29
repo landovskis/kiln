@@ -413,6 +413,9 @@ renamed.
   `include_str!`, `date!` and `env!(CARGO_MANIFEST_DIR)` are refused, though CityLoom's tests use them: a macro can expand to
   anything. The list is narrow on purpose; widening it is a decision for the owner.
 - A new test that needs a helper, or a new dependency.
+- A fault in a file that is not a source file under `crates/` (`.rs` for Rust, `.ftl` for Fluent, in plain characters, at most 200): the plan's
+  check reads the file on the host, so neither it nor the gate takes a path that could lead out of the repository. The planner is asked
+  once more, then the issue is handed back.
 - A new test, or a helper it calls, with `File::` or `Command::` inside a string, or that uses a type of that name which opens nothing (a
   protocol's `Command`, renamed or not): refused though it reads no file.
 
