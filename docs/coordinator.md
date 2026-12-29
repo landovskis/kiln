@@ -523,10 +523,11 @@ Build the front end (once: `cargo install trunk --locked`), from the repository 
 The bundle is written to `crates/kiln-workbench/dist` and is not committed. Prefix the script with
 `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin` on a Mac whose default rustup host is x86_64.
 
-Configure: copy `deploy/kiln-workbench.example.toml` to a private path, for example `~/.config/kiln/kiln-workbench.toml`. Keys:
-`db_path` (Kiln's database; a missing file reads as empty and is never created), `port`,
+Configure: the workbench reads the same `kiln.toml` as `kiln-runtime` (see [Set up](#set-up)): the top-level `db_path`
+(Kiln's database; a missing file reads as empty and is never created) and its own `[workbench]` table, with `port`,
 `static_dir` (the built `dist`; nothing outside it is served),
-and optionally `hidden_token_file` and `stale_after_secs` (default 1800). The server listens on 127.0.0.1 only, on a port
+and optionally `hidden_token_file` and `stale_after_secs` (default 1800). It ignores the rest of the file, and refuses a
+key in `[workbench]` that it does not know. The server listens on 127.0.0.1 only, on a port
 other than the webhook listener's. There is no bind option, and a `bind` key is refused.
 
 A screen calls itself stale when a repository it shows has not been recorded without read errors for
@@ -538,13 +539,12 @@ The repositories, products and projects come from the database, so there is noth
 pass (and `shadow once`) writes them from `kiln.toml`: a product is a `[[products]]` entry, or without a `[workspace]`
 the `team` of a project. A repository that leaves `[workspace]` leaves the workbench at the next recording. `/api/overview` counts
 each product's issues in flight and PRs awaiting approval against the caps of its primary repository; no page shows
-them. The old `repo`
-and `[[projects]]` keys are ignored, and `kiln-workbench` says so when it starts.
+them.
 
 Run:
 
 ```
-cargo run -p kiln-workbench --release -- --config ~/.config/kiln/kiln-workbench.toml
+cargo run -p kiln-workbench --release -- --config ~/.config/kiln/kiln.toml
 ```
 
 or keep it running with launchd (`deploy/kiln.workbench.plist.example`; copy it to `~/Library/LaunchAgents/`, replace the
@@ -557,6 +557,17 @@ launchctl bootout gui/$(id -u)/app.cityloom.kiln.workbench
 
 Then open `http://127.0.0.1:<port>/`.
 
+#### Upgrading from `kiln-workbench.toml`
+
+The workbench used to have a file of its own, which is not read any more.
+
+1. In `kiln.toml`, add a `[workbench]` table and move `port`, `static_dir`, `hidden_token_file` and `stale_after_secs`
+   into it (the last two only if you set them). `db_path` is already there; the old `repo` and `[[projects]]` keys of the
+   workbench's file have no successor.
+2. Delete `kiln-workbench.toml`.
+3. Point `--config` at `kiln.toml`: in your launchd job (`~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist`,
+   then `launchctl bootout` and `bootstrap` it as above), or wherever you start it by hand.
+
 #### Upgrading from `kiln-gui`
 
 The command, its config file and its launchd job were called `kiln-gui`; the old names are not read. Do these in order,
@@ -567,14 +578,14 @@ so that the old service no longer holds the port:
 2. In the checkout, delete what is left of the old crates: `rm -rf crates/kiln-gui crates/kiln-gui-server crates/kiln-gui-bin`.
    Git leaves their untracked build output (`dist`) behind, and a folder under `crates/` without a `Cargo.toml` stops
    every cargo command.
-3. Rename your `kiln-gui.toml` to `kiln-workbench.toml`.
-4. In it, set `static_dir` to the checkout's `crates/kiln-workbench/dist`.
+3. Move the settings of your `kiln-gui.toml` into `kiln.toml` (see the section above), then delete it.
+4. In `[workbench]`, set `static_dir` to the checkout's `crates/kiln-workbench/dist`.
 5. Build the front end (`./scripts/build-workbench.sh`) and the command (`cargo build --release -p kiln-workbench`).
 6. Copy `deploy/kiln.workbench.plist.example` to `~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist`, replace
    the placeholders, and `launchctl bootstrap` it as above.
 
-To look at the workbench without a real store, write a fixture database and a matching config (it refuses to overwrite a file,
-reads nothing real, and `--stale` makes the newest decision two hours old). It includes running work, a feed and a
+To look at the workbench without a real store, write a fixture database and a matching config, a `kiln.toml` for the
+workbench alone (it refuses to overwrite a file, reads nothing real, and `--stale` makes the newest decision two hours old). It includes running work, a feed and a
 withheld feed, whose leases last six hours:
 
 ```

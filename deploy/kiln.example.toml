@@ -12,7 +12,7 @@ allowed_authors = ["00000000-0000-0000-0000-000000000001"]
 # Without [workspace]: the factory folder of the repository. Absolute, and outside every checkout.
 # factory_dir = "/srv/kiln/factory/cityloom"
 
-# Where Kiln keeps its state.
+# Where Kiln keeps its state. The workbench reads it too.
 db_path = "/var/lib/kiln/kiln.db"
 
 # The issue tracker's API key (today Linear's), in a file with mode 0600 (chmod 600). Read-only is enough for shadow
@@ -250,3 +250,23 @@ paused = false
 # true keeps the latest verified payload of each event type in a 0600 file, to check the fixtures against real deliveries.
 # Default false.
 # capture = false
+
+# The workbench (`kiln-workbench --config kiln.toml`), which reads this table and db_path and nothing else of this file. It
+# only reads the store: it never writes it, and a database that does not exist yet shows as an empty, stale store. The
+# repositories, products and projects shown are the ones the daemon records there. The server listens on 127.0.0.1 only;
+# there is no key to change the address, and a `bind` key is refused.
+[workbench]
+# The port on 127.0.0.1 (1-65535).
+port = 8788
+
+# The built front end: the folder scripts/build-workbench.sh writes (crates/kiln-workbench/dist), with index.html and its
+# files. Nothing outside this folder is ever served.
+static_dir = "/path/to/kiln/crates/kiln-workbench/dist"
+
+# Optional. A file (mode 0600, chmod 600) holding the token that unlocks hidden-test details. When this key is set the
+# file must load or the server refuses to start; leave the key out to turn the details off.
+# hidden_token_file = "/etc/kiln/hidden-token"
+
+# Optional, default 1800. How long ago, in seconds, a repository on screen may last have been recorded without read
+# errors before the workbench calls the store stale.
+# stale_after_secs = 1800

@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   An example, not loaded by anything: keeps the Kiln workbench server running (it listens on 127.0.0.1 only; the port is
-  in kiln-workbench.toml). Copy it to ~/Library/LaunchAgents/, replace the placeholders, then
+  in the [workbench] table of kiln.toml). Copy it to ~/Library/LaunchAgents/, replace the placeholders, then
   `launchctl bootstrap gui/$(id -u) <file>` to start it.
 -->
 <plist version="1.0">
@@ -13,7 +13,7 @@
   <array>
     <string>/path/to/kiln-workbench</string>
     <string>--config</string>
-    <string>/path/to/kiln-workbench.toml</string>
+    <string>/path/to/kiln.toml</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

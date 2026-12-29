@@ -263,14 +263,14 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
   `kiln-runtime intake|plan|implement|merge|deploy|ideate once`, `kiln-runtime merge clear`, and `kiln-runtime daemon [check|status]`. The verdicts and
   reports go to stdout; progress and reasons go to stderr. Each command's exit codes are listed in `docs/coordinator.md`.
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
-  loop switches, `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. The `config.json` of each served repository's
+  loop switches, `[runner]`, `[daemon]`, `[hooks]` and the workbench's `[workbench]`. An unknown key is refused. The `config.json` of each served repository's
   `factory_dir` holds the factory's own settings (the tracker's team and states, rounds, the code host's repository and branches),
   and Kiln reads it from there, never from a checkout.
 - **Records.** Kiln writes and reads `**Factory · …**` comments on work items, in the skills' shapes. These comments are the
   contract between Kiln, the skills and the person.
 - **Webhooks.** One route for the code host and one for the tracker answer, and each delivery's signature is checked against
   its source's secret.
-- **Workbench.** `kiln-workbench` (config: `deploy/kiln-workbench.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
+- **Workbench.** `kiln-workbench` (config: the `[workbench]` table of `deploy/kiln.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
   the pipeline, a work item, a run (`#/run/<id>`) and health.
 
 ## Dependencies
