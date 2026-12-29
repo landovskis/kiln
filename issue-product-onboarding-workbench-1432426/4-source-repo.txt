@@ -1,0 +1,15 @@
+$ cargo test -p kiln-runtime -- sandbox::source_repo::tests a_secret_inside_a_workspaces
+(HEAD 7f9499b)
+test sandbox::source_repo::tests::a_failed_command_names_the_reason_and_not_the_progress_line ... ok
+test sandbox::source_repo::tests::a_head_that_is_not_origin_main_after_the_checkout_is_an_error ... ok
+test sandbox::source_repo::tests::a_failed_fetch_over_ssh_keeps_the_line_that_says_why ... ok
+test sandbox::source_repo::tests::a_failing_git_command_is_an_error_and_a_non_commit_answer_is_too ... ok
+test sandbox::source_repo::tests::a_clone_git_does_not_trust_is_reported_with_gits_reason ... ok
+test sandbox::source_repo::tests::an_option_like_or_transport_remote_is_refused_before_any_command ... ok
+test sandbox::source_repo::tests::an_error_shows_the_remote_as_host_and_path_only ... ok
+test sandbox::source_repo::tests::a_clone_of_another_repository_is_never_reused ... ok
+test sandbox::source_repo::tests::source_repo_refresh_clones_then_fetches_and_never_touches_another_path ... ok
+test config::tests::a_secret_inside_a_workspaces_source_clone_is_named_as_that ... ok
+test sandbox::source_repo::tests::a_clone_with_no_origin_is_named_as_such ... ok
+test sandbox::source_repo::tests::a_host_that_rewrites_addresses_still_refreshes_its_clone ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 3013 filtered out; finished in 0.79s

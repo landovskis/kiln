@@ -1,0 +1,9 @@
+$ cargo test -p kiln-runtime -- the_daemon_says_that_a_workspaces a_ready_host_sweeps   (HEAD 1432426)
+test daemon::cmd::tests::the_daemon_says_that_a_workspaces_source_keys_are_ignored ... ok
+test intake::station_host::tests::a_ready_host_sweeps_the_sandboxes_and_then_the_work_item_networks ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3024 filtered out; finished in 0.10s
+
+Same command with the warning loop removed from daemon/cmd.rs and the path removed from the log line:
+test daemon::cmd::tests::the_daemon_says_that_a_workspaces_source_keys_are_ignored ... FAILED
+test intake::station_host::tests::a_ready_host_sweeps_the_sandboxes_and_then_the_work_item_networks ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 3024 filtered out; finished in 0.06s

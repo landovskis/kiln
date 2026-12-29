@@ -1,0 +1,14 @@
+$ just lint && just test && just build-docs   (HEAD 1432426)
+just lint exit 0
+just test exit 101
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 246 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.65s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.36s
+test result: FAILED. 2981 passed; 1 failed; 44 ignored; 0 measured; 0 filtered out; finished in 285.30s
+just build-docs exit 0
+
+The one failure above is daemon::scheduler::tests::a_sweep_at_start_up_runs_with_an_empty_queue ("the workers were told"), in daemon/scheduler.rs, which this branch does not change.
+The machine was heavily loaded. A second full run was started and then stopped at the author's request. That test run alone, same HEAD:
+$ cargo test -p kiln-runtime daemon::scheduler::tests::a_sweep_at_start_up_runs_with_an_empty_queue
+test daemon::scheduler::tests::a_sweep_at_start_up_runs_with_an_empty_queue ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3025 filtered out; finished in 7.94s

@@ -1,0 +1,5 @@
+$ cargo test -p kiln-runtime -- a_workspace_ignores_the_source_keys without_a_workspace_no_source_key_is_ignored
+(HEAD 7f9499b)
+test config::tests::without_a_workspace_no_source_key_is_ignored ... ok
+test config::tests::a_workspace_ignores_the_source_keys_and_says_so ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3023 filtered out; finished in 0.01s

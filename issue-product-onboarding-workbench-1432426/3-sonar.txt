@@ -1,0 +1,7 @@
+$ cargo test -p kiln-runtime -- a_repository_overrides_the_sonar_project a_sonar_key_
+(HEAD 7f9499b)
+test config::tests::a_sonar_key_needs_a_workspace ... ok
+test config::tests::a_sonar_key_without_the_sonar_table_is_refused ... ok
+test config::tests::a_sonar_key_that_is_blank_or_not_a_key_is_refused ... ok
+test config::tests::a_repository_overrides_the_sonar_project ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 3021 filtered out; finished in 0.04s
