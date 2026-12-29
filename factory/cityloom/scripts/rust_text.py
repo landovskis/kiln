@@ -13,8 +13,9 @@ from typing import List, Optional, Tuple
 _RAW = re.compile(r"b?r(#*)\"")
 
 
-def code_mask(src: str) -> List[bool]:
-    """True for each character of Rust code, False inside comments, strings and character literals."""
+def code_mask(src: str, strings: bool = True) -> List[bool]:
+    """True for each character of Rust code, False inside comments, strings and character literals (with `strings` False,
+    only inside comments: a string is read as it is, but never as a comment)."""
     mask = [True] * len(src)
     i, n = 0, len(src)
 
@@ -45,28 +46,39 @@ def code_mask(src: str) -> List[bool]:
             close = '"' + raw.group(1)
             end = src.find(close, raw.end())
             end = n if end < 0 else end + len(close)
-            blank(i, end)
+            if strings:
+                blank(i, end)
             i = end
         elif c == '"':
             j = i + 1
             while j < n and src[j] != '"':
                 j += 2 if src[j] == "\\" else 1
-            blank(i, j + 1)
+            if strings:
+                blank(i, j + 1)
             i = j + 1
         elif c == "'":
             if i + 1 < n and src[i + 1] == "\\":
                 end = src.find("'", i + 2)
                 end = n if end < 0 else end + 1
-                blank(i, end)
+                if strings:
+                    blank(i, end)
                 i = end
             elif i + 2 < n and src[i + 2] == "'":
-                blank(i, i + 3)
+                if strings:
+                    blank(i, i + 3)
                 i += 3
             else:
                 i += 1  # a lifetime
         else:
             i += 1
     return mask
+
+
+def without_comments(src: str) -> str:
+    """The source with every comment blanked (its newlines kept, so the text keeps its length and lines) and strings left as
+    they are: what a rule that reads code and its string arguments must read, so that a comment cannot hide, nor feign, a name."""
+    mask = code_mask(src, strings=False)
+    return "".join(c if keep or c == "\n" else " " for c, keep in zip(src, mask))
 
 
 def item_end(src: str, mask: List[bool], start: int) -> int:

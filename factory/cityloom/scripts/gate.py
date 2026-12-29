@@ -102,7 +102,10 @@ word that one was made; `--brief` leaves the faults out of what is printed, and 
 //crates/<crate>:unit --test_arg=<name> --test_arg=--exact`, then under each fault of the plan (the file applied, put back
 after, a note in the git folder while it is applied: a gate that finds one refuses). A catch is a test that ran and failed
 on the rebuilt target of its own crate; a skipped or unbuilt target, a selector that ran no test and a fault of another
-crate are "not run", a fault that does not build is counted, a test Bazel killed is `hung`. A test with no catch fails
+crate are "not run", a fault that does not build is counted, a test Bazel killed is `hung`. Before the faults, each test runs `REPEATS` times alone (all must
+pass: else "not repeatable") and once under a comment added to each faulted file (the control run: a test that fails there reads
+the file, and is refused); a catch counts only when the fault fails the test twice; a faulted run is killed after
+`BUILD_TIMEOUT + NATIVE_TIMEOUT` and counted `hung`, and SIGTERM or SIGINT put the file back. A test with no catch fails
 (`catches none of the <n> faults run`), and so does a proof in which no fault ran. A new test whose added text reads
 files (`std::fs`, `File::`, `include_str!`, `Command::`, `CARGO_MANIFEST_DIR`, `env::var`) has its catches refused, and an
 old test weakened through state it shares with the new tests (one process) is not seen by the proof at all.
@@ -153,6 +156,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -173,7 +177,7 @@ import ci  # noqa: E402
 import faults as fl  # noqa: E402
 from ci import glob, rule_for  # noqa: E402
 from bazel_results import ITSELF, Target, read_events  # noqa: E402
-from rust_text import code_mask, item_end, leading_attributes, test_items  # noqa: E402
+from rust_text import code_mask, item_end, leading_attributes, test_items, without_comments  # noqa: E402
 
 # What CI tests (`scripts/ci/bazel.sh tests`) and type-checks for wasm (`scripts/ci/bazel.sh wasm`): test_gate.py holds
 # these to that script.
@@ -304,6 +308,10 @@ LIMITS = {"native": 40}  # faults run, and entries a plan may name; measured und
 DEADLINE = 30 * 60  # no fault starts later than this after the first; measured under Cargo; re-measure on the first live run
 CAUGHT_ENOUGH = 3  # a test that caught this many is not run again; measured under Cargo; re-measure on the first live run
 NATIVE_TIMEOUT = 60  # a test under a fault is killed after this many seconds (`--test_timeout`); measured under Cargo; re-measure on the first live run
+# Not measured at all: to be re-measured on the first live run.
+BUILD_TIMEOUT = 20 * 60  # what a faulted `bazel test` may take to build, on top of NATIVE_TIMEOUT, before it is killed and counted `hung`
+REPEATS = 5  # a new test is run alone this many times, and each must pass: one that does not is "not repeatable"
+TIMED_OUT = 124  # the exit code `run` gives a command it killed at its timeout (as coreutils' `timeout` does)
 
 # What the Documentation workflow (.github/workflows/docs.yml) runs, from tests/e2e/ and website/ (the served repository's workflow is the source).
 DOCS_PRETTIER = ("npx", "prettier", "--ignore-path", "../../.prettierignore", "--check", "../../website")
@@ -792,14 +800,37 @@ def _history_as_made() -> Iterator[None]:
 Runner = Callable[..., Tuple[int, str]]
 
 
-def run(cmd: List[str], cwd: Path, env: Optional[dict] = None) -> Tuple[int, str]:
-    """Runs a command with its stderr in its stdout, so that what says why it failed stays in order."""
+def run(cmd: List[str], cwd: Path, env: Optional[dict] = None, timeout: Optional[float] = None) -> Tuple[int, str]:
+    """Runs a command with its stderr in its stdout, so that what says why it failed stays in order. With a `timeout` it runs
+    in a group of its own, which is killed whole when the time is up (the exit code is then `TIMED_OUT`) or when the caller is
+    stopped (a signal that raises): Bazel's server and the tests it started do not outlive the gate."""
     print("$ " + " ".join(cmd), file=sys.stderr, flush=True)
     try:
-        proc = subprocess.run(cmd, cwd=cwd, env=dict(os.environ, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, env=dict(os.environ, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            start_new_session=timeout is not None,
+        )
     except FileNotFoundError:
         return 127, f"{cmd[0]}: command not found"  # as a shell answers, which `Gate._tool` refuses
-    return proc.returncode, proc.stdout
+
+    def kill() -> None:
+        if timeout is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill()
+        out, _ = proc.communicate()
+        return TIMED_OUT, out or ""
+    except BaseException:
+        kill()
+        proc.kill()
+        raise
+    return proc.returncode, out
 
 
 # ---- what a test is -------------------------------------------------------------------------------------------------
@@ -1031,9 +1062,9 @@ class Gate:
             except (OSError, subprocess.CalledProcessError) as why:
                 raise Refused(f"the commit's {LOCKFILE} could not be put back: {why}") from None
 
-    def _bazel(self, *args: str) -> Tuple[int, str]:
+    def _bazel(self, *args: str, timeout: Optional[float] = None) -> Tuple[int, str]:
         with self._locked():
-            code, out = self.run(["bazel", *args], self.repo)
+            code, out = self.run(["bazel", *args], self.repo, **({"timeout": timeout} if timeout else {}))
         if code in (2, 127):  # not found, or a command line Bazel cannot read: the machine's or the gate's, not the change's
             raise Refused(f"`bazel {args[0]}` could not run (exit {code}): {_bazel_error(out)}")
         return code, out
@@ -1800,7 +1831,8 @@ class Gate:
         proof = _Proof(new, added=lambda test: self._added_texts(base, head, changed, test))
         self._note(head=head, fault=None)
         try:
-            self._prove_native(new, made, proof, report, prove=kept is not None)
+            with _stopping():
+                self._prove_native(new, made, proof, report, prove=kept is not None)
         finally:
             self.note_path().unlink(missing_ok=True)
         if report.problems or kept is None:
@@ -1858,22 +1890,32 @@ class Gate:
         return [re.sub(r"^@@ .*? @@", "@@", line) for line in out.splitlines() if not line.startswith("index ")]
 
     def _added_texts(self, base: str, head: str, changed: List[str], test: str) -> List[str]:
-        """The text of each test function named as `test` that the branch adds, from the changed Rust files."""
+        """The text of each test function named as `test` that the branch adds, from the changed Rust files, and then every
+        `use` statement the branch adds in them (a test is judged by what its module brings in as well: `use std::fs::read;`
+        in a module, `read(..)` in the test). The latter are the whole branch's, not the test's: a branch that adds such a `use`
+        has all its new tests refused, which is the price of not parsing Rust. None when the test's own text is not found."""
         leaf = test.split("::", 1)[1].rsplit("::", 1)[-1]
-        found = []
+        found, uses = [], []
         for path in changed:
             if not path.endswith(".rs"):
                 continue
             after = self._show(head, path)
             if after is None:
                 continue
-            old = Counter(text for _, text in test_functions(self._show(base, path) or ""))
+            before = self._show(base, path) or ""
+            old = Counter(text for _, text in test_functions(before))
             for name, text in test_functions(after):
                 if old[text] > 0:
                     old[text] -= 1
                 elif name == leaf:
                     found.append(text)
-        return found
+            seen = Counter(_USE.findall(without_comments(before)))
+            for statement in _USE.findall(without_comments(after)):
+                if seen[statement] > 0:
+                    seen[statement] -= 1
+                else:
+                    uses.append(statement)
+        return found + uses if found else []
 
     def _owns(self, label: str, path: str) -> bool:
         """Whether `path` is compiled into the target of `label`: it is in the label's package, and no package of its own
@@ -1890,15 +1932,20 @@ class Gate:
 
     def _fault_run(self, test: str) -> str:
         """One new test run alone (`--test_arg=<name> --test_arg=--exact`) on the checkout as it is: `ok` or `failed` (it ran),
-        `hung` (Bazel killed it at its time limit), `skipped` (the target), `no_compile` (the target does not build),
-        `missing` (the selector ran no such test, or it was ignored) or `crashed` (Bazel or its output unreadable)."""
+        `hung` (Bazel killed it at its time limit, or the build and run outlived `BUILD_TIMEOUT + NATIVE_TIMEOUT` and the
+        gate killed them), `skipped` (the target), `no_compile` (the target does not build), `missing` (the selector ran no
+        such test, or it was ignored) or `crashed` (Bazel, or its output, unreadable or cached, retried or flaky: none of
+        which is a clean run)."""
         label, name = test.split("::", 1)
         with tempfile.TemporaryDirectory() as tmp:
             events = Path(tmp) / "events.json"
             code, _ = self._bazel(
                 "test", "--config=erase", "--nocache_test_results", f"--test_timeout={NATIVE_TIMEOUT}",
                 f"--build_event_json_file={events}", label, f"--test_arg={name}", "--test_arg=--exact",
+                timeout=BUILD_TIMEOUT + NATIVE_TIMEOUT,
             )
+            if code == TIMED_OUT:
+                return "hung"
             if code not in (0, 1, 3):  # 1: does not build; 3: a test fails
                 return "crashed"
             try:
@@ -1907,6 +1954,8 @@ class Gate:
                     return "skipped" if target.status == "skipped" else "no_compile"
                 if target.timed_out:
                     return "hung"
+                if target.flaky:
+                    return "crashed"
                 outcome = bazel_results.results(target).get(test)
             except ValueError:
                 return "crashed"
@@ -1925,9 +1974,39 @@ class Gate:
         groups = [[f for f in found if keep(f)] for _, found in made]
         return fl.take(groups, sum(len(g) for g in groups))
 
+    def _neutral(self, path: str) -> fl.Fault:
+        """A change to a file that leaves what it does as it was: a comment line added at its end. It changes the file's size,
+        its date and its hash, and nothing a test of behaviour can see."""
+        text = fl.read_text(self.repo / path)
+        comment = "# the control run: no change of behaviour\n" if path.endswith(".ftl") else "// the control run: no change of behaviour\n"
+        return fl.Fault("control", path, "", "append a comment", len(text), len(text), "\n" + comment)
+
+    def _control(self, judged: List[str], faults: List[fl.Fault], report: Report) -> None:
+        """The control run: each new test is run, for each file the faults change, under a change that leaves its behaviour
+        as it was (`_neutral`), and must pass. A test that fails there depends on the file, not on what it does: it reads it,
+        by whatever route (`std::fs`, a size, a date, a hash, a helper), so its catches prove nothing. One run for each file
+        and test. It cannot see a test that reads the file's text and asserts on it (that stays the text rules')."""
+        refused: set = set()
+        for file in dict.fromkeys(f.file for f in faults):
+            owners = [t for t in judged if self._owns(t.split("::", 1)[0], file)]
+            self._note(fault=file)
+            with fl.applied(self.repo, self._neutral(file)):
+                outcomes = {test: self._fault_run(test) for test in owners if test not in refused}
+            self._note(fault=None)
+            for test, outcome in outcomes.items():
+                if outcome == "ok":
+                    continue
+                refused.add(test)
+                if outcome == "failed":
+                    report.problems.append(f"the new test {test} reads files, so its catches prove nothing")
+                else:
+                    report.problems.append(f"the new test {test} does not pass under a change that leaves its behaviour as it was ({outcome})")
+
     def _prove_native(self, tests: List[str], made: List[Tuple[fl.Entry, List[fl.Fault]]], proof: "_Proof", report: Report, prove: bool) -> None:
-        """Each new test is run alone first, then under each fault (up to `LIMITS`, none starting after `DEADLINE`): the
-        fault applied, the target rebuilt and the pending tests (fewer than `CAUGHT_ENOUGH` catches) run, the file put back."""
+        """Each new test is run alone `REPEATS` times (all must pass), then once under a change that leaves behaviour as it was
+        (`_control`), then under each fault (up to `LIMITS`, none starting after `DEADLINE`): the fault applied, the target
+        rebuilt and the pending tests (fewer than `CAUGHT_ENOUGH` catches) run, a catch run again (it counts only when it fails
+        twice), the file put back. Faults in test files and in crates no new test is in are skipped before the limit counts."""
         judged = []
         for test in tests:
             reason = proof.refusal(test)
@@ -1936,25 +2015,38 @@ class Gate:
             else:
                 judged.append(test)
         for test in judged:
-            outcome = self._fault_run(test)
-            if outcome != "ok":
-                report.problems.append(f"the new test {test} does not pass when it runs alone ({outcome})")
+            for attempt in range(REPEATS):
+                outcome = self._fault_run(test)
+                if outcome != "ok":
+                    if attempt and outcome == "failed":
+                        report.problems.append(f"the new test {test} is not repeatable")
+                    else:
+                        report.problems.append(f"the new test {test} does not pass when it runs alone ({outcome})")
+                    break
         if report.problems or not prove:
             return
-        faults = self._ordered(made, lambda f: True)
-        phase: dict = {}
+
+        def keep(fault: fl.Fault) -> bool:
+            if is_test_file(fault.file):  # a fault in test code is no fault of the product
+                proof.in_tests.append(fault.name)
+                return False
+            if not any(self._owns(t.split("::", 1)[0], fault.file) for t in judged):
+                proof.unowned.append(fault.name)
+                return False
+            return True
+
+        faults = self._ordered(made, keep)
         proof.left_out += [f.name for f in faults[LIMITS["native"] :]]
-        for fault in faults[: LIMITS["native"]]:
+        faults = faults[: LIMITS["native"]]
+        self._control(judged, faults, report)
+        if report.problems:
+            return
+        phase: dict = {}
+        for fault in faults:
             if self._deadline_passed(phase):
                 proof.left_out.append(fault.name)
                 continue
-            if is_test_file(fault.file):  # a fault in test code is no fault of the product
-                proof.in_tests.append(fault.name)
-                continue
             owners = [t for t in judged if self._owns(t.split("::", 1)[0], fault.file)]
-            if not owners:
-                proof.unowned.append(fault.name)
-                continue
             pending = [t for t in owners if len(proof.caught[t]) < CAUGHT_ENOUGH]
             if not pending:
                 proof.not_run += 1
@@ -1962,6 +2054,9 @@ class Gate:
             self._note(fault=fault.file)
             with fl.applied(self.repo, fault):
                 outcomes = {test: self._fault_run(test) for test in pending}
+                for test, outcome in outcomes.items():
+                    if outcome == "failed" and self._fault_run(test) != "failed":
+                        outcomes[test] = "flaky"  # a catch counts only when the fault fails the test twice
             self._note(fault=None)
             proof.record(fault, outcomes)
 
@@ -2014,13 +2109,39 @@ _ORDINARY = ("100644", "100755")  # not a link (120000) nor a submodule (160000)
 _CONFLICT_MARKERS = ("<" * 7 + " ", ">" * 7 + " ")
 
 
+@contextmanager
+def _stopping() -> Iterator[None]:
+    """While a fault is applied, SIGTERM and SIGINT raise `KeyboardInterrupt`, so that the `finally`s that put the file back
+    and take the note away run; the handlers are put back after. A kill the process cannot catch (SIGKILL, a power cut)
+    still leaves the note, which the next gate refuses on."""
+
+    def stop(signum: int, frame: object) -> None:
+        raise KeyboardInterrupt(f"stopped by signal {signum}")
+
+    try:
+        saved = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    except ValueError:  # not the main thread: there are no handlers to install
+        yield
+        return
+    try:
+        yield
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+
+
 # What a new test may not hold, whatever it asserts: a test that reads files (the product's own source through `std::fs`,
-# `File`, `include_str!`) can "catch" every fault without running the faulted code. A text rule on the test's added
-# text, comments and strings included (it errs towards refusing): it misses what it does not name (see `_prove_new`).
+# its size or its date through `std::path`, `include_str!`) can "catch" every fault without running the faulted code. This
+# is the second net, a text rule over comment-stripped text (`without_comments`); the first is the control run
+# (`_control`), which does not depend on how the read is spelled.
+_STD = r"(?:std|core|alloc)"
 _READS = re.compile(
-    r"\bfs\s*::|\binclude(?:_str|_bytes)?\s*!|\bread_to_string\b|\bread_dir\b|\bFile\s*::|\bOpenOptions\b|\bCommand\s*::"
-    r"|\bCARGO_MANIFEST_DIR\b|\benv\s*::\s*(?:var|var_os|current_dir|current_exe)\b"
+    rf"\b{_STD}\s*::\s*(?:fs|process|env|path|os)\b"  # any use of those modules of std, `use` or full path
+    r"|\bfs\s*::|\binclude(?:_str|_bytes)?\s*!|\bread_to_string\b|\bread_dir\b|\bOpenOptions\b|\bCARGO_MANIFEST_DIR\b"
+    r"|\b(?:File|Command|Path|PathBuf)\s*>?\s*::"  # also `<File>::open`
+    r"|metadata\s*\(|canonicalize\s*\(|\benv\s*::\s*(?:vars?|var_os|args|current_dir|current_exe|temp_dir)\b"
 )
+_USE = re.compile(r"\buse\b[^;]*;")
 
 
 class _Proof:
@@ -2036,6 +2157,7 @@ class _Proof:
         self.hung: List[str] = []
         self.crashed: List[str] = []
         self.skipped: List[str] = []
+        self.flaky: List[str] = []
         self.unmatched: List[str] = []
         self.unowned: List[str] = []
         self.in_tests: List[str] = []
@@ -2047,18 +2169,20 @@ class _Proof:
         texts = self.added(test)
         if not texts:
             return f"the new test {test}: its text is not among the changed files, so its catches prove nothing"
-        if any(_READS.search(text) for text in texts):
+        if any(_READS.search(without_comments(text)) for text in texts):
             return f"the new test {test} reads files, so its catches prove nothing"
         return None
 
     def record(self, fault: fl.Fault, outcomes: Dict[str, str]) -> None:
         for test, outcome in outcomes.items():
-            if outcome in ("ok", "failed", "hung"):
+            if outcome in ("ok", "failed", "hung", "flaky"):
                 self.ran[test] += 1
             if outcome == "failed":
                 self.caught[test].append(fault.name)
             elif outcome == "hung":
                 self.hung.append(f"{fault.name} ({test})")
+            elif outcome == "flaky":
+                self.flaky.append(f"{fault.name} ({test})")
             elif outcome == "crashed":
                 self.crashed.append(f"{fault.name} ({test})")
             elif outcome == "missing":
@@ -2082,6 +2206,7 @@ class _Proof:
         lines += [f"not caught by any new test: {f}" for f in self.uncaught]
         lines += [f"did not compile: {f}" for f in self.no_compile]
         lines += [f"hung: {f}" for f in self.hung]
+        lines += [f"failed once and passed on a re-run: {f}" for f in self.flaky]
         lines += [f"crashed: {f}" for f in self.crashed]
         lines += [f"not run, the target was skipped: {f}" for f in self.skipped]
         lines += [f"not run, no test matched the selector: {f}" for f in self.unmatched]
