@@ -2,7 +2,12 @@
 
 Kiln is the software factory's coordinator, written in Rust, with the gates around it.
 
-- [The coordinator's guide](docs/coordinator.md): set up, run, configure.
+The documentation is in [`docs/`](docs/intro.md); `just docs` serves it as a site.
+
+- [Installation and set-up](docs/getting-started/installation.md)
+- [Operator's guide](docs/guide/running.md)
+- [Configuration](docs/reference/configuration.md) and [command line](docs/reference/cli.md)
+- [Development](docs/contributing/development.md)
 
 ## Commands
 
@@ -15,4 +20,5 @@ Kiln is the software factory's coordinator, written in Rust, with the gates arou
 | `crates/` | The workspace's crates |
 | `scripts/` | `build-workbench.sh`, and the factory's Python gates and settings (`factory/`) |
 | `deploy/` | Example configuration: Kiln's TOML, launchd jobs, the Cloudflare tunnel |
-| `docs/` | The coordinator's guide, designs and plans |
+| `docs/` | The documentation, and the designs and plans (`superpowers/`) |
+| `website/` | The Docusaurus site over `docs/` |

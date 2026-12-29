@@ -4,7 +4,7 @@
   go in a note of their own under `docs/superpowers/specs/`, and this document is updated once they are built.
 - **Owner:** the factory's owner.
 - **Created:** 2026-12-18.
-- **Where it lives:** `docs/design.md` in the Kiln repository. The operator's guide is `docs/coordinator.md`.
+- **Where it lives:** `docs/design.md` in the Kiln repository. The operator's guide is under [`docs/guide/`](guide/running.md).
 
 This document describes Kiln without tying it to one tracker, one code host or one product. It says **the tracker** for the system
 that holds the work, a **work item** for one unit of work in it (an issue, a ticket, a story), **the code host** for
@@ -53,7 +53,7 @@ Kiln was built in phases, each one switched on separately:
 
 ### Related documents
 
-- `docs/coordinator.md`: how to set up, run and watch the daemon; exit codes; what is still unproven.
+- [The operator's guide](guide/running.md): how to run and watch the daemon; exit codes; what is still unproven.
 - `docs/superpowers/specs/2026-12-17-tasks-gates-guards-design.md`: the model of flows, phases, loops, tasks, gates and
   guards, with its diagrams in the folder of the same name. Status: approved, partly built.
 - `docs/superpowers/specs/2026-12-18-gui-around-the-model-design.md`: the workbench's pipeline, work item and run pages.
@@ -106,7 +106,7 @@ Kiln was built in phases, each one switched on separately:
    made twice.
 4. **A batch cannot be merged.** The last deploy is still running, or a check fails. The merge loop records a **stop**,
    which says what step stopped, why, and what state was left. Every later pass reads and records but merges nothing
-   until the person fixes the state and closes the stop in Kiln's database (`docs/coordinator.md`, "Clearing a stop").
+   until the person fixes the state and closes the stop in Kiln's database ([Clearing a stop](guide/loops/merge.md#clearing-a-stop)).
 5. **The owner wants to know where things stand.** They open `kiln-workbench`. It shows each project's pipeline, each work item's
    phase and loop runs, each run's gate and guard checks, and the daemon's health.
 
@@ -296,7 +296,7 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
 
 - **Command line.** `kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]` starts the daemon. The only
   commands are `kiln-runtime notify once` and `kiln-runtime metrics`. Reports go to stdout; progress and reasons go to
-  stderr. The exit codes are listed in `docs/coordinator.md`.
+  stderr. The exit codes are listed in [the command line reference](reference/cli.md).
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
   loop switches, `[runner]`, `[daemon]`, `[hooks]` and the workbench's `[workbench]`. `[daemon]`, `[hooks]`, `[ideate]`,
   `[sandbox]`, `[runner.stations.*]`, `[plan]`, `[merge]`, `[deploy]`, `[notify]` and `[budget]` refuse a key they do not
@@ -488,7 +488,7 @@ Every loop's first live pass is a milestone of its own: a dry run, then one watc
   the bundle import from a real sandbox, Claude through the proxy with the real key, Chromium in an offline sandbox, the code host's command-line client reaching the keychain under
   launchd, the merge loop's Resume path, and `capture-app.sh`; and the stage 1 Linear reads and writes (the issue history,
   mentions, user lookup by email, assignment, a priority on creation, the viewer, the metrics query and Linear's rate-limit
-  answer). `docs/coordinator.md` lists each one under "Unproven".
+  answer). The operator's guide lists each one under "Unproven".
   *Next step:* a watched first live pass of each loop.
 - **The product owner in the sandbox.** The served repository's `product-owner.md` still describes running on the host
   (Docker, a local server), so the product owner may answer `cannot-judge` until that section is adapted. *Next step:* a

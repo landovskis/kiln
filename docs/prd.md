@@ -3,7 +3,7 @@
 - **Status:** draft
 - **Owner:** the factory's owner
 - **Created:** 2026-12-28
-- **Related:** `docs/design.md` describes Kiln as built; `docs/coordinator.md` is the operator's guide.
+- **Related:** `docs/design.md` describes Kiln as built; the [operator's guide](guide/running.md) says how to run it.
 
 ## Objective
 
@@ -144,5 +144,5 @@ The SVGs are rendered from the sources, which share the Kiln brand's look in `di
 ## Reference Links
 
 - `docs/design.md`: Kiln as built.
-- `docs/coordinator.md`: setting up and running each loop.
+- [The operator's guide](guide/running.md): setting up and running each loop.
 - `docs/diagrams/flow.puml`, `states.puml` and `tracker-states.puml` (and their SVGs): the design diagrams.

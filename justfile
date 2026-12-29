@@ -49,8 +49,20 @@ format-check:
     cargo fmt --all --check
     uv run --locked ruff format --check
 
-# Every check: format, lint, tests and both front-end builds.
-check: format-check lint test build-wasm build-workbench
+# Serve the documentation site with live reload.
+docs: _docs-deps
+    npm --prefix website start
+
+# Build the documentation site into website/build; a broken link or anchor fails.
+build-docs: _docs-deps
+    npm --prefix website run build
+
+[private]
+_docs-deps:
+    npm --prefix website ci --no-audit --no-fund
+
+# Every check: format, lint, tests, both front-end builds and the documentation site.
+check: format-check lint test build-wasm build-workbench build-docs
 
 # Render the PlantUML diagrams in docs/diagrams to SVG beside their sources (needs plantuml).
 # PlantUML quotes the whole font list as one family name, which no browser reads, so the quotes come off.
