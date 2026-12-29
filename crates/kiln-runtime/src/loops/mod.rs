@@ -308,6 +308,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
     };
     let runner: &dyn pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };
     let trust = kiln_core::trust::Trust::new(cfg.allowed_authors.iter().cloned());
+    crate::shared::states::refuse_missing_states(&linear, cfg)?;
     let notify = crate::notify::live_env(cfg, &trust, &linear)?;
     let env = pass::MergeEnv {
         notify: Some(&notify),

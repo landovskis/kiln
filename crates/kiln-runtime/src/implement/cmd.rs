@@ -562,6 +562,7 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
     let prs = GitHub::new(cfg.repo.clone(), ShellGh { shell });
     let facts = GitFacts::new(cfg.worktrees.clone());
     let accept_gates = HostAccept { main: live.root.to_path_buf(), factory: cfg.factory_dir.clone(), parent_env: std::env::vars().collect(), shell };
+    crate::shared::states::refuse_missing_states(live.linear, cfg)?;
     let notify = crate::notify::live_env(cfg, &trust, live.linear)?;
     let env = ImplementEnv {
         notify: Some(&notify),

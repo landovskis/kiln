@@ -829,7 +829,7 @@ mod tests {
 
     fn cfg_with_deploy(enabled: bool) -> Config {
         let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        cfg.deploy = Ok(config::DeployConfig { enabled, timeout_minutes: 120 });
+        cfg.deploy = Ok(config::DeployConfig { enabled, timeout_minutes: 120, file_fix: true });
         cfg
     }
 

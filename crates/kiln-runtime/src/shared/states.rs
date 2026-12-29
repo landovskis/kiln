@@ -4,7 +4,6 @@ use kiln_core::place::PlaceConfig;
 use kiln_core::tracker::TeamStates;
 
 /// Each configured new status must exist in the team, or nothing is run. A key left unset is not checked.
-#[allow(dead_code)] // the loops call it at start-up once the later tasks wire it in
 pub(crate) fn check_new_states(states: &dyn TeamStates, team: &str, place: &PlaceConfig) -> Result<(), String> {
     for (key, state) in [("linear.states.planReview", &place.plan_review), ("linear.states.handedBack", &place.handed_back)] {
         let Some(state) = state else { continue };
@@ -15,6 +14,12 @@ pub(crate) fn check_new_states(states: &dyn TeamStates, team: &str, place: &Plac
         }
     }
     Ok(())
+}
+
+/// The check as a loop makes it where it builds its live environment: a status the team lacks refuses the pass, before any
+/// work is done.
+pub(crate) fn refuse_missing_states(states: &dyn TeamStates, cfg: &crate::config::Config) -> Result<(), String> {
+    check_new_states(states, &cfg.linear_team, &cfg.place).map_err(|why| format!("the pass is refused: {why}"))
 }
 
 #[cfg(test)]
@@ -46,6 +51,22 @@ mod tests {
             plan_review: plan_review.map(Into::into),
             handed_back: handed_back.map(Into::into),
         }
+    }
+
+    #[test]
+    fn a_pass_is_refused_before_any_work_when_the_team_lacks_a_configured_status() {
+        let mut cfg = crate::shared::testutil::config(vec![crate::shared::testutil::project("p1", false)]);
+        cfg.place = place(Some("Plan Review"), Some("Handed Back"));
+        let lacking = Team { has: vec!["Handed Back"], asked: RefCell::default() };
+        let e = refuse_missing_states(&lacking, &cfg).unwrap_err();
+        assert!(e.starts_with("the pass is refused: ") && e.contains("linear.states.planReview"), "{e}");
+        let present = Team { has: vec!["Plan Review", "Handed Back"], asked: RefCell::default() };
+        assert_eq!(refuse_missing_states(&present, &cfg), Ok(()));
+        // Not configured: the feature is off, and the team is not even asked.
+        cfg.place = place(None, None);
+        let none = Team { has: vec![], asked: RefCell::default() };
+        assert_eq!(refuse_missing_states(&none, &cfg), Ok(()));
+        assert!(none.asked.borrow().is_empty());
     }
 
     #[test]

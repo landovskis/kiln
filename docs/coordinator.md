@@ -285,7 +285,9 @@ Exit codes:
   `[deploy] enabled = true` (default off); a `[deploy]` section with a bad key refuses too. The daemon's live deploy
   runs need the same key.
 - `[deploy] timeout_minutes` (default 120, 1 or more) is how long after a merge its deploy may take to appear and finish;
-  a run still going or missing after that is a failed deploy. Any other key in `[deploy]` is refused.
+  a run still going or missing after that is a failed deploy. `[deploy] file_fix` (default true) is the off switch for the
+  fix a failed deploy gets (see "A failed deploy"): with `file_fix = false` no fix work item is filed, waited for or used to
+  close a batch, and a failed deploy is handed back and held as it was before. Any other key in `[deploy]` is refused.
 - Schedule it with `deploy/kiln.deploy.plist.example`.
 
 ### A failed deploy
@@ -571,7 +573,8 @@ and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root
   the person, `just`, `npm` and `docker info`; one missing refuses with exit 2 before anything is pushed.
 - `[merge]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off), `integration_dir` (absolute path;
   default `<main checkout>/../worktrees/integration`), `test_timeout_minutes` (default 180) and `bisect_max_runs`
-  (default 3, at least 1). A key `[merge]` does not know is refused.
+  (default 3; 0 is the off switch for the search below: a red batch is handed back whole, with no search and no stop, and a
+  search left open is dropped). A key `[merge]` does not know is refused.
 - **A red batch is bisected.** With a database, a batch that is red is not handed back whole. It is split in two by
   ascending PR number, and the halves are built one after the other as ordinary batches (each on the then-current `main`,
   after the previous deploy is recorded, and never past an open stop). A red half is split again; a green half is merged

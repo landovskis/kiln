@@ -105,6 +105,9 @@ paused = false
 # How long after a merge its deploy may take to appear and finish, in minutes (1 or more). Past it the deploy has failed:
 # the batch is handed back and one Urgent fix work item is filed for it. Default 120.
 # timeout_minutes = 120
+# Whether a failed deploy files an Urgent fix work item and a Done fix closes its batch. Default true. false is the off switch for
+# this behaviour of the live loop: a failed deploy is handed back and held, and nothing is filed, waited for or closed by a fix.
+# file_fix = true
 
 # The intake loop. Optional: `kiln-runtime intake once` is live by default and refuses unless enabled is true here. It triages
 # only: a feasible work item waits in the working state for the plan loop.
@@ -133,8 +136,8 @@ paused = false
 # How long the batch's test run may take, in minutes. Default 180.
 # test_timeout_minutes = 180
 # When a batch is red, the loop splits it in two (by PR number) and builds the halves one after the other, each after the
-# previous deploy, to find the work item that breaks CI. This is the most CI runs the whole search may spend (1 or more;
-# the red run that began it is not counted). A work item found alone is handed back with no stop; a search that spends
+# previous deploy, to find the work item that breaks CI. This is the most CI runs the whole search may spend (the red run that
+# began it is not counted). 0 is the off switch: a red batch is handed back whole, with no search and no stop. A work item found alone is handed back with no stop; a search that spends
 # its runs without finding one hands back everything under suspicion and records a stop. Default 3.
 # bisect_max_runs = 3
 

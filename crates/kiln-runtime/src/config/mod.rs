@@ -351,6 +351,9 @@ pub struct DeployConfig {
     pub enabled: bool,
     /// How long after a merge its deploy may take to appear and finish, in minutes. Default 120.
     pub timeout_minutes: u32,
+    /// Whether a failed deploy files an Urgent fix work item and a Done fix closes its batch. Default true; false is the off
+    /// switch, and a failed deploy is handed back as before.
+    pub file_fix: bool,
 }
 
 /// The intake loop's settings (`[intake]` in Kiln's TOML).
@@ -848,7 +851,7 @@ fn parse_budget(section: Option<&toml::Value>) -> Result<BudgetConfig, Vec<Strin
 /// How long a deploy may take after its merge, unless `[deploy] timeout_minutes` says otherwise.
 pub const DEFAULT_DEPLOY_TIMEOUT_MINUTES: u32 = 120;
 
-const DEPLOY_KEYS: [&str; 2] = ["enabled", "timeout_minutes"];
+const DEPLOY_KEYS: [&str; 3] = ["enabled", "timeout_minutes", "file_fix"];
 
 /// Reads `[deploy]`: every key is optional, one problem per bad key.
 fn parse_deploy(section: Option<&toml::Value>) -> Result<DeployConfig, Vec<String>> {
@@ -878,7 +881,15 @@ fn parse_deploy(section: Option<&toml::Value>) -> Result<DeployConfig, Vec<Strin
             DEFAULT_DEPLOY_TIMEOUT_MINUTES
         }
     };
-    if problems.is_empty() { Ok(DeployConfig { enabled, timeout_minutes }) } else { Err(problems) }
+    let file_fix = match table.get("file_fix") {
+        None => true,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => {
+            problems.push("deploy.file_fix must be true or false".to_string());
+            true
+        }
+    };
+    if problems.is_empty() { Ok(DeployConfig { enabled, timeout_minutes, file_fix }) } else { Err(problems) }
 }
 
 /// Reads `[intake]`: every key is optional, one problem per bad key.
@@ -895,6 +906,8 @@ fn parse_intake(section: Option<&toml::Value>) -> Result<IntakeConfig, Vec<Strin
     }
 }
 
+const PLAN_KEYS: [&str; 2] = ["enabled", "require_approval_from"];
+
 /// Reads `[plan]`: like `[intake]`, its one key is optional.
 fn parse_plan(section: Option<&toml::Value>) -> Result<PlanConfig, Vec<String>> {
     let empty = toml::Table::new();
@@ -904,6 +917,9 @@ fn parse_plan(section: Option<&toml::Value>) -> Result<PlanConfig, Vec<String>> 
         Some(_) => return Err(vec!["plan must be a table".to_string()]),
     };
     let mut problems = Vec::new();
+    for key in table.keys().filter(|k| !PLAN_KEYS.contains(&k.as_str())) {
+        problems.push(format!("plan.{key} is not a setting of the plan loop"));
+    }
     let enabled = match table.get("enabled") {
         None => false,
         Some(toml::Value::Boolean(enabled)) => *enabled,
@@ -1030,9 +1046,9 @@ fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<Me
     };
     let bisect_max_runs = match table.get("bisect_max_runs") {
         None => DEFAULT_BISECT_MAX_RUNS,
-        Some(toml::Value::Integer(n)) if *n >= 1 && u32::try_from(*n).is_ok() => *n as u32,
+        Some(toml::Value::Integer(n)) if *n >= 0 && u32::try_from(*n).is_ok() => *n as u32,
         Some(_) => {
-            problems.push("merge.bisect_max_runs must be a whole number of 1 or more".to_string());
+            problems.push("merge.bisect_max_runs must be a whole number of 0 or more (0 turns the search off)".to_string());
             DEFAULT_BISECT_MAX_RUNS
         }
     };
@@ -2545,6 +2561,17 @@ mod tests {
     }
 
     #[test]
+    fn file_fix_defaults_to_true_and_false_turns_the_fix_off() {
+        let (dir, token) = setup();
+        let toml_with = |deploy: &str| toml_for(dir.path(), &format!("{}\n[deploy]\n{deploy}", good_toml(&token)));
+        assert!(load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).unwrap().deploy().unwrap().file_fix);
+        assert!(load(dir.path(), &toml_with("")).unwrap().deploy().unwrap().file_fix);
+        assert!(!load(dir.path(), &toml_with("file_fix = false\n")).unwrap().deploy().unwrap().file_fix);
+        let cfg = load(dir.path(), &toml_with("file_fix = \"no\"\n")).unwrap();
+        assert_eq!(cfg.deploy().unwrap_err(), ["deploy.file_fix must be true or false"]);
+    }
+
+    #[test]
     fn timeout_minutes_defaults_to_120_and_must_be_positive() {
         let (dir, token) = setup();
         let toml_with = |deploy: &str| toml_for(dir.path(), &format!("{}\n[deploy]\n{deploy}", good_toml(&token)));
@@ -2561,16 +2588,17 @@ mod tests {
     }
 
     #[test]
-    fn bisect_max_runs_defaults_to_three_and_must_be_positive() {
+    fn bisect_max_runs_defaults_to_three_and_zero_turns_the_search_off() {
         let (dir, token) = setup();
         let toml_with = |merge: &str| toml_for(dir.path(), &format!("{}\n[merge]\n{merge}", good_toml(&token)));
         assert_eq!(load(dir.path(), &toml_with("")).unwrap().merge().unwrap().bisect_max_runs, 3);
         assert_eq!(load(dir.path(), &toml_with("bisect_max_runs = 5\n")).unwrap().merge().unwrap().bisect_max_runs, 5);
         let cfg = load(dir.path(), &toml_with("bisect_max_run = 2\n")).unwrap();
         assert_eq!(cfg.merge().unwrap_err(), ["merge.bisect_max_run is not a setting of the merge loop"], "a misspelt key is refused");
-        for bad in ["0", "-1", "\"3\"", "2.5", "true"] {
+        assert_eq!(load(dir.path(), &toml_with("bisect_max_runs = 0\n")).unwrap().merge().unwrap().bisect_max_runs, 0, "0 is the off switch");
+        for bad in ["-1", "\"3\"", "2.5", "true"] {
             let cfg = load(dir.path(), &toml_with(&format!("bisect_max_runs = {bad}\n"))).unwrap();
-            assert_eq!(cfg.merge().unwrap_err(), ["merge.bisect_max_runs must be a whole number of 1 or more"], "{bad}");
+            assert_eq!(cfg.merge().unwrap_err(), ["merge.bisect_max_runs must be a whole number of 0 or more (0 turns the search off)"], "{bad}");
         }
     }
 
@@ -2746,6 +2774,14 @@ mod tests {
         let toml = toml_for(dir.path(), &format!("{}\n[plan]\nenabled = true\nrequire_approval_from = \"2026-12-28T00:00:00Z\"\n", good_toml(&token)));
         let cfg = load(dir.path(), &toml).expect("loads");
         assert_eq!(cfg.plan(), Ok(&PlanConfig { enabled: true, require_approval_from: Some(1_798_416_000_000) }));
+    }
+
+    #[test]
+    fn a_misspelt_plan_key_is_refused_rather_than_leaving_approval_off() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("{}\n[plan]\nenabled = true\nrequire_approval_form = \"2026-12-28T00:00:00Z\"\n", good_toml(&token)));
+        let cfg = load(dir.path(), &toml).expect("a bad [plan] stops no other command");
+        assert_eq!(cfg.plan().unwrap_err(), ["plan.require_approval_form is not a setting of the plan loop"]);
     }
 
     #[test]

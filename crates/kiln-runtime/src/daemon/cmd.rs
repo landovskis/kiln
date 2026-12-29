@@ -1292,7 +1292,7 @@ mod tests {
     fn a_disabled_loop_is_never_run_or_woken_outside_dry_run() {
         let rig = Rig::new();
         let mut cfg = testutil::config(vec![]);
-        cfg.deploy = Ok(crate::config::DeployConfig { enabled: true, timeout_minutes: 120 });
+        cfg.deploy = Ok(crate::config::DeployConfig { enabled: true, timeout_minutes: 120, file_fix: true });
         let eligibility = start::eligible_loops(&cfg, false);
         assert_eq!(eligibility.run, vec![LoopKind::Deploy]);
         assert_eq!(eligibility.skipped.len(), 4);
@@ -1834,7 +1834,7 @@ mod tests {
         let mut cfg = testutil::config(vec![]);
         cfg.db_path = dir.join("state").join("kiln.db");
         cfg.hooks = Ok(hooks);
-        cfg.deploy = Ok(crate::config::DeployConfig { enabled: true, timeout_minutes: 120 });
+        cfg.deploy = Ok(crate::config::DeployConfig { enabled: true, timeout_minutes: 120, file_fix: true });
         cfg
     }
 

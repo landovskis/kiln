@@ -318,22 +318,26 @@ pub struct MergedIssue {
     pub acknowledged: bool,
 }
 
+/// The trusted records of the work item's newest merge: those posted at or after its newest trusted `merged` record (all the
+/// trusted ones when it has none). A `deployed` record, a deploy hand-back or a deploy fix from before it belongs to an earlier
+/// merge of the same work item (rework) and says nothing of this one. A record posted in the same millisecond as the `merged`
+/// record counts as this merge's.
+pub fn of_newest_merge<'a>(records: &'a [Record], trust: &Trust) -> Vec<&'a Record> {
+    let newest = records.iter().filter(|r| trust.counts(r) && matches!(r.kind, RecordKind::Merged { .. })).map(|r| r.created_at).max();
+    records.iter().filter(|r| trust.counts(r) && newest.is_none_or(|merged| r.created_at >= merged)).collect()
+}
+
 /// The issue as the deploy clause sees it, or `None` when it has no trusted `merged` record and no batch was just posted
 /// for it. A record posted now is for a batch whose deploy has not been recorded.
 pub fn merged_issue_of(issue: &str, records: &[Record], labels: &[String], trust: &Trust, deploy_failed_label: &str, just_posted: bool) -> Option<MergedIssue> {
-    let has = |pick: &dyn Fn(&RecordKind) -> bool| records.iter().any(|r| trust.counts(r) && pick(&r.kind));
-    if !(just_posted || has(&|k| matches!(k, RecordKind::Merged { .. }))) {
+    if !(just_posted || records.iter().any(|r| trust.counts(r) && matches!(r.kind, RecordKind::Merged { .. }))) {
         return None;
     }
     let deploy_failed = labels.iter().any(|l| l == deploy_failed_label);
-    let deployed = !just_posted && has(&|k| matches!(k, RecordKind::Deployed { .. }));
-    // Only a failure of the newest merge counts: one of an earlier merge of the same work item says nothing of this one.
-    let newest_merge = records.iter().filter(|r| trust.counts(r) && matches!(r.kind, RecordKind::Merged { .. })).map(|r| r.created_at).max();
-    let handed_back = records.iter().any(|r| {
-        trust.counts(r)
-            && matches!(&r.kind, RecordKind::HandedBack { station } if station == "deploy")
-            && newest_merge.is_none_or(|merged| r.created_at >= merged)
-    });
+    // Only the newest merge's records count: a deploy or a failure of an earlier merge of the same work item says nothing of this one.
+    let current = of_newest_merge(records, trust);
+    let deployed = !just_posted && current.iter().any(|r| matches!(r.kind, RecordKind::Deployed { .. }));
+    let handed_back = current.iter().any(|r| matches!(&r.kind, RecordKind::HandedBack { station } if station == "deploy"));
     Some(MergedIssue { issue: issue.to_string(), deployed, deploy_failed, acknowledged: !just_posted && handed_back && !deploy_failed })
 }
 
@@ -724,10 +728,27 @@ mod tests {
         let deployed = comment("e", "alex", "**Factory \u{b7} deployed** https://runs/1");
         assert_eq!(ack(merged_of(&[merged, deployed], &[], false)), Some((true, false, false)));
         assert_eq!(merged_of(&[], &[], false), None, "not merged");
+        let deployed_only = comment("f", "alex", "**Factory \u{b7} deployed** https://runs/1");
+        assert_eq!(merged_of(&[deployed_only, handed.clone()], &[], false), None, "trusted records of other kinds are not a merge");
+        assert_eq!(merged_of(&[comment("g", "stranger", MERGED_BODY)], &[], false), None, "an untrusted merged record is not a merge");
     }
 
     fn comment_at(id: &str, at: i64, body: &str) -> Comment {
         Comment { id: id.into(), author: "alex".into(), created_at: at, body: body.into() }
+    }
+
+    #[test]
+    fn a_deployed_record_of_an_older_merge_does_not_make_a_re_merged_item_deployed() {
+        let deployed = |comments: &[Comment]| merged_of(comments, &[], false).map(|m| m.deployed);
+        let old_merge = comment_at("a", 10, MERGED_BODY);
+        let old_deploy = comment_at("b", 20, "**Factory \u{b7} deployed** https://runs/1");
+        assert_eq!(deployed(&[old_merge.clone(), old_deploy.clone()]), Some(true));
+        // Rework merged again after that deploy: the new merge has not been deployed.
+        let new_merge = comment_at("c", 30, MERGED_BODY);
+        assert_eq!(deployed(&[old_merge.clone(), old_deploy.clone(), new_merge.clone()]), Some(false));
+        // Until its own deploy is recorded.
+        let new_deploy = comment_at("d", 40, "**Factory \u{b7} deployed** https://runs/2");
+        assert_eq!(deployed(&[old_merge, old_deploy, new_merge, new_deploy]), Some(true));
     }
 
     #[test]

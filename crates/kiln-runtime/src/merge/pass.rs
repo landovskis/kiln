@@ -810,6 +810,11 @@ impl Pass<'_, '_> {
             return AfterRed::HandBackAll;
         }
         let max = self.bisect_max_runs();
+        // `bisect_max_runs = 0` is the off switch: a red batch is handed back whole, as it was before there were searches.
+        if max == 0 {
+            self.drop_bisect(store);
+            return AfterRed::HandBackAll;
+        }
         let group: Vec<u64> = red.included.iter().map(|i| i.pr).collect();
         let (state, step, searched) = match store.bisect_state() {
             Ok(Some(s)) => {
@@ -2318,6 +2323,26 @@ mod tests {
         run_with(&w, Some(&store), false);
         assert_eq!(dispatched_numbers(&w), [vec![12, 13]]);
         assert_eq!(store.bisect_state().unwrap().unwrap().pending, vec![vec![12, 13]], "the empty half was left behind");
+    }
+
+    #[test]
+    fn bisect_max_runs_zero_hands_a_red_batch_back_whole_with_no_search_and_no_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        let w = four();
+        *w.progress.borrow_mut() = red_of(&[1, 2, 3, 4]);
+        let r = run_with_cfg(with_max_runs(0), &w, Some(&store), false);
+        assert_eq!(r.hand_backs.len(), 4, "{r:?}");
+        assert_eq!(store.bisect_state().unwrap(), None, "no search was begun");
+        assert!(store.open_stop().unwrap().is_none(), "and none is stopped");
+        assert!(!store.was_bisected(50).unwrap());
+        // A search left open by an earlier setting is dropped, not carried on.
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11, 12, 13], 50)).unwrap();
+        let w = four();
+        *w.progress.borrow_mut() = red_of(&[1, 2]);
+        run_with_cfg(with_max_runs(0), &w, Some(&store), false);
+        assert_eq!(store.bisect_state().unwrap(), None);
+        assert!(store.open_stop().unwrap().is_none());
     }
 
     #[test]
