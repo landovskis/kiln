@@ -881,7 +881,7 @@ mod tests {
     #[test]
     fn the_tests_flow_takes_tests_and_ordinary_files_and_refuses_the_rest() {
         let w = World::new();
-        commit_file(&w.station, "tests/e2e/tests/b.spec.ts", "t\n", "test");
+        commit_file(&w.station, "crates/x/src/tests.rs", "t\n", "test");
         commit_file(&w.station, "src/lib.rs", "pub fn f() {}\n#[cfg(test)]\nmod t {}\n", "inline tests");
         let tip = git(&w.station, &["rev-parse", "HEAD"]);
         assert_eq!(w.import(Mode::Tests, &w.bundle(), &w.base).unwrap().head, tip);
@@ -889,7 +889,7 @@ mod tests {
         let w = World::new();
         git(&w.station, &["rm", "-q", "tests/e2e/tests/a.spec.ts"]);
         git(&w.station, &["commit", "-q", "-m", "delete a test"]);
-        assert!(mentions(&w.refused(Mode::Tests, &w.bundle(), &w.base), "may add to but not delete"));
+        assert!(mentions(&w.refused(Mode::Tests, &w.bundle(), &w.base), "browser tests"));
 
         let w = World::new();
         commit_file(&w.station, "docs/new.md", "n\n", "docs");
