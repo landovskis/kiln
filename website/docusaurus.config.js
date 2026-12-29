@@ -10,9 +10,9 @@ const config = {
   tagline: "The software factory's coordinator",
   favicon: 'img/favicon.svg',
 
-  // The site is not published. Set both to the host's address before publishing it.
-  url: 'http://localhost:3000',
-  baseUrl: '/',
+  // Where GitHub Pages serves it (.github/workflows/static.yml).
+  url: 'https://landovskis.github.io',
+  baseUrl: '/kiln/',
 
   onBrokenLinks: 'throw',
   onBrokenAnchors: 'throw',
