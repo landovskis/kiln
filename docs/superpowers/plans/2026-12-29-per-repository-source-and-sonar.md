@@ -179,8 +179,7 @@ fn a_sonar_key_needs_a_workspace() {
 
 - [ ] **Step 2: Run them and see them fail**
 
-Run: `cargo test -p kiln-runtime config::tests::a_repository_overrides config::tests::a_sonar_key`
-(if your cargo takes one filter only, run `cargo test -p kiln-runtime sonar`)
+Run: `cargo test -p kiln-runtime sonar`
 Expected: FAIL; the override test finds `global` where it wants `o_app`.
 
 - [ ] **Step 3: Implement**
