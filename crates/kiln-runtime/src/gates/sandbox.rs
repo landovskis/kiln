@@ -1838,10 +1838,16 @@ mod tests {
         for tool in ["just postgresql-client", "git python3 lsof", "build-essential", "@anthropic-ai/claude-code", "playwright@$PLAYWRIGHT_VERSION\" install"] {
             assert!(image.contains(tool), "{tool} in the Dockerfile");
         }
-        // Bazel fetches Rust and its tools itself: the image and provisioning have nothing of Cargo.
+        // Bazel fetches Rust and its tools itself: provisioning and the build script have nothing of Cargo, and the image has
+        // only what listing faults needs (`the_image_carries_cargo_and_a_pinned_cargo_mutants_for_listing`).
         let build = include_str!("../../sandbox/build-image.sh");
         for (name, text) in [("Dockerfile", image), ("provision.sh", script), ("build-image.sh", build)] {
-            for gone in ["rustup", "cargo", "Cargo", "CARGO", "RUSTUP", "wasm-bindgen", "rust-toolchain"] {
+            for gone in ["rustup", "RUSTUP", "wasm-bindgen", "rust-toolchain"] {
+                assert!(!text.contains(gone), "{gone} in {name}");
+            }
+        }
+        for (name, text) in [("provision.sh", script), ("build-image.sh", build)] {
+            for gone in ["cargo", "Cargo", "CARGO"] {
                 assert!(!text.contains(gone), "{gone} in {name}");
             }
         }
@@ -1855,6 +1861,26 @@ mod tests {
             assert!(!script.contains(gone), "{gone} in provision.sh");
         }
         assert!(script.contains("sys.version_info >= (3, 11)") && script.contains("exit 69"), "a version check that fails the provision");
+    }
+
+    #[test]
+    fn the_image_carries_cargo_and_a_pinned_cargo_mutants_for_listing() {
+        let image = include_str!("../../sandbox/Dockerfile");
+        let steps: Vec<&str> = image.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
+        let code = steps.join("\n");
+        // `cargo mutants --list` runs `cargo metadata` over the gate's stub workspace: cargo is a Debian package, with no rustup.
+        let from_debian = code.rfind("FROM debian:trixie-slim").expect("the final stage");
+        let apt = code[from_debian..].lines().find(|l| l.contains("apt-get install")).expect("the apt-get install line");
+        assert!(apt.split(' ').any(|w| w == "cargo"), "cargo in the final stage's apt-get install line: {apt}");
+        // cargo-mutants is built once at image build (the gate has no network): one version, its dependencies as locked.
+        let install = steps.iter().find(|l| l.contains("cargo install")).expect("a cargo install step");
+        assert!(install.contains("cargo-mutants --version 27.1.0 --locked"), "{install}");
+        assert!(!code.contains("cargo-mutants@") && !code.contains("--git"), "one pinned crates.io release");
+        // Only the build stage has a compiler (cargo-mutants 27.1.0 needs Rust 1.88, Debian trixie has 1.85); the image takes its binary.
+        assert!(code.contains("AS mutants") && code.contains("COPY --from=mutants /usr/local/cargo/bin/cargo-mutants /usr/local/bin/cargo-mutants"));
+        let from_final = code.rfind("FROM debian:trixie-slim").expect("the final stage");
+        assert!(code[from_final..].contains("COPY --from=mutants"), "the final stage copies it");
+        assert!(!code[from_final..].contains("cargo install"), "nothing is compiled in the final stage");
     }
 
     /// An executable shell script `name` in `bin`, to stand for a command.
