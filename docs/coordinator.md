@@ -37,7 +37,12 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
    (`name`, `tracker_project_id`, `team`, `paused`). A `[[products]]` entry needs a `[workspace]` and at least one
    `[[products.repos]]` (see [Products and repositories](#products-and-repositories)); with it every project of the product's Linear `team` gets a
    loop, found in Linear each time a pass starts (a new one runs at once), and `paused_projects` lists, by name, those that
-   must not start new steps. The factory's own settings (`config.json`, the station prompts and the
+   must not start new steps. `paused_projects`, like `paused`, gives only the starting value of a project Kiln has not
+   seen: its first recording pass (the daemon's, or `shadow once`) puts it in the database at `db_path`, which decides
+   from then on, so editing either key no longer pauses or unpauses it, and deleting the database loses every change made
+   there. A name in `paused_projects` that no project of the team has is refused while one of them is not yet in the
+   database, and only warned about after that. A database that exists but cannot be read stops the pass. The factory's own
+   settings (`config.json`, the station prompts and the
    merge scripts) are in the folder `factory_dir` names, outside every checkout; this repository carries CityLoom's in
    `factory/cityloom`. Its `scripts/` also hold the gates (`gate.py`) and the app capture (`capture-app.sh`): Kiln runs
    them from there, on the host and, mounted read-only at `/opt/kiln/factory`, in the gate and app sandboxes. `gate.py`
@@ -159,7 +164,9 @@ example `status.md`; compare reads the table's `Issue` and `Loop` columns. Then:
 ## What it writes
 
 Only its own SQLite file, at `db_path` (its folder is created if missing). Each pass records the decisions there; nothing
-reads them back to place an issue, so deleting the file changes no placement. Shadow mode writes nothing to Linear
+reads them back to place an issue, so deleting the file changes no placement. It also holds which projects are paused,
+which is read back: deleting the file loses every change made to that, and each project takes its value from
+`kiln.toml` again. Shadow mode writes nothing to Linear
 or GitHub, and nothing to git in the repository it is pointed at. With a `[workspace]` (see
 [Products and repositories](#products-and-repositories)) shadow mode and the other single-repository commands first clone the
 paired repository if it is missing and fast-forward the managed clone. The Linear key is read-only.

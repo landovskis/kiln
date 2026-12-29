@@ -39,7 +39,10 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # name = "Cityloom"
 # The product's Linear team.
 # team = "Cityloom"
-# Names of the team's projects (any case) that start no new steps. A name no project has is refused.
+# Names of the team's projects (any case) that start no new steps. This gives only the starting value of a project Kiln
+# has not seen: from its first recording pass on, the database decides, and deleting the database loses every change made
+# there. A name no project of the team has is refused while one of them is not yet in the database, and only warned about
+# after that.
 # paused_projects = ["Docs"]
 # The product's repositories (owner/name), at least one, refused without a [workspace]. The first one listed is the
 # product's primary.
@@ -61,7 +64,8 @@ name = "cityloom"
 tracker_project_id = "00000000-0000-0000-0000-000000000000"
 # The name of the Linear team the project belongs to; issues are read by team.
 team = "Cityloom"
-# true stops new steps; the project's issues are still listed.
+# true stops new steps; the project's issues are still listed. As with paused_projects, this gives only the starting value
+# of a project Kiln has not seen: the database then decides, and deleting the database loses every change made there.
 paused = false
 
 # How a station's Claude run is built and bounded. Optional: the commands that only read and report ignore it; a
