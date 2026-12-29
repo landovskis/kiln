@@ -135,12 +135,33 @@ fn proved_head(env: &ImplementEnv, cx: &Ctx) -> Option<String> {
         .map(|(_, sha)| sha)
 }
 
+/// The report with the faults of the proof it keeps. When a rebase changed nothing the proof rests on (`--proved`), the gate runs no fault
+/// and says only at which head they were run; that head's `tests` record holds what they showed. Without its lines the PR would
+/// have no proof, and the review's findings nothing to be scrubbed with.
+fn with_kept_proof(env: &ImplementEnv, cx: &Ctx, report: &str) -> String {
+    let kept = proved_head(env, cx).filter(|sha| report.lines().any(|l| l.trim_start().starts_with(&format!("the faults were run at {sha}:"))));
+    let earlier = kept.and_then(|sha| {
+        let of_head = |r: &&Record| env.trust.counts(r) && matches!(&r.kind, RecordKind::Tests { sha: at } if *at == sha);
+        let record = cx.facts.records.iter().filter(of_head).max_by_key(|r| key(r))?;
+        fenced(&cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body)
+    });
+    // What the new report says itself (the verdict, its tests, how the proof was had) is not taken from the old one.
+    let own = ["PASS ", "new test: ", "page: ", "problem: ", "the faults "];
+    let lines: Vec<String> =
+        earlier.iter().flat_map(|e| e.lines()).filter(|l| !own.iter().any(|p| l.trim_start().starts_with(p))).map(str::to_string).collect();
+    if lines.is_empty() { report.to_string() } else { format!("{}\n{}", report.trim_end(), lines.join("\n")) }
+}
+
 /// The `tests` record: the full report, the writer's notes and the issues filed.
 pub(super) fn record(env: &ImplementEnv, cx: &Ctx, full_report: &str) -> Result<String, End> {
+    // Redacted only now, and but for the head the proof was made at: `with_kept_proof` finds the proof by that sha.
+    let proved = proved_head(env, cx);
+    let shas: Vec<&str> = std::iter::once(cx.head.as_str()).chain(proved.as_deref()).collect();
+    let full_report = &redact_except(&with_kept_proof(env, cx, full_report), env.secrets, &shas);
     let meta = load_meta(env, cx.id)?;
     let keys: Vec<String> = meta.bugs.iter().map(|b| b.key.clone()).collect();
     let body = implement_text::tests_record(&cx.head, full_report, &meta.notes, &keys).map_err(End::Failed)?;
-    Ok(redact_except(&body, env.secrets, &[&cx.head]))
+    Ok(redact_except(&body, env.secrets, &shas))
 }
 
 // -------------------------------------------------------------------------------------------------------- the plan
@@ -480,10 +501,29 @@ fn no_verdict(line: &str) -> Option<(&'static str, &str)> {
     })
 }
 
+/// The faults of a list `a; b; c`. A type has a `;` of its own (`replace f -> [u8; 4] with [0; 4]`), so only one outside every
+/// bracket parts two faults.
+fn listed(faults: &str) -> Vec<&str> {
+    let (mut found, mut depth, mut from) = (Vec::new(), 0_i32, 0);
+    for (at, c) in faults.char_indices() {
+        match c {
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth -= 1,
+            ';' if depth <= 0 && faults[at..].starts_with("; ") => {
+                found.push(&faults[from..at]);
+                from = at + 2;
+            }
+            _ => {}
+        }
+    }
+    found.push(&faults[from..]);
+    found
+}
+
 /// The faults of the line `left out by the limit: <n> faults: a; b; c`.
 fn left_out(line: &str) -> Option<Vec<&str>> {
     let rest = line.strip_prefix("left out by the limit: ")?;
-    Some(rest.split_once(": ").map_or(rest, |(_, list)| list).split("; ").collect())
+    Some(listed(rest.split_once(": ").map_or(rest, |(_, list)| list)))
 }
 
 impl Known {
@@ -496,7 +536,7 @@ impl Known {
             let line = line.trim();
             // Every line `_Proof.lines()` of gate.py makes that names a fault.
             if let Some((_, faults)) = line.split_once(", the first: ") {
-                words.extend(faults.split("; ").map(str::to_string));
+                words.extend(listed(faults).into_iter().map(str::to_string));
             } else if let Some(faults) = left_out(line) {
                 words.extend(faults.into_iter().map(str::to_string));
             } else if let Some(fault) = line.strip_prefix("not caught by any new test: ").or_else(|| no_verdict(line).map(|(_, fault)| fault)) {
@@ -593,7 +633,7 @@ pub(super) fn pr_extras(env: &ImplementEnv, cx: &Ctx) -> Result<Extras, End> {
             && let Some((head, faults)) = rest.split_once(", the first: ")
             && let Some((test, _count)) = head.rsplit_once(": ")
         {
-            let fault = faults.split("; ").next().unwrap_or(faults);
+            let fault = listed(faults)[0];
             proof.push(ProofItem::TestFault { test: test.to_string(), fault: fault.to_string() });
         } else if let Some(fault) = line.strip_prefix("not caught by any new test: ") {
             proof.push(ProofItem::Uncaught { fault: fault.to_string() });

@@ -931,7 +931,14 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
                 env.git.ensure_workspace(&cx.work, (env.now)()).map_err(|e| End::Failed(format!("the site could not be set up again: {e:?}")))?;
                 return Ok(Next::Again("the site was set up again".to_string()));
             }
-            handed(env, id, &env.cfg.needs_review_label, None, &format!("The {name} gate was refused:\n{why}"))
+            // The gate says how to install cargo-mutants on a host; this gate's is the image's.
+            let image = if tests && why.contains("cargo-mutants") {
+                "\nThis gate runs in the sandbox image, which must hold cargo-mutants itself: the command below installs it on the host and does not mend \
+                 the gate. Build the image again with crates/kiln-runtime/sandbox/build-image.sh, make sure [runner] image names the new one, then comment `continue`."
+            } else {
+                ""
+            };
+            handed(env, id, &env.cfg.needs_review_label, None, &format!("The {name} gate was refused.{image}\n{why}"))
         }
         GateVerdict::NoVerdict => {
             env.gates.release(id, name);
@@ -976,11 +983,10 @@ fn pass_gate(env: &ImplementEnv, cx: &Ctx, report: &str) -> Result<Next, End> {
             }
         }
         interrupted(env)?;
-        let report = redact(report, env.secrets);
         let body = if cx.flow == Flow::Tests {
-            tests_flow::record(env, cx, &report)?
+            tests_flow::record(env, cx, report)?
         } else {
-            implement_text::docs_record(&cx.head, &report, "").map_err(End::Failed)?
+            implement_text::docs_record(&cx.head, &redact(report, env.secrets), "").map_err(End::Failed)?
         };
         env.writer.post_comment(id, &body).map_err(|e| End::Failed(format!("{id}: the {} record could not be posted: {e}", cx.gate_name())))?;
     }
@@ -1062,7 +1068,11 @@ fn gate_report(cx: &Ctx) -> Option<String> {
         _ => false,
     };
     let record = cx.facts.records.iter().filter(at_head).max_by_key(|r| (r.created_at, r.comment_id.clone()))?;
-    let body = &cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body;
+    fenced(&cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body)
+}
+
+/// The report a `docs` or `tests` record holds between its fences.
+fn fenced(body: &str) -> Option<String> {
     let mut lines = body.lines().skip(1).skip_while(|l| l.trim().is_empty());
     let fence = lines.next()?.trim().to_string();
     if !fence.starts_with("```") {

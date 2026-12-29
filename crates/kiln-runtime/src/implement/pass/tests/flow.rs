@@ -301,6 +301,42 @@ fn after_a_rebase_the_gate_runs_with_proved() {
 }
 
 #[test]
+fn a_kept_proof_carries_the_faults_of_the_record_it_was_made_in() {
+    let rig = rig_with_pushed_head();
+    rig.w.add_comment("bot", &tests_record(&sha(1), &full_report(), "", &[]).unwrap());
+    {
+        let mut s = rig.w.s.borrow_mut();
+        s.wt = Some(sha(2));
+        s.made = 2;
+        s.full_report = Some(format!("PASS tests gate\n  new test: a_test\n  the faults were run at {}: the branch is the same since", sha(1)));
+    }
+    let done = rig.run();
+    assert!(done.errors.is_empty(), "{done:?}");
+    let record = rig.w.s.borrow().comments.iter().find(|c| c.body.starts_with(&format!("**Factory \u{b7} tests** `{}`", sha(2)))).unwrap().body.clone();
+    assert!(
+        record.contains(&format!("the faults were run at {}:", sha(1)))
+            && record.contains(&format!("caught: a_test: 2 faults, the first: swap {FAULT_MARKER}; drop it")),
+        "{record}"
+    );
+    assert!(record.contains("not caught by any new test: flip the sign"), "{record}");
+    assert_eq!(record.matches("new test: a_test").count(), 1, "{record}");
+    let input = rig.w.inputs.borrow().join("\n");
+    assert!(input.contains("TestFault {") && input.contains("Uncaught {"), "{input}");
+}
+
+#[test]
+fn a_proof_made_again_carries_nothing_of_an_older_record() {
+    let rig = rig_with_pushed_head();
+    let old = "PASS tests gate\n  new test: a_test\n  caught: a_test: 1 fault, the first: OLD-FAULT";
+    rig.w.add_comment("bot", &tests_record(&sha(1), old, "", &[]).unwrap());
+    rig.w.s.borrow_mut().wt = Some(sha(2));
+    rig.w.s.borrow_mut().made = 2;
+    rig.run();
+    let input = rig.w.inputs.borrow().join("\n");
+    assert!(input.contains("TestFault {") && !input.contains("OLD-FAULT"), "{input}");
+}
+
+#[test]
 fn a_refused_tests_gate_never_sets_the_workspace_up_again_on_the_host() {
     // `just setup` there would run the branch's build files on the host (`bazel run`).
     let rig = tests_rig();
@@ -311,7 +347,7 @@ fn a_refused_tests_gate_never_sets_the_workspace_up_again_on_the_host() {
 }
 
 #[test]
-fn a_missing_cargo_mutants_in_the_gates_sandbox_goes_to_a_person_with_the_refusal() {
+fn a_missing_cargo_mutants_in_the_gates_sandbox_goes_to_a_person_who_is_told_to_rebuild_the_image() {
     // Not needs-setup: the gate's cargo-mutants is the sandbox image's, which the refusal's command does not mend, and a
     // refusal of this gate can echo text of the branch (`gates::cmd::needs_setup` reads the faults gate's alone).
     let rig = tests_rig();
@@ -322,6 +358,7 @@ fn a_missing_cargo_mutants_in_the_gates_sandbox_goes_to_a_person_with_the_refusa
     assert_eq!(rig.w.s.borrow().labels, ["S-needs-review"]);
     let text = handed_back(&rig);
     assert!(text.contains("The tests gate was refused") && text.contains("cargo-mutants 27.1.0 is not at"), "{text}");
+    assert!(text.contains("sandbox image") && text.contains("build-image.sh") && text.contains("does not mend"), "{text}");
     assert!(!rig.w.written().iter().any(|w| w.starts_with("push")), "nothing is pushed on a refusal");
 }
 
@@ -529,7 +566,7 @@ fn a_fault_that_was_not_run_is_an_unknown_of_the_pr_and_never_a_proof() {
     let rig = tests_rig();
     let report = format!(
         "{}\n  did not compile: a.rs: one\n  did not compile: a.rs: two\n  hung: a.rs: three (a_test)\n  not run, the target was skipped: a.rs: four\n  \
-         not run, no test matched the selector: a_test under a.rs: five\n  left out by the limit: 2 faults: a.rs: six; a.rs: seven\n  \
+         not run, no test matched the selector: a_test under a.rs: five\n  left out by the limit: 2 faults: a.rs: replace six -> [u8; 4] with [0; 4]; a.rs: seven\n  \
          failed once and passed on a re-run: a.rs: eight (a_test)\n  crashed: a.rs: nine (a_test)\n  \
          not run, no new test is in the crate of: a.rs: ten\n  not run, it is in a test file: a.rs: eleven\n  \
          not run, every new test had caught three: 4 faults",
@@ -544,7 +581,7 @@ fn a_fault_that_was_not_run_is_an_unknown_of_the_pr_and_never_a_proof() {
         "Not shown by the proof, hung: 1 fault, the first: a.rs: three",
         "Not shown by the proof, not run, the target was skipped: 1 fault, the first: a.rs: four",
         "Not shown by the proof, not run, no test matched the selector: 1 fault, the first: a.rs: five",
-        "Not shown by the proof, left out by the limit: 2 faults, the first: a.rs: six",
+        "Not shown by the proof, left out by the limit: 2 faults, the first: a.rs: replace six -> [u8; 4] with [0; 4]",
         "Not shown by the proof, failed once and passed on a re-run: 1 fault, the first: a.rs: eight",
         "Not shown by the proof, crashed: 1 fault, the first: a.rs: nine",
         "Not shown by the proof, not run, no new test is in the crate of: 1 fault, the first: a.rs: ten",
@@ -756,4 +793,16 @@ fn a_fix_the_merge_station_imported_is_checked_then_pushed_over_two_passes() {
     assert_eq!(leases.started.get(), 1, "{third:?}");
     assert_eq!((third.handed_back, rig.w.s.borrow().pushed.clone()), (0, Some(sha(2))), "{third:?}");
     assert_eq!(rig.w.written().last().map(String::as_str), Some("state In Review"), "{:?} {third:?}", rig.w.written());
+}
+
+#[test]
+fn a_caught_fault_with_a_semicolon_in_its_type_is_whole_in_the_pr_and_hidden_whole() {
+    let rig = tests_rig();
+    let first = "a.rs: replace f -> [u8; 4] with [0; 4]";
+    let report = format!("PASS tests gate\n  new test: a_test\n  caught: a_test: 2 faults, the first: {first}; a.rs: two");
+    assert_eq!(tests_flow::scrub_faults(&format!("it misses {first}"), &tests_flow::Known::of("", &report)), "it misses [a fault]");
+    rig.w.s.borrow_mut().full_report = Some(report);
+    rig.run();
+    let input = rig.w.inputs.borrow().join("\n");
+    assert!(input.contains(&format!("fault: \"{first}\"")), "{input}");
 }
