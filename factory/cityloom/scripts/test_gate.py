@@ -1322,15 +1322,102 @@ def test_tests_fails_a_changed_golden_file(repo: Repo, tests_bazel: BranchBazel,
 
 def test_tests_allows_what_is_added_beside_the_helpers_and_fixtures(repo: Repo, tests_bazel: BranchBazel) -> None:
     head = {
-        "crates/x/src/lib.rs": HELPED.replace(
-            "    #[test]\n    fn old", "    fn another() -> u32 {\n        3\n    }\n\n    #[test]\n    fn old"
-        ),
-        "crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"] + "\nfn more() {}\n\n#[test]\nfn added() {}\n",
+        # A new test in a test module that exists, a module of its own with its helpers and its tests, and new files.
+        "crates/x/src/lib.rs": HELPED.replace("    #[test]\n    fn old", "    #[test]\n    fn added() {}\n\n    #[test]\n    fn old")
+        + "\n#[cfg(test)]\nmod more_tests {\n    fn another() -> u32 {\n        3\n    }\n\n    #[test]\n    fn third() {\n        another();\n    }\n}\n",
+        "crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"] + "\n#[test]\nfn added() {}\n\nmod more {\n    fn h() {}\n}\n",
         "crates/x/tests/support/extra.rs": "pub fn extra() {}\n",
         "crates/x/tests/it.rs": "#[test]\nfn integration() {}\n",
         "crates/x/tests/data/second.txt": "more\n",
     }
     assert supported(repo, tests_bazel, head) == [UNPROVED]
+
+
+@pytest.mark.parametrize(
+    ("path", "added"),
+    [
+        ("crates/x/src/lib.rs", "    fn one() -> u32 {\n        2\n    }\n\n"),  # shadows what `use super::*` brings
+        ("crates/x/src/lib.rs", "    use other::one;\n\n"),
+        ("crates/x/src/lib.rs", "    const LIMIT_2: u32 = 2;\n\n"),
+        ("crates/x/src/lib.rs", "    macro_rules! more {\n        () => {};\n    }\n\n"),
+        ("crates/x/src/lib.rs", "    impl Probe {\n        fn extra(&self) {}\n    }\n\n"),
+    ],
+)
+def test_tests_fails_a_helper_added_to_a_test_module_that_exists(repo: Repo, tests_bazel: BranchBazel, path: str, added: str) -> None:
+    head = {path: HELPED.replace("    #[test]\n    fn old", added + "    #[test]\n    fn old")}
+    problems = supported(repo, tests_bazel, head)
+    assert len(problems) == 1 and "is added to a test module that exists, where only new tests may be" in problems[0], problems
+
+
+def test_tests_fails_a_helper_added_to_a_test_file_or_to_the_code_under_test(repo: Repo, tests_bazel: BranchBazel) -> None:
+    files = {
+        "crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"] + "\nuse other::one;\n",
+        "crates/x/src/lib.rs": HELPED + "\n#[cfg(test)]\nfn shadow() {}\n",
+    }
+    problems = supported(repo, tests_bazel, files)
+    assert [p.split("`")[0] for p in problems] == ["crates/x/src/lib.rs: ", "crates/x/src/tests.rs: "]
+    assert "only a new module may be" in problems[0] and "only new tests may be" in problems[1]
+
+
+def test_tests_fails_a_new_module_named_as_the_file_already_names_something(repo: Repo, tests_bazel: BranchBazel) -> None:
+    problems = supported(repo, tests_bazel, {"crates/x/src/lib.rs": HELPED + "\n#[cfg(test)]\nmod helper {\n    fn h() {}\n}\n"})
+    assert problems == [
+        "crates/x/src/lib.rs: `#[cfg(test)] mod helper {` is a module named as the file already names something: it could replace it"
+    ]
+
+
+# A copy of what an old test stands on, in another module that is never built, is not the old one.
+DEAD = "\n#[cfg(test)]\n#[cfg(any())]\nmod dead {\n%s}\n"
+
+
+def test_tests_fails_a_changed_helper_hidden_behind_a_dead_copy(repo: Repo, tests_bazel: BranchBazel) -> None:
+    original = "    fn helper() -> u32 {\n        one()\n    }\n"
+    changed = HELPED.replace("        one()\n", "        1\n") + DEAD % original
+    problems = supported(repo, tests_bazel, {"crates/x/src/lib.rs": changed})
+    assert any("the existing test helper `fn helper() -> u32 { one() }` is changed or gone" in p for p in problems), problems
+    assert any("under `#[cfg(any())]`, which may switch it off" in p for p in problems), problems
+
+
+def test_tests_fails_a_weakened_test_hidden_behind_a_dead_copy(repo: Repo, tests_bazel: BranchBazel) -> None:
+    weak = OLD_TESTS.replace("assert_eq!(super::one(), 1);", "assert!(true);")
+    changed = SUPPORTED["crates/x/src/tests.rs"].replace(OLD_TESTS, weak) + DEAD % OLD_TESTS
+    problems = supported(repo, tests_bazel, {"crates/x/src/tests.rs": changed})
+    assert any("the existing test old is changed or gone" in p for p in problems), problems
+    assert any("which may switch it off" in p for p in problems), problems
+
+
+def test_tests_fails_a_copy_of_a_test_in_another_module_that_is_built(repo: Repo, tests_bazel: BranchBazel) -> None:
+    # No cfg to refuse: the module differs, so the old test in its own module is still not there as it was.
+    weak = OLD_TESTS.replace("assert_eq!(super::one(), 1);", "assert!(true);")
+    changed = SUPPORTED["crates/x/src/tests.rs"].replace(OLD_TESTS, weak) + "\nmod copy {\n" + OLD_TESTS + "}\n"
+    problems = supported(repo, tests_bazel, {"crates/x/src/tests.rs": changed})
+    assert problems == ["crates/x/src/tests.rs: the existing test old is changed or gone"]
+
+
+@pytest.mark.parametrize(
+    "product",
+    [
+        "pub fn one() -> u32 {\n    #[cfg(test)]\n    return 2;\n    1\n}\n",
+        "pub fn one() -> u32 {\n    #[cfg(test)]\n    let x = 4;\n    1\n}\n",
+        "pub fn one() -> u32 {\n    let n = 1;\n    #[cfg(test)]\n    let n = 2;\n    n\n}\n",
+    ],
+)
+def test_tests_fails_a_cfg_test_on_a_statement_in_product_code(repo: Repo, tests_bazel: BranchBazel, product: str) -> None:
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {"crates/x/src/lib.rs": product})
+    assert report.problems == ["crates/x/src/lib.rs: product code changed, and only test code (#[cfg(test)]) may"]
+
+
+def test_tests_fails_a_product_edit_after_a_cfg_test_field(repo: Repo, tests_bazel: BranchBazel) -> None:
+    base = "pub struct S {\n    a: u32,\n    #[cfg(test)]\n    seen: u32,\n}\n\nimpl S {\n    pub fn one(&self) -> u32 {\n        1\n    }\n}\n"
+    head = base.replace("        1\n", "        2\n")
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {"crates/x/src/lib.rs": head}, {**BASE_FILES, "crates/x/src/lib.rs": base})
+    assert report.problems == ["crates/x/src/lib.rs: product code changed, and only test code (#[cfg(test)]) may"]
+
+
+def test_test_items_are_items_that_end_where_their_block_does() -> None:
+    src = "struct S {\n    #[cfg(test)]\n    seen: u32,\n}\nimpl S {\n    #[cfg(test)]\n    fn probe() {}\n    fn p() {}\n}\n"
+    assert [src[a:b] for a, b in gate.test_items(src)] == ["#[cfg(test)]\n    fn probe() {}"]
+    assert gate.item_end(src, gate.code_mask(src), src.index("seen")) == src.index("}\nimpl")
 
 
 def test_tests_still_fails_a_changed_test_function_among_helpers(repo: Repo, tests_bazel: BranchBazel) -> None:

@@ -64,9 +64,13 @@ files, `RESOLVED_CHECKS`, every `BUILD.bazel` and `.bzl` file, `MODULE.bazel`, `
 documentation, and no browser test (`tests/e2e/`: the flow cannot prove those yet); `TESTS_FLOW_FILES` is empty, so a file
 that is none of those is refused. Rule 2: every Rust test of the base is in the head with the same text, attributes
 included; so is every other item of the test code the base has (the helpers of a `#[cfg(test)]` module, split item by item
-with `rust_text.item_end`, and the whole of a test file such as `tests.rs` or `tests/support/mod.rs`: `support_chunks`),
-as written, and no file of a test folder that is not Rust (golden files, fixtures) is changed or removed; items and files
-may be added. Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
+with `rust_text.item_end`, and the whole of a test file such as `tests.rs` or `tests/support/mod.rs`: `test_code`), as
+written and in the module it was in, so that a copy elsewhere does not stand for it; no file of a test folder that is not
+Rust (golden files, fixtures) is changed or removed. What may be added: files, new tests in a test module that exists (and
+in a test file), new modules (not named as the file already names something) with whatever is in them; not a helper, `use`,
+`const`, `impl` or macro in a module that exists, which could change what an old test calls, and nothing under a `cfg` that
+is not plain `cfg(test)`, which could switch it off. A `#[cfg(test)]` counts only on an item (`rust_text.test_items`), never
+on a statement, expression or field. Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
 passes built as the green gate builds it (`--config=ci`), none of the base's is gone or newly ignored, a new one that is
 ignored or did not run fails, and `scripts/ci/bazel_complete.py`, `just format-check` and the version line (the base's)
 pass; a branch with no new test fails. Rules 1 and 2 are judged from the history alone, so a failure of them runs no
@@ -140,7 +144,7 @@ import ci  # noqa: E402
 import faults as fl  # noqa: E402
 from ci import glob, rule_for  # noqa: E402
 from bazel_results import ITSELF, Target, read_events  # noqa: E402
-from rust_text import code_mask, item_end, test_items  # noqa: E402
+from rust_text import code_mask, item_end, leading_attributes, test_items  # noqa: E402
 
 # What CI tests (`scripts/ci/bazel.sh tests`) and type-checks for wasm (`scripts/ci/bazel.sh wasm`): test_gate.py holds
 # these to that script.
@@ -336,30 +340,20 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-_MOD = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+_MOD = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([{;])")
 
 
-def _mod_open(src: str, mask: List[bool], start: int, end: int) -> Optional[int]:
-    """For an item at `start` (attributes and comments, then the item) that is `mod name { … }`, where its body starts."""
-    pos = start
-    while pos < end:
-        if src[pos].isspace():
-            pos += 1
-        elif not mask[pos] and src[pos] in "/":  # a comment
-            while pos < end and not mask[pos]:
-                pos += 1
-        elif src.startswith("#[", pos):
-            depth, pos = 0, pos + 1
-            while pos < end:
-                if mask[pos] and src[pos] in "[]":
-                    depth += 1 if src[pos] == "[" else -1
-                pos += 1
-                if depth == 0:
-                    break
-        else:
-            break
-    found = _MOD.match(src, pos)
-    return found.end() if found and found.end() <= end else None
+@dataclass(frozen=True)
+class CodeItem:
+    """An item of a file's test code: where it is (the headers of the modules around it, attributes included, squashed),
+    its text as written (attributes and comments above it included; of a module, its header alone), what it is
+    (`test`: a test function; `mod`: a module or its declaration; `other`) and its attributes."""
+
+    chain: Tuple[str, ...]
+    text: str
+    kind: str
+    attributes: Tuple[str, ...]
+    name: str = ""
 
 
 def _is_test_function(chunk: str) -> bool:
@@ -372,14 +366,14 @@ def _is_test_function(chunk: str) -> bool:
     return chunk.rstrip().endswith(text.rstrip()) and not any(c for c, m in zip(head, code_mask(head)) if m and not c.isspace())
 
 
-def support_chunks(src: str, whole: bool) -> List[str]:
-    """What the tests of a file stand on: the items of its test code that are not test functions, each as written, with
-    the attributes and comments above it, and the line of each `mod` whose body is split in turn. The test code is the
-    whole file when `whole`, else its `#[cfg(test)]` items (`test_items`)."""
+def test_code(src: str, whole: bool) -> List[CodeItem]:
+    """The items of a file's test code, each in the module it is in, the bodies of modules split in turn (with
+    `rust_text.item_end`; a `;` after a `}` is no item). The test code is the whole file when `whole`, else its
+    `#[cfg(test)]` items (`test_items`)."""
     mask = code_mask(src)
-    chunks: List[str] = []
+    items: List[CodeItem] = []
 
-    def split(a: int, b: int) -> None:
+    def split(a: int, b: int, chain: Tuple[str, ...]) -> None:
         pos = a
         while True:
             while pos < b and src[pos].isspace():
@@ -387,17 +381,70 @@ def support_chunks(src: str, whole: bool) -> List[str]:
             if pos >= b:
                 return
             end = min(item_end(src, mask, pos), b)
-            body = _mod_open(src, mask, pos, end)
-            if body is not None and src[end - 1] == "}":
-                chunks.append(src[pos:body].strip())
-                split(body, end - 1)
-            elif not _is_test_function(src[pos:end]) and src[pos:end].strip() not in ("", ";"):  # `;` after a `}` is no item
-                chunks.append(src[pos:end].strip())
-            pos = end
+            text = src[pos:end].strip()
+            attributes, after = leading_attributes(src, mask, pos, end)
+            mod = _MOD.match(src, after)
+            if mod and mod.group(2) == "{" and src[end - 1] == "}":
+                items.append(CodeItem(chain, src[pos : mod.end()].strip(), "mod", tuple(attributes), mod.group(1)))
+                split(mod.end(), end - 1, chain + (_squash(src[pos : mod.end()]),))
+            elif mod and mod.group(2) == ";":
+                items.append(CodeItem(chain, text, "mod", tuple(attributes), mod.group(1)))
+            elif _is_test_function(text):
+                named = re.search(r"\bfn\s+(\w+)", text)
+                items.append(CodeItem(chain, text, "test", tuple(attributes), named.group(1) if named else ""))
+            elif text not in ("", ";"):
+                items.append(CodeItem(chain, text, "other", tuple(attributes)))
+            pos = max(end, pos + 1)
 
     for a, b in [(0, len(src))] if whole else test_items(src, mask):
-        split(a, b)
-    return chunks
+        split(a, b, ())
+    return items
+
+
+def _odd_cfg(attributes: Tuple[str, ...]) -> Optional[str]:
+    """The first attribute that is a `cfg` or `cfg_attr` and not plain `#[cfg(test)]`: it can switch the item off."""
+    for attribute in attributes:
+        found = re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\((.*)\)\s*\]", attribute, re.S)
+        if found and found.group(1).strip() == "test":
+            continue
+        if found or re.match(r"#\s*!?\s*\[\s*cfg_attr\b", attribute):
+            return attribute
+    return None
+
+
+def _kept_items(path: str, before: str, after: str, whole: bool) -> List[str]:
+    """Rule 2 for the test code of a Rust file: each item the base has, in the module it was in, is in the head as it
+    was (a copy in another module does not count); what the head adds is a test function, or a module that no old test
+    can have named, or lies in a module of its own, and none of it can be switched off by a cfg that is not `test`."""
+    problems: List[str] = []
+    old, new = test_code(before, whole), test_code(after, whole)
+    held = Counter((i.chain, i.text) for i in new)
+    for item in old:
+        if held[(item.chain, item.text)]:
+            held[(item.chain, item.text)] -= 1
+        elif item.kind == "test":
+            problems.append(f"{path}: the existing test {item.name} is changed or gone")
+        else:
+            problems.append(f"{path}: the existing test helper `{_squash(item.text)[:60]}` is changed or gone")
+    had = Counter((i.chain, i.text) for i in old)
+    # The modules of the base, where only tests may be added: the file's own level is one when it is all test code.
+    existing = {i.chain + (_squash(i.text),) for i in old if i.kind == "mod" and i.text.endswith("{")} | ({()} if whole else set())
+    for item in new:
+        if had[(item.chain, item.text)]:
+            had[(item.chain, item.text)] -= 1
+            continue
+        shown = f"{path}: `{_squash(item.text)[:60]}`"
+        odd = _odd_cfg(item.attributes)
+        if odd:
+            problems.append(f"{shown} is added to the test code under `{_squash(odd)}`, which may switch it off")
+        elif item.kind == "mod" and item.chain in existing | {()}:
+            if re.search(r"\b" + re.escape(item.name) + r"\b", before):
+                problems.append(f"{shown} is a module named as the file already names something: it could replace it")
+        elif item.chain == () and not whole:
+            problems.append(f"{shown} is added to the code under test, and only a new module may be")
+        elif item.chain in existing and item.kind != "test":
+            problems.append(f"{shown} is added to a test module that exists, where only new tests may be: put it in a new module or file")
+    return problems
 
 
 # ---- Playwright's output --------------------------------------------------------------------------------------------
@@ -1435,20 +1482,17 @@ class Gate:
                 continue
             after = self._show(head, path) or ""
             left = Counter(text for _, text in test_functions(after))
+            gone = set()
             for name, text in test_functions(before):
                 if left[text]:
                     left[text] -= 1
                 else:
+                    gone.add(name)
                     problems.append(f"{path}: the existing test {name} is changed or gone")
-            # And what they call: the helpers of a test module, the whole of a file only tests compile. Added ones are
-            # let through, an old one must be there as it was.
+            # And what they stand on, where each is: the helpers of a test module, the whole of a file only tests
+            # compile (`_kept_items`).
             whole = is_test_file(path) or self._declared_for_tests(base, path)
-            kept = Counter(support_chunks(after, whole))
-            for chunk in support_chunks(before, whole):
-                if kept[chunk]:
-                    kept[chunk] -= 1
-                else:
-                    problems.append(f"{path}: the existing test helper `{_squash(chunk)[:60]}` is changed or gone")
+            problems += [p for p in _kept_items(path, before, after, whole) if not any(f"test {name} is" in p for name in gone)]
         return problems
 
     def _tests_rust(self, base: str) -> Tuple[List[str], List[str]]:

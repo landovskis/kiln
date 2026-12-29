@@ -70,7 +70,9 @@ def code_mask(src: str) -> List[bool]:
 
 
 def item_end(src: str, mask: List[bool], start: int) -> int:
-    """Where the item that starts at `start` (an attribute, then the item) ends: its closing brace or semicolon."""
+    """Where the item that starts at `start` (an attribute, then the item) ends: its closing brace or semicolon. Never
+    past the block it is in: a closing bracket that nothing in the item opened ends it, before the bracket (a field of a
+    struct, which has no `;` of its own, ends where the struct does)."""
     depth, j = 0, start
     while j < len(src):
         if mask[j]:
@@ -78,6 +80,8 @@ def item_end(src: str, mask: List[bool], start: int) -> int:
             if ch in "{[(":
                 depth += 1
             elif ch in "}])":
+                if depth == 0:
+                    return j
                 depth -= 1
                 if depth == 0 and ch == "}":
                     return j + 1
@@ -116,12 +120,53 @@ def is_test_cfg(condition: str) -> bool:
     return bool(found) and "test" in _top_args(found.group(1))
 
 
+def leading_attributes(src: str, mask: List[bool], pos: int, end: Optional[int] = None) -> Tuple[List[str], int]:
+    """The attributes (`#[…]`, `#![…]`) that start at `pos` or after the blanks and comments there, each as written, and
+    where the first thing that is none of those starts."""
+    end = len(src) if end is None else end
+    found: List[str] = []
+    while pos < end:
+        if src[pos].isspace():
+            pos += 1
+        elif not mask[pos] and src[pos] == "/":  # a comment
+            while pos < end and not mask[pos]:
+                pos += 1
+        elif mask[pos] and src[pos] == "#" and re.match(r"#\s*!?\s*\[", src[pos : pos + 16]):
+            start, depth = pos, 0
+            pos = src.index("[", pos)
+            while pos < end:
+                if mask[pos] and src[pos] in "[]":
+                    depth += 1 if src[pos] == "[" else -1
+                pos += 1
+                if depth == 0:
+                    break
+            found.append(src[start:pos])
+        else:
+            break
+    return found, pos
+
+
+# What an attribute can be on and still be on an item: not a statement, an expression, nor a field of a struct or of a
+# struct literal (`#[cfg(test)] return true;`, `#[cfg(test)] let x = 4;`, `#[cfg(test)] field: 1,`), which stay in the
+# product's code whatever the attribute says.
+_ITEM = re.compile(
+    r"""(?:pub(?:\s*\([^)]*\))?\s+)?
+        (?:(?:default|unsafe|async|const|extern(?:\s+"[^"]*")?)\s+)*
+        (?:(?:fn|mod|impl|use|struct|enum|trait|type|static|const|union|macro_rules\s*!|macro|extern\s+crate)\b(?!\s*:)
+          |extern(?:\s+"[^"]*")?\s*\{)""",
+    re.X,
+)
+
+
 def test_items(src: str, mask: Optional[List[bool]] = None) -> List[Tuple[int, int]]:
-    """The spans of the items built only for tests (`is_test_cfg`), from the attribute to the item's end."""
+    """The spans of the items built only for tests (`is_test_cfg`), from the attribute to the item's end. Only items: a
+    `#[cfg(test)]` on a statement, an expression or a field is not test code (`_ITEM`)."""
     mask = mask or code_mask(src)
     spans: List[Tuple[int, int]] = []
     for found in _CFG.finditer(src):
         if not mask[found.start()] or not is_test_cfg(found.group(1)):
+            continue
+        if not _ITEM.match(src, leading_attributes(src, mask, found.end())[1]):
             continue
         if spans and found.start() < spans[-1][1]:
             continue  # inside an item already counted
