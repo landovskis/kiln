@@ -193,8 +193,8 @@ run as passes with named steps, and they move onto the runner one at a time (see
 | Loop | Command | What a live pass does |
 | --- | --- | --- |
 | Intake | `kiln-runtime intake once` | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage station and posts its record, labels and state move; a feasible work item waits in the working state for the plan loop. |
-| Plan | `kiln-runtime plan once` | Plans the work items intake left feasible: runs the planner station, checks the plan and posts it (the tests flow is off), or hands the work item back. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
-| Build (implement) | `kiln-runtime implement once` | Runs the docs and code flows (the tests flow is off): worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
+| Plan | `kiln-runtime plan once` | Plans the work items intake left feasible: runs the planner station, checks the plan (the faults gate for the tests flow) and posts it, or hands the work item back. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
+| Build (implement) | `kiln-runtime implement once` | Runs the docs, tests and code flows: worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
 | Merge | `kiln-runtime merge once` | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. No model is involved. |
 | Deploy | `kiln-runtime deploy once --apply` | Waits for each batch's deploy, probes the repository's `site`, posts `deployed` and closes the work items, or hands them back if the deploy failed. |
 | Ideate | `kiln-runtime ideate once` | A read-only station proposes new work items, which Kiln files in the tracker's proposal state. No other loop reads that state. |

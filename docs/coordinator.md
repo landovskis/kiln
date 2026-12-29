@@ -204,6 +204,8 @@ site = "https://site.example.com"
   product's repositories (matched in any case). A missing or foreign one goes back to the planner once, then the issue is handed
   back. A single-repository product needs no line, and an older plan with no line belongs to the primary. The implement, merge
   and deploy loops run once per repository, and each takes only the issues whose plan names it.
+  A tests-flow plan for a secondary repository is handed back at once (its faults check cannot run in the primary's tree
+  yet), with the text "tests-flow plans for a secondary repository are not supported yet".
 - An issue whose newest counting plan names a repository the product no longer lists is skipped by every repository's loops,
   with one `<issue>: skipped, its plan names a repository that is not one of the product's` line on stderr per pass. To
   recover, have an allowed author post a new plan comment: the header line `**Factory · plan**`, a blank line, then
@@ -332,18 +334,99 @@ the key only when it starts, and a running station loses its access).
 First live pass: run `--dry-run`, then set `[intake] enabled = true` and run `--max 1`, watched. A failure
 there is a bug to fix, not a reason to post. Roll back by setting `enabled = false` again, between passes.
 
-## The `tests` flow is off
+## The `tests` flow
 
-It stays off until it can prove tests under Bazel: its proof puts faults into the code with cargo-mutants, which needs a
-Cargo manifest. An issue that triage judges to be of this flow (it asks only for tests) is labelled for review instead,
-with a comment saying why, and the plan and implement loops hand back, the same way, one that is already marked.
-`gate.py` has no `tests` or `faults` gate. What this guide says of the flow elsewhere describes code that is not reached.
+An issue that asks only for tests of code that already works. Its tests cannot be seen failing first, so the flow proves each
+one another way: the plan names the code the tests guard, and the gate puts faults into that code and checks that the tests
+fail. Triage records `Flow: tests`; the plan loop checks the plan's `## Faults` (`gate.py faults`) before it posts it; the
+implement loop runs the test-writer and the tests gate (`gate.py tests`, in a gate sandbox), then review, evidence and the PR.
+
+**A person reviews every pull request of this flow.** The proof has known holes (below), and a test that slips through one
+looks proved. The merge loop merges only on a person's approval: read the new tests before giving it.
+
+### Turning it on
+
+The flow has no setting of its own: the loops' switches decide. With `[intake] enabled`, `[plan] enabled` and
+`[implement] enabled` true, an issue triage judges to be of this flow is worked like any other. To keep the flow off, keep those loops
+off. It needs, besides what the loops need:
+
+- `[implement.gate_sandbox]`, where the gate runs, and `[implement] gate_tests_timeout_min` (default 120), which ends a gate
+  that takes longer: the proof is then not finished and nothing passes.
+- cargo-mutants 27.1.0 twice. For the plan's check, which runs on the host: in the main checkout,
+  `cargo install cargo-mutants --version 27.1.0 --locked --root .tools` (or the same version on `PATH`, with `cargo`); without it
+  the issue is handed back with the needs-setup label and that command. For the gate: in the sandbox image, which
+  carries it with Debian's `cargo`, so an older image must be built again (`crates/kiln-runtime/sandbox/build-image.sh`); there a
+  missing one is a hand-back for review whose text names the host's command, which does not mend an image. Both only list faults;
+  neither builds anything.
+- A CityLoom whose `main` has what the gates run. At `0c90dbab` (2026-12-29) it has no `scripts/ci/bazel_complete.py`, and its recipe is
+  `check-format` where the red, green and tests gates run `just format-check`: until one side changes, those gates fail every head.
+
+First live pass, which is the owner's and has not been made: run intake, plan and implement each with `--dry-run`; then, for one
+issue, each with `--max 1`, watched. Nothing here has run against a live Bazel, Linear or sandbox image. What that pass has to show:
+
+- the image builds (it never has been), and `cargo mutants --list` works in it with Debian's `cargo`;
+- how long a faulted `bazel test` takes. The limits of `gate.py` (`LIMITS`, `DEADLINE`, `NATIVE_TIMEOUT`, `BUILD_TIMEOUT`, `REPEATS`,
+  `CATCH_RUNS`) are Cargo-era values or guesses. If they are too short, faults are cut off, and a test left
+  without a catch fails the gate;
+- that a test's name selects it (`--test_arg`), and what an arm64 host skips: both show as "not run" in the report;
+- what the test-writer can run. Its sandbox is not provisioned as the code flow's is, so Bazel may not be able to fetch there
+  and the tests then run for the first time in the gate.
+
+### What it proves
+
+The gate first checks that the branch only adds tests: no product code, no existing test or test helper changed, nothing that decides
+what a check runs. Every test must pass, built as CI builds it. Then, for each new test:
+
+1. It passes ten times alone, and once with only a comment added to each file to be faulted.
+2. For each fault, the gate changes one span of one file, runs `bazel test --config=erase //crates/<crate>:unit` (the crate's own
+   path, such as `//crates/streets/<crate>:unit`) with the new test selected, and puts the file back. A **catch** is the test running and failing, three times in a row.
+3. A test with no catch fails the gate. It goes back to the test-writer once, then to the planner once for other faults, then to a
+   person.
+
+A fault that does not build, hangs, or is not run (its target skipped, no test selected, in no new test's crate, cut off by a limit) is
+never a catch. The PR lists these under Unknowns, with the faults no test caught. At most 40 faults are run.
+
+The faults are those cargo-mutants lists for a Rust function, and for a Fluent message: the message or a placeable removed, a variable
+renamed.
+
+### What it cannot do
+
+**Refused, and in the end a person's.** These fail safe: they cost a person's time, not a false proof.
+
+- Browser tests, and faults in markup or styles. The plan check says: "the tests flow cannot prove browser tests or markup and
+  style faults yet: a person has to take this issue".
+- A plan for a repository that is not the product's primary: "tests-flow plans for a secondary repository are not supported yet".
+- A new test that reads files or starts a process, or calls a function of its crate that does: it could fail under a fault by reading the
+  faulted file, without running the code. The rule goes by names, so it refuses more than it must. Run over CityLoom's existing 7144 tests
+  (37 crates), it refuses 205 for what their own text reads and 18.8% of the rest for what they call. That is uneven: `streetmodel_builder`, `transitmodel_builder` and `api` 94 to 97%, `store` 21%,
+  `junction` and `report_pdf` 0%. In the first three, expect almost every issue to come back.
+- A new test that calls a macro other than the standard library's value macros (`assert_eq!`, `vec!`, `format!` and the like). `json!`,
+  `include_str!`, `date!` and `env!(CARGO_MANIFEST_DIR)` are refused, though CityLoom's tests use them: a macro can expand to
+  anything. The list is narrow on purpose; widening it is a decision for the owner.
+- A new test that needs a helper, or a new dependency.
+
+**Not seen, and so wrongly credited.** A new test that reads the faulted file in one of these ways can pass its proof while it exercises
+no code. This is what to look for in review:
+
+- a type alias (`type F = File;`), or a rename imported from another file (`pub use tokio::process::Command as Cmd;`);
+- another crate's file functions under a name the rule does not know (`use tokio::fs as tfs;`, `fs_err::read(..)`);
+- a function that reads files, used as a value (`let f = sources; f()`), renamed by a `use ... as` that the test module already has,
+  or generated by a macro;
+- a method of a type that reads files (`x.load()`): no method call is refused;
+- a constant or static that holds a file's text. Every CityLoom crate with Fluent messages has one (`pub const RESOURCES`, made with
+  `include_str!`), so a test asserting on `RESOURCES.en` would "catch" any fault in that file;
+- a dependency that reads a file on the test's behalf.
+
+Also not seen: an old test weakened through state it shares with the new ones, since they run in one process; and whether a kept proof was
+ever made. After a rebase that changes nothing the proof rests on, the faults are not run again: Kiln passes `--proved` with the head
+of its last `tests` record, and the gate takes its word.
 
 ## Running the plan loop
 
 `kiln-runtime plan once [--max <N>] [--dry-run] [--project <id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]`
 runs one pass of the plan loop: for every issue in the working state that carries the feasible label, waits on no person
-and has a counting feasible record but no plan, it runs the planner station in a sandbox, checks the plan and posts the `**Factory · plan**` record, or hands the issue back. It reads the queue's working
+and has a counting feasible record but no plan, it runs the planner station in a sandbox, checks the plan (the faults
+gate too, for [the tests flow](#the-tests-flow)) and posts the `**Factory · plan**` record, or hands the issue back. It reads the queue's working
 state only and takes no new issue.
 
 - It has its own switch: live by default, it refuses (exit 2) unless the configuration has `[plan] enabled = true`,
@@ -692,13 +775,13 @@ columns existed show their keys only.
 ## Running the implement loop
 
 `kiln-runtime implement once [--dry-run] [--max N] --config <kiln.toml> --root <repository>` runs one pass of the implement
-loop for **all three flows** (docs, tests, which is off (above), and code; the `factory-implement` skill's job, with its stations'
+loop for **all three flows** (docs, [tests](#the-tests-flow) and code; the `factory-implement` skill's job, with its stations'
 runbooks as code): it places every planned issue, and moves each on by as many stations as it can, side by side, from the
 worktree through the writer or test-writer, the gate, review, evidence and the PR to `linear.states.review`, posting the
 skill's records in the skill's shapes. The model stations (`planner`, `test_writer`, `writer`, `reviewer`, `evidence_check`
 and the `merge` station) run as `claude -p` in 2b's sandbox; their commits come back as a git bundle through the import
 checks. The docs gate (`gate.py docs`, `just db`, Docusaurus, Playwright), pushes and PRs run on the host; branch code (the
-code flow's red and green gates, evidence capture and product owner) runs only in
+code flow's red and green gates, evidence capture and product owner, and the tests gate) runs only in
 sandboxes (below). With `"implement": "kiln"` the skill skips all three flows.
 
 ### The code flow
@@ -777,7 +860,7 @@ deploy loops read them unchanged.
   CI's rules there; the gates and the factory scripts themselves are in `factory_dir`); a linked worktree is refused (exit 2). Before work it checks the host, in this order: the GitHub App's
   key yields a token, `gh auth status` succeeds as the person (without `GH_TOKEN`), `just`, `npm`, `npx` and `python3`
   answer `--version`, `docker info` succeeds (a running daemon), and `lsof` is on `PATH`; the first
-  failure refuses with exit 2. The `tests` flow is off (above).
+  failure refuses with exit 2. The tests flow's cargo-mutants is not checked here: the plan's check and the gate look for it.
 - `allowed_authors` must include **your own Linear user id** (and the Linear key's own user). The loop hands an issue back to
   a person by a comment and a label, and only a comment from a listed author counts: without your id, your `continue`
   after a hand-back is ignored and the issue stays handed back.

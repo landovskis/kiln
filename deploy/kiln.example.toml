@@ -135,7 +135,9 @@ paused = false
 # logs_dir = "/srv/worktrees/implement-logs"
 # Heavy steps (site build, tests gate, evidence capture builds) running at once. Default 5.
 # heavy_limit = 5
-# How long the docs gate and the tests gate may run, in minutes. Defaults 30 and 120.
+# How long the docs gate and the tests gate may run, in minutes. Defaults 30 and 120. The tests gate runs `bazel test` for each
+# fault of the plan: one that is stopped here passes nothing. The tests flow has no switch of its own: it runs when the intake,
+# plan and implement loops are enabled (see docs/coordinator.md, "The `tests` flow").
 # gate_docs_timeout_min = 30
 # gate_tests_timeout_min = 120
 # How long each pre-implement hook may run, in minutes. Default 30. The hooks are not set here: they are the executables of
@@ -156,7 +158,7 @@ paused = false
 # token_file = "/etc/kiln/sonar-token"
 # pull_requests = true
 
-# The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate (that flow is off) execute branch code in. Required while
+# The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate execute branch code in. Required while
 # the loop is enabled, and every key is required: the pass refuses without it, because only a closed sandbox may run a branch's
 # code. A dry run needs none. Paths are absolute. Each job gets its own sandbox (named kiln-gate-<epoch>-<id>) with a
 # database of its own on the shared Postgres; a pass removes the stale ones of that name when it starts.
