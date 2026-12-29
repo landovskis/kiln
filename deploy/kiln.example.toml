@@ -127,7 +127,7 @@ paused = false
 # posted earlier are not held. Leave out to hold no plan. Only a person approves: Kiln's own user (the Linear key's) never
 # does, so the key must belong to a dedicated Kiln user.
 # The plan loop's sweep also releases the wait labels of a work item a person moved out of Handed Back, and sends the
-# reminders of [notify]. Without `[plan] enabled = true` neither happens: with `linear.states.handedBack` set, turn this on.
+# reminders of [notify]. Unless this loop is enabled, neither happens: with `linear.states.handedBack` set, turn it on.
 # require_approval_from = "2026-12-28T00:00:00Z"
 
 # The merge loop. Optional, and every key has a default: `kiln-runtime merge once` is live by default and refuses unless
