@@ -95,7 +95,9 @@ fn handle(guard: &Guard, handler: &impl Fn(Req) -> Resp, request: &mut tiny_http
     })
 }
 
-/// Puts a `POST`'s body in `req`. Called only for a request the guard let through, so a refused one is never read.
+/// Puts a `POST`'s body in `req`. Called only for a request the guard let through, so we never read a refused one's body.
+/// `tiny_http` still takes it off the socket: a body declared at 1024 bytes or less before we see the request, the rest of
+/// a longer one when the request is dropped, on the handler thread.
 fn read_body(req: &mut Req, request: &mut tiny_http::Request) -> Result<(), Resp> {
     if req.method != "POST" {
         return Ok(());
@@ -293,7 +295,9 @@ mod tests {
         h.stop();
     }
 
-    /// A refused request's body is never waited for: with `Expect` the server asks for it only when it means to read.
+    /// With `Expect` the server asks for a body only when we read it, so a refused request gets no `100 Continue`. With
+    /// `Content-Length: 0` this shows nothing about a body that is sent: `tiny_http` drains a declared body over 1024 bytes
+    /// when the request is dropped, on the handler thread.
     #[test]
     fn a_refused_post_is_not_asked_for_its_body() {
         let dir = TempDir::new();

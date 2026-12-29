@@ -48,7 +48,8 @@ Kiln was built in phases, each one switched on separately:
    its verdict with the skill's.
 3. **The loops, one at a time.** Deploy, intake, plan, merge, implement and ideate, each behind its own `enabled` switch, each
    first run with `--dry-run` and then watched for one pass.
-4. **The daemon and the workbench.** One long-running process with webhooks, and a read-only web view of what Kiln has stored.
+4. **The daemon and the workbench.** One long-running process with webhooks, and a web view of what Kiln has stored, which writes only which projects are
+   paused (`project_pauses`).
 
 ### Related documents
 
@@ -265,7 +266,10 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
   `kiln-runtime intake|plan|implement|merge|deploy|ideate once`, `kiln-runtime merge clear`, and `kiln-runtime daemon [check|status]`. The verdicts and
   reports go to stdout; progress and reasons go to stderr. Each command's exit codes are listed in `docs/coordinator.md`.
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
-  loop switches, `[runner]`, `[daemon]`, `[hooks]` and the workbench's `[workbench]`. An unknown key is refused. The `config.json` of each served repository's
+  loop switches, `[runner]`, `[daemon]`, `[hooks]` and the workbench's `[workbench]`. `[daemon]`, `[hooks]`, `[ideate]`,
+  `[sandbox]` and `[runner.stations.*]` refuse a key they do not know; an unknown top-level key or table is ignored, as is
+  an unknown key in most other sections. `[workbench]` is checked only by `kiln-workbench`, which refuses a key it does
+  not know there. The `config.json` of each served repository's
   `factory_dir` holds the factory's own settings (the tracker's team and states, rounds, the code host's repository and branches),
   and Kiln reads it from there, never from a checkout.
 - **Records.** Kiln writes and reads `**Factory · …**` comments on work items, in the skills' shapes. These comments are the
@@ -342,8 +346,8 @@ a station outputs, is untrusted.
   `[sandbox]`'s, and its `state_dir`, are also refused in a folder that sandboxes mount: the main checkout, the worktrees, the
   source repository and the tiles. No secret, address or payload is ever written to the log.
 - **Webhooks.** The receiver binds to loopback only. Each delivery's signature is checked against its source's secret.
-- **The workbench.** It binds to loopback only, checks the `Host` and `Origin` headers, answers GET requests only, and answers
-  with text only. The details of hidden tests are behind a separate bearer token, which the page keeps only in memory.
+- **The workbench.** It binds to loopback only, checks the `Host` and `Origin` headers, accepts no write but a project's pause
+  (`POST`), and answers with text only. The details of hidden tests are behind a separate bearer token, which the page keeps only in memory.
   A `bind` key in its configuration is refused.
 - **TLS.** Kiln's HTTPS clients trust the Mozilla roots. If `SSL_CERT_FILE` names a PEM bundle, its certificates replace
   that list, for use behind a proxy that re-signs HTTPS.

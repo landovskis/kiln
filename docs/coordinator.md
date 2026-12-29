@@ -41,7 +41,8 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
    seen: its first recording pass (the daemon's, or `shadow once`) puts it in the database at `db_path`, which decides
    from then on, so editing either key no longer pauses or unpauses it, and deleting the database loses every change made
    there. A name in `paused_projects` that no project of the team has is refused while one of them is not yet in the
-   database, and only warned about after that. A database that exists but cannot be read stops the pass. The factory's own
+   database, and only warned about after that; correct it anyway, as Kiln refuses to run once a new project appears in that
+   team, until `kiln.toml` is fixed. A database that exists but cannot be read stops the pass. The factory's own
    settings (`config.json`, the station prompts and the
    merge scripts) are in the folder `factory_dir` names, outside every checkout; this repository carries CityLoom's in
    `factory/cityloom`. Its `scripts/` also hold the gates (`gate.py`) and the app capture (`capture-app.sh`): Kiln runs
@@ -540,8 +541,10 @@ other than the webhook listener's. There is no bind option, and a `bind` key is 
 
 A screen calls itself stale when a repository it shows has not been recorded without read errors for
 `stale_after_secs`: a repository whose passes keep failing, or that no pass has reached, makes it stale even while
-others record. Health lists each repository with its last such recording and marks the stale ones. When upgrading, restart the daemon before
-`kiln-workbench` (or run `shadow once`): until a pass has written the catalog, the workbench shows no projects and nothing waiting.
+others record. Health lists each repository with its last such recording and marks the stale ones. When upgrading, restart
+the daemon before `kiln-workbench`: a daemon from before this version ignores pauses made in the workbench, so
+`shadow once` does not replace the restart (see [the upgrade steps](#upgrading-from-kiln-workbenchtoml)). Until a pass has
+written the catalog, the workbench shows no projects and nothing waiting.
 
 The repositories, products and projects come from the database, so there is nothing to list here. The daemon's recording
 pass (and `shadow once`) writes them from `kiln.toml`: a product is a `[[products]]` entry, or without a `[workspace]`
@@ -567,19 +570,32 @@ Then open `http://127.0.0.1:<port>/`.
 
 #### Upgrading from `kiln-workbench.toml`
 
-The workbench used to have a file of its own, which is not read any more.
+The workbench used to have a file of its own, which is not read any more. It can now also pause a project, and only a
+`kiln-runtime` of this version obeys that: a new workbench beside an old daemon accepts a pause that the daemon ignores,
+and it keeps starting paid work. Upgrade in this order:
 
-1. In `kiln.toml`, add a `[workbench]` table and move `port`, `static_dir`, `hidden_token_file` and `stale_after_secs`
-   into it (the last two only if you set them). `db_path` is already there; the old `repo` and `[[projects]]` keys of the
-   workbench's file have no successor.
-2. Delete `kiln-workbench.toml`.
-3. Point `--config` at `kiln.toml`: in your launchd job (`~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist`,
-   then `launchctl bootout` and `bootstrap` it as above), or wherever you start it by hand.
+1. Build both commands and the front end, from the repository root, and put the commands where your launchd or cron jobs
+   run them from: `cargo build --release -p kiln-runtime -p kiln-workbench`, then `./scripts/build-workbench.sh`.
+2. Restart the daemon (`launchctl kickstart -k gui/$(id -u)/app.cityloom.kiln.daemon`, or stop and start one you started
+   by hand), and any other `kiln-runtime` process that stays running. The scheduled loop jobs
+   (`app.cityloom.kiln.<loop>` and cron) start the new command at their next run; let a run already under way end.
+   `shadow once` does not replace this step.
+3. Move the settings and restart the workbench:
+   - In `kiln.toml`, add a `[workbench]` table and move `port`, `static_dir`, `hidden_token_file` and `stale_after_secs`
+     into it (the last two only if you set them). `db_path` is already there; the old `repo` and `[[projects]]` keys of
+     the workbench's file have no successor.
+   - Delete `kiln-workbench.toml`.
+   - Point `--config` at `kiln.toml`: in your launchd job (`~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist`,
+     then `launchctl bootout` and `bootstrap` it as above), or wherever you start it by hand.
+
+Going back to an older `kiln-runtime` returns control of pauses to `kiln.toml`, as it does not read them from the
+database: first set `paused_projects` (for a project listed by hand, `paused`) there to what the Projects page shows.
 
 #### Upgrading from `kiln-gui`
 
-The command, its config file and its launchd job were called `kiln-gui`; the old names are not read. Do these in order,
-so that the old service no longer holds the port:
+The command, its config file and its launchd job were called `kiln-gui`; the old names are not read. First build and
+restart the daemon (steps 1 and 2 of the section above). Then do these in order, so that the old service no longer holds
+the port:
 
 1. Stop the old service: `launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui`, then delete
    `~/Library/LaunchAgents/app.cityloom.kiln.gui.plist`. If you started it by hand instead, stop that process.

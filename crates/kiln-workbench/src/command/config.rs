@@ -41,9 +41,9 @@ fn default_stale_after_secs() -> i64 {
 }
 
 impl Config {
-    /// Parses and checks the text of `kiln.toml`; the error names the offending key.
+    /// Parses and checks the text of `kiln.toml`; the error names the offending key, and a parse error shows its line.
     pub fn parse(text: &str) -> Result<Config, String> {
-        let File { db_path, workbench } = toml::from_str(text).map_err(|e| e.message().to_string())?;
+        let File { db_path, workbench } = toml::from_str(text).map_err(|e| e.to_string())?;
         let Some(Section { port, static_dir, hidden_token_file, stale_after_secs }) = workbench else {
             return Err("kiln.toml has no [workbench] table: put port and static_dir there".to_string());
         };
@@ -95,6 +95,14 @@ mod tests {
     fn the_old_flat_file_says_where_the_keys_go() {
         let err = Config::parse("db_path = \"/d\"\nport = 8788\nstatic_dir = \"/s\"\n").unwrap_err();
         assert!(err.contains("[workbench]"), "{err}");
+    }
+
+    #[test]
+    fn a_parse_error_points_at_its_line() {
+        for bad in ["nope = 1", "port = "] {
+            let err = Config::parse(&format!("{MINIMAL}{bad}\n")).unwrap_err();
+            assert!(err.contains("line 5"), "{bad}: {err}");
+        }
     }
 
     #[test]

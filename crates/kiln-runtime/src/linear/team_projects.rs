@@ -19,8 +19,13 @@ impl ProjectLister for LinearClient {
 /// entry. A project with a value in `stored` (`store::pauses`) is paused or not as that says, whatever `kiln.toml` says.
 /// A name in `paused_projects` that matches no project of its team is refused while a project of that team has no stored
 /// value, as a typo must not leave it running when it was meant to be paused. Once all have one the file no longer
-/// decides anything, so the name is only warned about.
-pub fn resolve(mut cfg: Config, lister: &dyn ProjectLister, stored: &HashMap<String, bool>) -> Result<Config, String> {
+/// decides anything, so the name is only warned about, until the team gets a project with no value.
+pub fn resolve(cfg: Config, lister: &dyn ProjectLister, stored: &HashMap<String, bool>) -> Result<Config, String> {
+    resolve_warning(cfg, lister, stored, &mut |warning| eprintln!("{warning}"))
+}
+
+/// `resolve`, with each warning given to `warn`.
+fn resolve_warning(mut cfg: Config, lister: &dyn ProjectLister, stored: &HashMap<String, bool>, warn: &mut dyn FnMut(&str)) -> Result<Config, String> {
     let mut problems = Vec::new();
     for product in cfg.products.clone() {
         let found = lister.team_projects(&product.team).map_err(|e| format!("the projects of team {} cannot be read: {e}", product.team))?;
@@ -29,7 +34,10 @@ pub fn resolve(mut cfg: Config, lister: &dyn ProjectLister, stored: &HashMap<Str
             if !found.iter().any(|(_, name)| name.eq_ignore_ascii_case(wanted)) {
                 let problem = format!("product {}: paused project {wanted} is not a project of that team; correct paused_projects in kiln.toml", product.name);
                 if all_stored {
-                    eprintln!("{problem}");
+                    warn(&format!(
+                        "warning: {problem}, or Kiln will refuse to run once a new project appears in team {}, until kiln.toml is fixed",
+                        product.team
+                    ));
                 } else {
                     problems.push(problem);
                 }
@@ -179,6 +187,16 @@ mod tests {
         let rows = stored(&[("p1", false), ("p2", true)]);
         let cfg = resolve(with_product(&["Dcos"]), &found(&[("p1", "CityLoom"), ("p2", "Docs")]), &rows).unwrap();
         assert_eq!(cfg.projects.len(), 2);
+    }
+
+    #[test]
+    fn the_warning_says_a_new_project_will_make_kiln_refuse() {
+        let mut said = Vec::new();
+        let rows = stored(&[("p1", false)]);
+        resolve_warning(with_product(&["Dcos"]), &found(&[("p1", "CityLoom")]), &rows, &mut |w| said.push(w.to_string())).unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("warning: ") && said[0].contains("paused project Dcos"), "{said:?}");
+        assert!(said[0].contains("refuse to run once a new project appears in team Cityloom") && said[0].contains("until kiln.toml is fixed"), "{said:?}");
     }
 
     /// A kiln.toml with one hand-written project `p1`, not paused, no `[[products]]`, and its database at `db`.
