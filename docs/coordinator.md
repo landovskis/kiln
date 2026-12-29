@@ -82,7 +82,8 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
    ```
 
    Before you replace the binary that a daemon runs, stop the daemon and wait until its gates have ended
-   (`pgrep -fl 'kiln-runtime (--|gate-sandbox)'` prints nothing). A gate is a process of its own that runs the
+   (`pgrep -fl 'kiln-runtime (--|gate-sandbox)'` prints nothing; that finds only a daemon of this version, so for an older
+   one see [the upgrade steps](#upgrading-from-kiln-workbenchtoml)). A gate is a process of its own that runs the
    binary as it is on the disk, so a new one under an old daemon gives two versions at work, and each makes the other's
    `kiln-proxy` again, which takes the running sandboxes' access away.
 
@@ -492,11 +493,12 @@ and it keeps starting paid work. `kiln-runtime` is also only the daemon now: it 
 order:
 
 1. Stop what runs the old `kiln-runtime`: the daemon (`launchctl bootout gui/$(id -u)/app.cityloom.kiln.daemon`, or stop
-   the one you started by hand; then wait until its gates have ended, see
-   [Setting up the sandboxes](#setting-up-the-sandboxes)) and every scheduled loop job. Unload each
+   the one you started by hand) and every scheduled loop job. Unload each
    `app.cityloom.kiln.<loop>` job and delete its file from `~/Library/LaunchAgents/`, and remove the cron lines: the new
    `kiln-runtime` refuses their commands. The daemon runs those loops instead, each one that has `enabled = true` in
-   `kiln.toml`.
+   `kiln.toml`. Then wait until `pgrep -fl kiln-runtime` prints nothing: it lists every old daemon, loop run and gate that
+   is still going (and any other process with `kiln-runtime` in its command line, such as an open log or editor; the
+   workbench is `kiln-workbench`, so it is not listed for its name).
 2. Build both commands and the front end, from the repository root, and put the commands where your launchd jobs run them
    from: `cargo build --release -p kiln-runtime -p kiln-workbench`, then `./scripts/build-workbench.sh`. Build the proxy's
    image again too, if you use the sandboxes.
@@ -504,7 +506,10 @@ order:
    start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.cityloom.kiln.daemon.plist`. (`kickstart` does
    not read a changed file.) Leave `paused_projects` and `paused` in `kiln.toml` as they are: the daemon obeys them until
    its first recording, after the first live run of a loop, copies them to the database. A `--dry-run` daemon copies
-   nothing.
+   nothing. Before you go on, read the daemon's log (`kiln-daemon.log` in the plist): it must say
+   `kiln-runtime daemon: running N loop(s); stop it with SIGTERM`, with N at least 1. If it says
+   `another daemon already holds the lock beside <db_path>; this one does not start`, an old daemon is still running: go back
+   to step 1.
 4. Move the settings and restart the workbench:
    - In `kiln.toml`, add a `[workbench]` table and move `port`, `static_dir`, `hidden_token_file` and `stale_after_secs`
      into it (the last two only if you set them). `db_path` is already there; the old `repo` and `[[projects]]` keys of
@@ -515,7 +520,9 @@ order:
 
 Going back to an older `kiln-runtime` returns control of pauses to `kiln.toml`, as it does not read them from the
 database: first set `paused_projects` (for a project listed by hand, `paused`) there to what the Projects page shows. Its
-daemon also needs the `daemon` argument back.
+daemon also needs the `daemon` argument back. When you upgrade again, the pauses still in the database apply at once, over
+what you set in `kiln.toml` in the meantime. So do step 4 before you start the daemon in step 3 (the workbench works
+without it), check the Projects page, and pause there what must not run.
 
 #### Upgrading from `kiln-gui`
 
@@ -567,8 +574,8 @@ curl -X POST http://127.0.0.1:8788/api/project/<id>/pause \
 
 The answer to a stored change is the body sent. Otherwise nothing is written: 400 for a body that is not that object,
 403 for a missing or foreign `Host` or `Origin`, 404 for an id that is not listed, 409 when there is no database or it
-has no pause table yet (a `kiln-runtime` daemon of this version makes both when it starts, and records the projects after
-its first live run of a loop), 413 for a body over 1024 bytes, 415 for another content type,
+has no pause table yet (start a `kiln-runtime` daemon of this version, or upgrade and restart an older one: it makes both
+when it starts, and records the projects after its first live run of a loop), 413 for a body over 1024 bytes, 415 for another content type,
 503 when the database is busy for 2 seconds, and 500 when it cannot be written. The workbench never creates the database.
 
 ### Running and agent activity

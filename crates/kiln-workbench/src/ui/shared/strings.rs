@@ -77,7 +77,7 @@ catalogue! {
     ACTION_NAMED = "action_named": "{action} {name}", "{action} {name}";
     CONFIRM_RESUME = "confirm_resume": "Resume {name}? Kiln may start work on it, which spends API credit.", "Reprendre {name}\u{a0}? Kiln pourrait commencer \u{e0} y travailler, ce qui consomme du cr\u{e9}dit d\u{2019}API.";
     CHANGE_BUSY = "change_busy": "The store is busy. Nothing changed; try again.", "La base de donn\u{e9}es est occup\u{e9}e. Rien n\u{2019}a chang\u{e9}\u{a0}; r\u{e9}essayez.";
-    CHANGE_NOT_RECORDED = "change_not_recorded": "Nothing is recorded yet. The kiln-runtime daemon records the projects after its first live run of a loop.", "Rien n\u{2019}est encore enregistr\u{e9}. Le d\u{e9}mon kiln-runtime enregistre les projets apr\u{e8}s sa premi\u{e8}re ex\u{e9}cution r\u{e9}elle d\u{2019}une boucle.";
+    CHANGE_NOT_RECORDED = "change_not_recorded": "Nothing is recorded yet. Start a kiln-runtime daemon of this version (upgrade and restart an older one). It records the projects after its first live run of a loop.", "Rien n\u{2019}est encore enregistr\u{e9}. D\u{e9}marrez un d\u{e9}mon kiln-runtime de cette version (mettez \u{e0} jour et red\u{e9}marrez un d\u{e9}mon plus ancien). Il enregistre les projets apr\u{e8}s sa premi\u{e8}re ex\u{e9}cution r\u{e9}elle d\u{2019}une boucle.";
     CHANGE_FAILED = "change_failed": "The change could not be saved.", "Le changement n\u{2019}a pas pu \u{ea}tre enregistr\u{e9}.";
 }
 

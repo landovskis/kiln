@@ -276,7 +276,7 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
 - **Webhooks.** One route for the code host and one for the tracker answer, and each delivery's signature is checked against
   its source's secret.
 - **Workbench.** `kiln-workbench` (config: the `[workbench]` table of `deploy/kiln.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
-  the pipeline, a work item, a run (`#/run/<id>`) and health.
+  the pipeline, a work item, a run (`#/run/<id>`), the projects (`#/projects`, to pause and resume them) and health.
 
 ## Dependencies
 

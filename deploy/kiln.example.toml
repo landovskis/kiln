@@ -40,9 +40,9 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # The product's Linear team.
 # team = "Cityloom"
 # Names of the team's projects (any case) that start no new steps. This gives only the starting value of a project Kiln
-# has not seen: from the daemon's first recording on (after a live run of a loop), the database decides, and deleting the database loses every change made
-# there. A name no project of the team has is refused while one of them is not yet in the database, and only warned about
-# after that.
+# has not seen: from the daemon's first recording on (after a live run of a loop), the database decides, and deleting the
+# database loses every change made there. A name no project of the team has is refused while one of them is not yet in
+# the database, and only warned about after that.
 # paused_projects = ["Docs"]
 # The product's repositories (owner/name), at least one, refused without a [workspace]. The first one listed is the
 # product's primary.
