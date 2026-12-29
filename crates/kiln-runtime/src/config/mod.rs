@@ -3683,4 +3683,18 @@ mod tests {
         let problems = load_problems("[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/a\"\nsonar_project_key = \"k\"\n");
         assert!(problems.contains("products[1].repos[1].sonar_project_key needs [workspace]"), "{problems}");
     }
+
+    #[test]
+    fn a_secret_inside_a_workspaces_source_clone_is_named_as_that() {
+        let (dir, token) = setup();
+        let outside = sandbox_files();
+        let ws = dir.path().join("ws");
+        let state = ws.join("O/App/source/state");
+        let sandbox = sandbox_body(outside.path(), &format!("state_dir = \"{}\"\n", state.display()));
+        let tail = format!("[implement]\nenabled = false\n[sandbox]\n{sandbox}");
+        let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, "", &tail);
+        let cfg = load(&ws.join("O/App/main"), &path).expect("loads");
+        let problems = cfg.sandbox().map(|_| ()).unwrap_err().join("\n");
+        assert!(problems.contains("is inside the source clone (") && !problems.contains("runner.source_repo"), "{problems}");
+    }
 }
