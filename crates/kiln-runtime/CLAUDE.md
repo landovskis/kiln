@@ -10,6 +10,7 @@ New code goes in the folder of the feature that owns it.
 | `ideate/` | the ideate loop: the station that proposes new issues, the check of its proposals, and the pass that files them in `Proposed` |
 | `merge/` | the merge loop: preparing pull requests, batching and merging them, SonarCloud; its rules (the merge plan, the per-PR gates, CI results) |
 | `notify/` | telling the person a work item waits for (assign, mention) and the reminders; `[notify]` settings; `kiln-runtime notify once` (also run by the plan loop's sweep); the reminder timing rule |
+| `metrics/` | `kiln-runtime metrics`: lead time, human wait, change failure and hand-backs per month from the tracker's history, stored in `metrics_months` for the workbench; the figures' rules |
 | `deploy/` | the deploy loop: what a merge needs deployed, the live site, cleanup; its rule for whether a deploy went out |
 | `loops/` | the loops as plain functions, called by the commands and the daemon |
 | `daemon/` | the long-running process: queue, scheduler, webhooks, shutdown |

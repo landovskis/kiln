@@ -4,6 +4,7 @@
 pub(crate) mod daemon;
 pub(crate) mod feed;
 pub(crate) mod loops;
+pub(crate) mod metrics;
 pub(crate) mod runs;
 pub(crate) mod status;
 
@@ -325,6 +326,7 @@ impl Store {
         crate::store::daemon::create_tables(&db)?;
         crate::store::runs::create_tables(&db)?;
         crate::store::feed::create_tables(&db)?;
+        crate::store::metrics::create_tables(&db)?;
         Ok(Store { db, repo: String::new() })
     }
 

@@ -9,6 +9,7 @@ mod intake;
 mod linear;
 mod loops;
 mod merge;
+mod metrics;
 mod notify;
 mod proxy;
 mod sandbox;
@@ -45,6 +46,7 @@ const USAGE: &str = "usage:
   kiln-runtime plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
   kiln-runtime ideate once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln-runtime notify once [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime metrics --config <kiln.toml> [--root <repository>]
   kiln-runtime merge once [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln-runtime merge clear --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
   kiln-runtime implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
@@ -659,6 +661,15 @@ fn run_notify(args: &[String]) -> Result<bool, String> {
     answer(notify::cmd::run_notify_loop(&largs, mode, &mut out, &mut err))
 }
 
+/// `kiln-runtime metrics`: reads the tracker, prints the monthly figures and stores them for the workbench. Exit 0 when it
+/// finished, 1 when a read or the store failed, 2 when it was refused.
+fn run_metrics(args: &[String]) -> Result<bool, String> {
+    let parsed = metrics::cmd::parse(args, USAGE)?;
+    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    answer(metrics::cmd::run_metrics(&largs, &mut out, &mut err))
+}
+
 /// `kiln-runtime implement once`: the same answers as `run_intake`.
 fn run_implement(args: &[String]) -> Result<bool, String> {
     let parsed = implement::cmd::parse(args)?;
@@ -690,6 +701,9 @@ fn run(args: &[String]) -> Result<bool, String> {
     }
     if args.first().map(String::as_str) == Some("notify") {
         return run_notify(args);
+    }
+    if args.first().map(String::as_str) == Some("metrics") {
+        return run_metrics(args);
     }
     if args.first().map(String::as_str) == Some("proxy") {
         // The credential proxy, run in its own container; it serves until killed.

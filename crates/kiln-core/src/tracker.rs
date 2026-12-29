@@ -102,6 +102,26 @@ pub trait TeamLister {
     fn list_team_work_items(&self, team: &str) -> Result<Vec<TeamWorkItem>, SourceError>;
 }
 
+/// A work item of a team with what the delivery figures read of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamWorkItemFacts {
+    pub identifier: String,
+    /// Milliseconds since the Unix epoch.
+    pub created_at: i64,
+    /// When the tracker completed it, in milliseconds; `None` when it is not completed.
+    pub completed_at: Option<i64>,
+    pub cancelled: bool,
+    pub labels: Vec<String>,
+    /// The identifiers of the work items it is related to, whichever way the relation was made.
+    pub related_to: Vec<String>,
+}
+
+/// Lists every work item of a team with its creation, completion and relations. Read only.
+pub trait TeamFactsLister {
+    /// An error, never a shorter list, when any work item or any of its relations could not be read.
+    fn list_team_facts(&self, team: &str) -> Result<Vec<TeamWorkItemFacts>, SourceError>;
+}
+
 /// A work item as a station is shown it: its text and labels, and the state the tracker has it in (nothing of where it is
 /// in the factory's flow).
 #[derive(Debug, Clone, PartialEq, Eq)]

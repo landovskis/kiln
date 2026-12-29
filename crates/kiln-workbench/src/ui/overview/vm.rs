@@ -1,13 +1,13 @@
 //! The Overview view-model: plain strings and flags, no DOM.
 
-use kiln_api::{Overview, Waiting};
+use kiln_api::{MetricsRow, Overview, Waiting};
 
 use crate::ui::shared::banner::{Freshness, freshness};
 use crate::ui::shared::feed::Feed;
 use crate::ui::shared::router::Route;
 use crate::ui::shared::rows::{RowVm, row_vm};
 use crate::ui::shared::strings;
-use crate::ui::shared::time::utc_text;
+use crate::ui::shared::time::{duration, utc_text};
 
 /// Shown on rows that wait for an approval. Plain text: nothing here approves anything.
 pub const APPROVE_ON_GITHUB: &str = "Approve on GitHub";
@@ -29,6 +29,8 @@ pub struct OverviewVm {
     pub waiting: Vec<WaitingItem>,
     /// What a person should look at.
     pub check: Vec<RowVm>,
+    /// The delivery figures, newest month first.
+    pub metrics: Vec<MetricsMonth>,
     /// Said when issues belong to projects the workbench configuration does not list.
     pub unlisted: Option<String>,
     /// Said when no project is configured.
@@ -44,6 +46,44 @@ pub struct CompletedItem {
     pub project: String,
     /// "completed 2024-02-29 13:40 UTC".
     pub when: String,
+}
+
+/// One month of the delivery card, worded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricsMonth {
+    pub month: String,
+    /// "4 requests".
+    pub requests: String,
+    pub lead: String,
+    pub human_wait: String,
+    pub change_failure: String,
+    pub hand_backs: String,
+    /// "2 x tests do not pass", most often first.
+    pub reasons: Vec<String>,
+    /// Said only when some work items were left out.
+    pub left_out: Option<String>,
+}
+
+/// How many months the card lists.
+const MONTHS_SHOWN: usize = 6;
+
+fn percent(share: f64) -> String {
+    format!("{:.0}%", share * 100.0)
+}
+
+fn month_of(row: &MetricsRow) -> MetricsMonth {
+    let count = |n: u32| n.to_string();
+    MetricsMonth {
+        month: row.month.clone(),
+        requests: strings::plural(row.requests, strings::METRICS_REQUEST, strings::METRICS_REQUESTS).fill("count", &count(row.requests)),
+        lead: strings::METRICS_LEAD.fill_all(&[("median", &duration(row.lead_median_s)), ("p90", &duration(row.lead_p90_s))]),
+        human_wait: strings::METRICS_WAIT.fill("share", &percent(row.human_wait_share)),
+        change_failure: strings::METRICS_FAILURE.fill("share", &percent(row.change_failure_rate)),
+        hand_backs: strings::plural(row.hand_backs, strings::METRICS_HAND_BACK, strings::METRICS_HAND_BACKS).fill("count", &count(row.hand_backs)),
+        reasons: row.hand_back_reasons.iter().map(|(reason, n)| strings::METRICS_REASON.fill_all(&[("count", &count(*n)), ("reason", reason)])).collect(),
+        left_out: (row.left_out > 0)
+            .then(|| strings::plural(row.left_out, strings::METRICS_LEFT_OUT_ONE, strings::METRICS_LEFT_OUT).fill("count", &count(row.left_out))),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +133,7 @@ impl OverviewVm {
                 })
                 .collect(),
             check: overview.check.iter().map(row_vm).collect(),
+            metrics: overview.metrics.iter().rev().take(MONTHS_SHOWN).map(month_of).collect(),
             waiting: overview
                 .waiting
                 .iter()
@@ -151,6 +192,33 @@ mod tests {
                 ("TOOLS-2", "TOOLS-2", "#/issue/TOOLS-2", "tools", "completed 2024-02-29 12:33 UTC"),
             ]
         );
+    }
+
+    #[test]
+    fn the_months_are_newest_first_and_worded_with_their_units() {
+        let vm = OverviewVm::from_api(&sample::overview());
+        let months: Vec<_> = vm.metrics.iter().map(|m| m.month.as_str()).collect();
+        assert_eq!(months, ["2024-02", "2024-01"]);
+        let m = &vm.metrics[0];
+        assert_eq!(m.requests, "4 requests");
+        assert_eq!(m.lead, "Lead time: median 2 h 00 min, 90th percentile 25 h 00 min");
+        assert_eq!(m.human_wait, "Waiting for a person: 38% of lead time");
+        assert_eq!(m.change_failure, "Changes that failed: 25%");
+        assert_eq!(m.hand_backs, "3 hand-backs");
+        assert_eq!(m.reasons, ["2 x tests do not pass", "1 x no person configured"]);
+        assert_eq!(m.left_out.as_deref(), Some("2 work items left out: their history could not be read."));
+        let one = &vm.metrics[1];
+        assert_eq!((one.requests.as_str(), one.hand_backs.as_str(), one.left_out.clone()), ("1 request", "0 hand-backs", None));
+    }
+
+    #[test]
+    fn only_the_latest_months_are_shown() {
+        let mut o = sample::overview();
+        let template = o.metrics[0].clone();
+        o.metrics = (1..=9).map(|n| kiln_api::MetricsRow { month: format!("2024-{n:02}"), ..template.clone() }).collect();
+        let vm = OverviewVm::from_api(&o);
+        assert_eq!(vm.metrics.len(), 6);
+        assert_eq!((vm.metrics[0].month.as_str(), vm.metrics[5].month.as_str()), ("2024-09", "2024-04"));
     }
 
     #[test]

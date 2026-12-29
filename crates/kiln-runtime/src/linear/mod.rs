@@ -208,6 +208,59 @@ impl TeamLister for LinearClient {
     }
 }
 
+impl kiln_core::tracker::TeamFactsLister for LinearClient {
+    fn list_team_facts(&self, team: &str) -> Result<Vec<kiln_core::tracker::TeamWorkItemFacts>, SourceError> {
+        let query = format!(
+            "query($team: String!, $after: String) {{ \
+             issues(first: {PAGE}, after: $after, includeArchived: true, filter: {{ team: {{ name: {{ eq: $team }} }} }}) {{ \
+             nodes {{ identifier createdAt completedAt state {{ type }} labels {{ nodes {{ name }} }} \
+             relations(first: {PAGE}) {{ nodes {{ relatedIssue {{ identifier }} }} pageInfo {{ hasNextPage }} }} \
+             inverseRelations(first: {PAGE}) {{ nodes {{ issue {{ identifier }} }} pageInfo {{ hasNextPage }} }} }} \
+             pageInfo {{ hasNextPage endCursor }} }} }}"
+        );
+        let mut items = Vec::new();
+        let mut after: Option<String> = None;
+        for pages in 1.. {
+            let data = self.query(&query, json!({ "team": team, "after": after }))?;
+            let page = data.get("issues").ok_or_else(|| missing("issues"))?;
+            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))? {
+                items.push(facts_of(node)?);
+            }
+            match next_cursor(page, after.as_deref(), pages)? {
+                Some(c) => after = Some(c),
+                None => break,
+            }
+        }
+        Ok(items)
+    }
+}
+
+/// One work item's facts. Relations beyond a page are an error: a shorter list would hide a failure.
+fn facts_of(node: &Value) -> Result<kiln_core::tracker::TeamWorkItemFacts, SourceError> {
+    let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string);
+    let identifier = text("/identifier").ok_or_else(|| missing("issue identifier"))?;
+    let mut related_to = Vec::new();
+    for (field, far) in [("relations", "relatedIssue"), ("inverseRelations", "issue")] {
+        let page = node.get(field).ok_or_else(|| missing(&format!("{identifier} {field}")))?;
+        if page.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool) != Some(false) {
+            return Err(SourceError::Malformed(format!("{identifier} has more {field} than one page, which are not read")));
+        }
+        for relation in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing(&format!("{identifier} {field}.nodes")))? {
+            let other =
+                relation.pointer(&format!("/{far}/identifier")).and_then(Value::as_str).ok_or_else(|| missing(&format!("{identifier} relation {far}")))?;
+            related_to.push(other.to_string());
+        }
+    }
+    Ok(kiln_core::tracker::TeamWorkItemFacts {
+        created_at: parse_time(&text("/createdAt").ok_or_else(|| missing(&format!("{identifier} createdAt")))?)?,
+        completed_at: text("/completedAt").map(|t| parse_time(&t)).transpose()?,
+        cancelled: text("/state/type").as_deref() == Some("canceled"),
+        labels: label_names(node),
+        related_to,
+        identifier,
+    })
+}
+
 const TEXT_FIELDS: &str = "id identifier title state { name } description labels { nodes { name } }";
 
 impl LinearClient {
@@ -616,6 +669,63 @@ mod tests {
                 TeamIssue { identifier: "CLM-2".into(), title: "B".into(), state: "Proposed".into(), project: None },
             ]
         );
+    }
+
+    fn facts_page(nodes: Value) -> (u16, String) {
+        (200, json!({"data": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": false, "endCursor": null}}}}).to_string())
+    }
+
+    #[test]
+    fn team_facts_read_creation_completion_cancellation_labels_and_relations_both_ways() {
+        use kiln_core::tracker::{TeamFactsLister, TeamWorkItemFacts};
+        let url = serve(|_, req| {
+            let query = req["query"].as_str().unwrap();
+            for part in ["createdAt", "completedAt", "state { type }", "relations(first", "inverseRelations(first", "includeArchived: true"] {
+                assert!(query.contains(part), "{part}");
+            }
+            facts_page(json!([
+                {"identifier": "CLM-1", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": "2026-12-02T10:00:00.000Z", "state": {"type": "completed"},
+                 "labels": {"nodes": [{"name": "Bug"}]},
+                 "relations": {"nodes": [{"relatedIssue": {"identifier": "CLM-2"}}], "pageInfo": {"hasNextPage": false}},
+                 "inverseRelations": {"nodes": [{"issue": {"identifier": "CLM-3"}}], "pageInfo": {"hasNextPage": false}}},
+                {"identifier": "CLM-2", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "canceled"}, "labels": {"nodes": []},
+                 "relations": {"nodes": [], "pageInfo": {"hasNextPage": false}}, "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": false}}}
+            ]))
+        });
+        let got = client(url).list_team_facts("Cityloom").unwrap();
+        assert_eq!(
+            got,
+            [
+                TeamWorkItemFacts {
+                    identifier: "CLM-1".into(),
+                    created_at: 1_796_119_200_000,
+                    completed_at: Some(1_796_205_600_000),
+                    cancelled: false,
+                    labels: vec!["Bug".into()],
+                    related_to: vec!["CLM-2".into(), "CLM-3".into()],
+                },
+                TeamWorkItemFacts {
+                    identifier: "CLM-2".into(),
+                    created_at: 1_796_119_200_000,
+                    completed_at: None,
+                    cancelled: true,
+                    labels: vec![],
+                    related_to: vec![]
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn team_facts_fail_when_a_work_item_has_more_relations_than_a_page() {
+        use kiln_core::tracker::TeamFactsLister;
+        let url = serve(|_, _| {
+            facts_page(
+                json!([{"identifier": "CLM-1", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "started"}, "labels": {"nodes": []},
+                "relations": {"nodes": [], "pageInfo": {"hasNextPage": true}}, "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": false}}}]),
+            )
+        });
+        assert!(matches!(client(url).list_team_facts("Cityloom"), Err(SourceError::Malformed(_))));
     }
 
     #[test]

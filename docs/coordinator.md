@@ -446,6 +446,36 @@ Unproven until the first live pass: `issues(includeArchived: true)` returning ar
 cancelled proposals in the duplicate check; `claude --json-schema` accepting the ideate schema; the Linear `projectId` on
 issue creation; the `Proposed` state lookup against a real team. Run `--dry-run`, then `--max 1`, watched.
 
+## Measuring the line: `kiln-runtime metrics`
+
+```sh
+kiln-runtime metrics --config kiln.toml [--root <repository>]
+```
+
+Reads the team's work items and each one's state and label history from Linear, prints a table per month and stores the
+figures in `metrics_months` (one row per repository and month, replaced on every run) in Kiln's database, where the
+workbench's overview card "Delivery" reads them. It reads the tracker only and writes nothing else; it takes no lock and
+can be run at any time, also over past work before any switch is turned on, which is how the baseline is found. Exit 0
+when it finished, 1 when a read or the store failed, 2 when it was refused (configuration, token) or misused.
+
+- **Lead time**: from the work item's creation to its last move to Done (a reopened work item counts to its last Done), in
+  the UTC month it ended in. Cancelled work items are left out. The table gives the median and the 90th percentile.
+- **Human wait**: time in `Plan Review`, `In Review` and `Handed Back` as a share of lead time. Past work, which never had
+  `Plan Review` or `Handed Back`, counts the time in `In Review` plus the time a wait label was on.
+- **Change failure**: the share of requests that are in a batch whose deploy failed (a trusted `handed back (deploy)`
+  record), are related to the fix filed for such a batch (its `deploy-fix` record), or have a valid bug related to them
+  created within 7 days after they were done. A valid bug carries the label `linear.labels.bug` of the factory's
+  `config.json` and is not Cancelled. The key is optional: without it no work item is a valid bug (the other two signals
+  still count). Add `"bug": "Bug"` under `linear.labels` to turn it on.
+- **Hand-backs**: moves into `Handed Back`, by month of the move, each with the first line of the trusted `handed back`
+  record nearest to it, or `no reason recorded`.
+- **Left out**: a work item that ended in the month but whose history could not be read is counted under "Left out" and
+  does not enter any figure; the run exits 1 and names each on stderr.
+
+The workbench never reaches the tracker, so its card shows what the last run stored; an older database without the table
+shows "No figures yet". The run reads the history of every work item that is not Cancelled, one request each: expect it
+to take a while on a large team.
+
 ## Running the merge loop
 
 `kiln-runtime merge once [--dry-run] --config <kiln.toml> [--root <repository>]` runs one pass of the merge loop (the

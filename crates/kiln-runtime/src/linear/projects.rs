@@ -87,6 +87,7 @@ mod tests {
             needs_review_label: "S-needs-review".to_string(),
             needs_setup_label: "S-needs-setup".to_string(),
             deploy_failed_label: "S-deploy-failed".to_string(),
+            bug_label: None,
             projects,
             products: vec![],
             workspace: None,

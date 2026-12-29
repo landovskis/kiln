@@ -66,12 +66,51 @@ mod tests {
             check: vec![],
             no_action: vec![],
             completed: vec![],
+            metrics: vec![],
             unlisted_issues: 4,
         })
         .unwrap();
         v.as_object_mut().unwrap().remove("unlisted_issues");
         let back: Overview = serde_json::from_value(v).unwrap();
         assert_eq!(back.unlisted_issues, 0);
+    }
+
+    fn metrics_row() -> MetricsRow {
+        MetricsRow {
+            month: "2026-12".into(),
+            requests: 4,
+            lead_median_s: 7200,
+            lead_p90_s: 90_000,
+            human_wait_share: 0.25,
+            change_failure_rate: 0.5,
+            hand_backs: 3,
+            hand_back_reasons: vec![("tests fail".into(), 2), ("no person configured".into(), 1)],
+            left_out: 1,
+        }
+    }
+
+    #[test]
+    fn an_overview_without_metrics_parses_as_empty() {
+        let mut v = serde_json::to_value(Overview {
+            fresh: fresh_sample(),
+            projects: vec![],
+            limits: limits(),
+            waiting: vec![],
+            check: vec![],
+            no_action: vec![],
+            completed: vec![],
+            metrics: vec![metrics_row()],
+            unlisted_issues: 0,
+        })
+        .unwrap();
+        v.as_object_mut().unwrap().remove("metrics");
+        let back: Overview = serde_json::from_value(v).unwrap();
+        assert_eq!(back.metrics, vec![]);
+    }
+
+    #[test]
+    fn a_metrics_row_round_trips_through_json() {
+        round_trips(metrics_row());
     }
 
     #[test]
@@ -84,6 +123,7 @@ mod tests {
             check: vec![],
             no_action: vec![],
             completed: vec![CompletedRow { key: "CLM-4".into(), project: "cityloom".into(), title: None, at: 7 }],
+            metrics: vec![],
             unlisted_issues: 0,
         })
         .unwrap();
@@ -110,6 +150,7 @@ mod tests {
             check: vec![row()],
             no_action: vec![row()],
             completed: vec![CompletedRow { key: "CLM-4".into(), project: "cityloom".into(), title: None, at: 7 }],
+            metrics: vec![metrics_row()],
             unlisted_issues: 2,
         });
         let summary = RunSummary {

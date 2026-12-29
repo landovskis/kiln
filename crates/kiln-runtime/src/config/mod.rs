@@ -84,6 +84,8 @@ pub struct Config {
     pub needs_setup_label: String,
     /// `linear.labels.deployFailed`.
     pub deploy_failed_label: String,
+    /// `linear.labels.bug`: the label of a bug, which `metrics` counts as a failed change; `None` when not configured.
+    pub bug_label: Option<String>,
     pub projects: Vec<ProjectConfig>,
     /// The `[[products]]`: their teams' projects are added to `projects` by `team_projects::resolve`, not by `load`.
     pub products: Vec<ProductConfig>,
@@ -1587,6 +1589,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     }
     let (needs_review_label, needs_setup_label) = (wait_labels[0].clone(), wait_labels[1].clone());
     let feasible_label = text(f, "linear.labels.feasible", &mut problems);
+    let bug_label = optional_text(f, "linear.labels.bug", &mut problems);
     let repo = text(f, "github.repo", &mut problems);
     let worktrees = text(f, "worktrees", &mut problems);
     let caps_in_flight = count(f, "caps.inFlight", &mut problems);
@@ -1734,6 +1737,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         needs_review_label,
         needs_setup_label,
         deploy_failed_label,
+        bug_label,
         projects,
         products,
         workspace,
@@ -2309,6 +2313,21 @@ mod tests {
         let cfg = load(dir.path(), &toml).expect("loads");
         assert_eq!(cfg.place.plan_review.as_deref(), Some("Plan Review"));
         assert_eq!(cfg.place.handed_back.as_deref(), Some("Handed Back"));
+    }
+
+    #[test]
+    fn the_bug_label_is_optional_and_read_when_present() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        assert_eq!(load(dir.path(), &toml).expect("loads").bug_label, None);
+
+        let factory = factory_of(dir.path()).join("config.json");
+        fs::write(&factory, FIXTURE.replace("\"blocked\": \"blocked\"", "\"blocked\": \"blocked\", \"bug\": \"Bug\"")).unwrap();
+        assert_eq!(load(dir.path(), &toml).expect("loads").bug_label.as_deref(), Some("Bug"));
+
+        fs::write(&factory, FIXTURE.replace("\"blocked\": \"blocked\"", "\"blocked\": \"blocked\", \"bug\": \" \"")).unwrap();
+        let problems = load(dir.path(), &toml).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("linear.labels.bug")), "{problems:?}");
     }
 
     #[test]
