@@ -867,8 +867,8 @@ impl Gates for World {
 impl Capturer for World {
     fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
         self.call("capture");
-        // The code flow's capture runs in the app sandbox, which makes its own database: it is given none.
-        assert_eq!(req.database_url, if req.flow == Flow::Code { "" } else { "postgres://issue7" });
+        // Only the docs flow's capture runs on the host: the app sandbox makes its own database, and the tests flow runs nothing.
+        assert_eq!(req.database_url, if req.flow == Flow::Docs { "postgres://issue7" } else { "" });
         assert!(req.gate_report.contains("PASS "));
         self.capture_seen.borrow_mut().push((req.flow, req.database_url.to_string(), req.gate_report.to_string()));
         if let Some(canned) = self.s.borrow_mut().captures.pop_front() {

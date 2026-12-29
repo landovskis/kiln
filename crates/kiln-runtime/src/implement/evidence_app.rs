@@ -398,7 +398,7 @@ impl AppCapturer<'_> {
     }
 
     fn in_sandbox(&self, req: &CaptureReq, dir: &Path) -> Result<Captured, CaptureError> {
-        let plan = plan_capture(Flow::Code, &self.changed_with_pages(req).map_err(gap)?, &Facts::new(), &[], req.port, dir);
+        let plan = plan_capture(Flow::Code, &self.changed_with_pages(req).map_err(gap)?, &Facts::new(), req.port, dir);
         let gaps: Vec<&str> = plan.captures.iter().filter_map(|c| if let Capture::Gap(why) = c { Some(why.as_str()) } else { None }).collect();
         if !gaps.is_empty() {
             return Err(gap(gaps.join("; ")));
@@ -411,10 +411,7 @@ impl AppCapturer<'_> {
         let report = report_file(&plan).ok_or_else(|| gap("the plan has no gate report"))?;
         if shots.is_empty() {
             // Nothing a person sees: the gate reports alone, and no app job.
-            write_new(&dir.join(&report), req.gate_report.as_bytes()).map_err(|g| gap(g.0))?;
-            sweep(dir, &self.secrets).map_err(|g| gap(g.0))?;
-            let shot = Shot { n: 1, caption, file: report, text: Some(req.gate_report.chars().take(TEXT_SHOWN).collect()) };
-            return Ok(Captured { dir: dir.to_path_buf(), shots: vec![shot], skipped: plan.skipped });
+            return report_alone(req, dir, &self.secrets, plan);
         }
         let mut command: Vec<String> = ["sh", APP_SCRIPT, &req.port.to_string()].map(String::from).to_vec();
         for shot in &shots {
@@ -480,6 +477,29 @@ impl AppCapturer<'_> {
     }
 }
 
+/// The evidence that is the gate's report and nothing else, written and scanned like any other.
+fn report_alone(req: &CaptureReq, dir: &Path, secrets: &[String], plan: Plan) -> Result<Captured, CaptureError> {
+    let file = report_file(&plan).ok_or_else(|| gap("the plan has no gate report"))?;
+    write_new(&dir.join(&file), req.gate_report.as_bytes()).map_err(|g| gap(g.0))?;
+    sweep(dir, secrets).map_err(|g| gap(g.0))?;
+    let shot = Shot { n: 1, caption: plan_caption(&plan), file, text: Some(req.gate_report.chars().take(TEXT_SHOWN).collect()) };
+    Ok(Captured { dir: dir.to_path_buf(), shots: vec![shot], skipped: plan.skipped })
+}
+
+/// The tests flow's evidence: the tests gate's report. The gate has run each new test alone, in its sandbox, and nothing of the
+/// branch runs again to show it: this holds no shell, no sandbox and no database, so it cannot.
+pub struct ReportCapturer<'a> {
+    pub gate: &'a GateCmd,
+    pub secrets: Vec<String>,
+}
+
+impl Capturer for ReportCapturer<'_> {
+    fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
+        let dir = evidence::new_evidence_dir(self.gate, req.issue, req.dir).map_err(|g| gap(g.0))?;
+        report_alone(req, &dir, &self.secrets, plan_capture(Flow::Tests, req.changed, &Facts::new(), req.port, &dir))
+    }
+}
+
 fn report_file(plan: &Plan) -> Option<String> {
     plan.captures.iter().find_map(|c| if let Capture::Text { file, source: TextSource::GateReport, .. } = c { Some(file.clone()) } else { None })
 }
@@ -491,15 +511,21 @@ fn plan_caption(plan: &Plan) -> String {
         .unwrap_or_default()
 }
 
-/// The pass's one `Capturer`: the code flow's evidence is the app sandbox's, every other flow's is the host's.
+/// The pass's one `Capturer`: the code flow's evidence is the app sandbox's, the tests flow's is the gate's report, and only the
+/// docs flow's, whose branch holds no code, is captured on the host.
 pub struct RoutedCapturer<'a> {
     pub host: &'a dyn Capturer,
     pub app: &'a dyn Capturer,
+    pub report: &'a dyn Capturer,
 }
 
 impl Capturer for RoutedCapturer<'_> {
     fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
-        if req.flow == Flow::Code { self.app.capture(req) } else { self.host.capture(req) }
+        match req.flow {
+            Flow::Code => self.app.capture(req),
+            Flow::Tests => self.report.capture(req),
+            Flow::Docs => self.host.capture(req),
+        }
     }
 }
 
@@ -867,7 +893,7 @@ mod tests {
     #[test]
     fn plan_capture_plans_the_code_flow_with_this_plan() {
         let changed = paths(&["web/map.html"]);
-        let plan = plan_capture(Flow::Code, &changed, &Facts::new(), &[], 20007, Path::new("/e"));
+        let plan = plan_capture(Flow::Code, &changed, &Facts::new(), 20007, Path::new("/e"));
         assert_eq!(plan, plan_code(&changed, 20007, Path::new("/e")));
     }
 
@@ -1051,7 +1077,7 @@ mod tests {
     }
 
     #[test]
-    fn the_routed_capturer_sends_the_code_flow_to_the_app_sandbox_and_the_rest_to_the_host() {
+    fn the_routed_capturer_sends_only_the_docs_flow_to_the_host() {
         struct Named(&'static str, RefCell<Vec<&'static str>>);
         impl Capturer for Named {
             fn capture(&self, _: &CaptureReq) -> Result<Captured, CaptureError> {
@@ -1059,15 +1085,87 @@ mod tests {
                 Err(CaptureError::Busy)
             }
         }
-        let (host, app) = (Named("host", RefCell::default()), Named("app", RefCell::default()));
-        let w = world();
-        let changed = paths(&[]);
-        let routed = RoutedCapturer { host: &host, app: &app };
-        for flow in [Flow::Docs, Flow::Tests, Flow::Code] {
-            let mut r = req(&w, &changed, "r");
-            r.flow = flow;
-            let _ = routed.capture(&r);
+        /// The branch's code would run where this is called: the host, with its network and its home.
+        struct Never;
+        impl Capturer for Never {
+            fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
+                panic!("the {:?} flow reached a capturer that runs commands", req.flow)
+            }
         }
-        assert_eq!((host.1.borrow().len(), app.1.borrow().clone()), (2, vec!["app"]));
+        let w = world();
+        let changed = paths(&["crates/x/src/lib.rs"]);
+        let at = |flow| {
+            let mut r = req(&w, &changed, "PASS tests gate\n  new test: //crates/x:unit::a::b");
+            r.flow = flow;
+            r
+        };
+        let app = Named("app", RefCell::default());
+        let routed = RoutedCapturer { host: &Never, app: &app, report: &Never };
+        let _ = routed.capture(&at(Flow::Code));
+        assert_eq!(*app.1.borrow(), ["app"]);
+        let host = Named("host", RefCell::default());
+        let routed = RoutedCapturer { host: &host, app: &Never, report: &Never };
+        let _ = routed.capture(&at(Flow::Docs));
+        assert_eq!(*host.1.borrow(), ["host"]);
+        let report = ReportCapturer { gate: &w.gate, secrets: vec![] };
+        let routed = RoutedCapturer { host: &Never, app: &Never, report: &report };
+        let captured = routed.capture(&at(Flow::Tests)).unwrap();
+        assert_eq!(captured.shots.len(), 1, "{:?}", captured.shots);
+        let shown = std::fs::read_to_string(captured.dir.join(&captured.shots[0].file)).unwrap();
+        assert_eq!(shown, "PASS tests gate\n  new test: //crates/x:unit::a::b");
+    }
+
+    #[test]
+    fn a_secret_in_the_tests_gates_report_is_a_gap_and_the_file_is_deleted() {
+        let w = world();
+        let report = format!("PASS tests gate\n  new test: //crates/x:unit::a::b\n  {TOKEN}");
+        let mut r = req(&w, &[], &report);
+        r.flow = Flow::Tests;
+        let Err(CaptureError::Gap(why)) = (ReportCapturer { gate: &w.gate, secrets: vec![] }).capture(&r) else { panic!("published") };
+        assert!(why.contains("a GitHub token") && !why.contains(TOKEN), "{why}");
+        assert!(!w.gate.scratch_dir.join("clm-7/evidence-1/01-gate-report.txt").exists());
+    }
+
+    #[test]
+    fn every_new_test_of_a_long_report_is_in_the_evidence() {
+        let w = world();
+        let report = format!("PASS tests gate\n{}", (0..60).map(|n| format!("  new test: //crates/x:unit::a::t{n}\n")).collect::<String>());
+        let mut r = req(&w, &[], &report);
+        r.flow = Flow::Tests;
+        let captured = ReportCapturer { gate: &w.gate, secrets: vec![] }.capture(&r).unwrap();
+        assert_eq!(std::fs::read_to_string(captured.dir.join(&captured.shots[0].file)).unwrap(), report);
+    }
+
+    /// A shell and a spawner that nothing may reach.
+    struct NoHost;
+    impl crate::shared::shell::Shell for NoHost {
+        fn run(&self, cmd: &crate::shared::shell::Cmd) -> crate::shared::shell::CmdOut {
+            panic!("the host ran {} {:?}", cmd.program, cmd.args)
+        }
+    }
+    impl crate::shared::bgstep::Spawner for NoHost {
+        fn spawn(&self, wrapper: &crate::shared::shell::Cmd, _: std::fs::File, _: std::fs::File) -> Result<u32, String> {
+            panic!("the host started {}", wrapper.program)
+        }
+    }
+
+    #[test]
+    fn the_host_capturer_runs_nothing_for_a_flow_whose_branch_holds_code() {
+        let w = world();
+        let env = evidence::Env {
+            shell: &NoHost,
+            spawner: &NoHost,
+            answers: &|_| panic!("the host was asked for an address"),
+            parent_env: vec![],
+            secrets: vec![],
+            timing: evidence::Timing::default(),
+        };
+        let host = crate::implement::real::HostCapturer { gate: &w.gate, env: &env, store: &w.store, heavy_limit: 5 };
+        for flow in [Flow::Tests, Flow::Code] {
+            let mut r = req(&w, &[], "PASS tests gate\n  new test: //crates/x:unit::a::b");
+            r.flow = flow;
+            let Err(CaptureError::Gap(why)) = host.capture(&r) else { panic!("{flow:?} was captured on the host") };
+            assert!(why.contains("only the docs flow"), "{why}");
+        }
     }
 }

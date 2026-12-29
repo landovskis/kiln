@@ -301,6 +301,16 @@ fn after_a_rebase_the_gate_runs_with_proved() {
 }
 
 #[test]
+fn a_refused_tests_gate_never_sets_the_workspace_up_again_on_the_host() {
+    // `just setup` there would run the branch's build files on the host (`bazel run`).
+    let rig = tests_rig();
+    rig.w.s.borrow_mut().gates.push_back(gate(GateVerdict::Refused("REFUSED tests gate: the npm packages are missing (`just setup`)".into())));
+    let report = rig.run();
+    assert_eq!((rig.w.called("owe_setup"), report.handed_back), (0, 1), "{report:?}");
+    assert!(handed_back(&rig).contains("just setup"));
+}
+
+#[test]
 fn a_missing_cargo_mutants_in_the_gates_sandbox_goes_to_a_person_with_the_refusal() {
     // Not needs-setup: the gate's cargo-mutants is the sandbox image's, which the refusal's command does not mend, and a
     // refusal of this gate can echo text of the branch (`gates::cmd::needs_setup` reads the faults gate's alone).

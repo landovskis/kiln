@@ -89,6 +89,15 @@ def test_who_judges_a_change_knows_the_tests_flow(name: str) -> None:
     assert "For the **tests** flow" in text
 
 
+def test_the_evidence_check_judges_the_tests_flow_by_the_gates_report_alone() -> None:
+    # Kiln runs no test of the branch for the evidence: it would run on the host, or prove nothing the gate has not.
+    text = prompt("evidence-check.md")
+    flow = next(line for line in text.splitlines() if line.startswith("For the **tests** flow"))
+    assert "own output" not in flow and "from the runs" not in flow
+    assert "`caught:` line" in flow and "`[cut]`" in flow
+    assert "the faults were run at" in flow, "a proof kept over a rebase is no gap"
+
+
 def test_the_reviewer_never_names_a_fault() -> None:
     assert "who must never learn the faults" in prompt("reviewer.md")
 

@@ -925,7 +925,8 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
                     &format!("The {name} gate was refused and needs a tool installed. Install it with: {command}\n{why}"),
                 );
             }
-            if why.contains(if tests { "just setup" } else { "just setup-docs" }) && bump(env, id, SITE_SETUP)? == 1 {
+            // The docs flow's only: the setup of the other flows (`just setup`, a `bazel run`) would build the branch on the host.
+            if !tests && why.contains("just setup-docs") && bump(env, id, SITE_SETUP)? == 1 {
                 env.git.owe_setup(&cx.work, &cx.ws.dir).map_err(|e| End::Failed(format!("the setup cannot be owed: {e}")))?;
                 env.git.ensure_workspace(&cx.work, (env.now)()).map_err(|e| End::Failed(format!("the site could not be set up again: {e:?}")))?;
                 return Ok(Next::Again("the site was set up again".to_string()));
@@ -1190,11 +1191,11 @@ fn capture_and_check(env: &ImplementEnv, cx: &Ctx, path: &Path) -> Result<Result
     let id = cx.id;
     let report = report_of(env, cx).ok_or_else(|| End::Failed(format!("the {} record at the head holds no report to show", cx.gate_name())))?;
     let changed = env.git.changed_files(&cx.ws.dir).map_err(|e| End::Failed(format!("the changed files cannot be read: {e}")))?;
-    // The code flow's capture runs in the app sandbox, which makes its own database: the host's is never asked for.
-    let database_url = if cx.flow == Flow::Code {
-        String::new()
-    } else {
+    // Only the docs flow's capture runs on the host. The app sandbox makes its own database, and the tests flow's capture runs nothing.
+    let database_url = if cx.flow == Flow::Docs {
         env.gates.database_url(id, cx.ws.port).map_err(|e| End::Failed(format!("the issue's database cannot be had: {e}")))?
+    } else {
+        String::new()
     };
     interrupted(env)?;
     let req = CaptureReq {

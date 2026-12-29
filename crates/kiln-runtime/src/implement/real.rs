@@ -30,7 +30,7 @@ use crate::gates::cmd_sandbox::Steps;
 use crate::gates::sandbox::CLONE;
 use crate::git::host::GitHost;
 use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
-use crate::implement::evidence::{self, Env as EvidenceEnv, NewTest, Request as EvidenceRequest, plan_capture, read_page_facts};
+use crate::implement::evidence::{self, Env as EvidenceEnv, Request as EvidenceRequest, plan_capture, read_page_facts};
 use crate::implement::hooks;
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle, keep_bundle};
 use crate::implement::pass::{
@@ -621,32 +621,12 @@ impl WorkGit for HostWork<'_> {
 
 // --------------------------------------------------------------------------------------------------------- evidence
 
-/// The evidence capture: a heavy lease held for the capture itself, so the limit on heavy steps counts it.
+/// The docs flow's evidence capture, which builds and serves the site on the host: a heavy lease held for the capture itself, so the limit on heavy steps counts it.
 pub struct HostCapturer<'a> {
     pub gate: &'a GateCmd,
     pub env: &'a EvidenceEnv<'a>,
     pub store: &'a Store,
     pub heavy_limit: u32,
-}
-
-/// The most new tests whose own run is captured: each is a `bazel test` of its own.
-const MAX_NEW_TESTS: usize = 20;
-
-/// The new Rust tests the tests gate's report names (`  new test: <name>`), for the capture to run each one by itself: the
-/// evidence is the gate report and each new test's own output. A browser test is named `<spec>::<title path>::<project>`, which
-/// carries no line, so it is left out until the report does. A Rust test is `<label>::<path>`, which the plan checks.
-fn new_rust_tests(flow: Flow, gate_report: &str) -> Vec<NewTest> {
-    if flow != Flow::Tests {
-        return Vec::new();
-    }
-    gate_report
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("new test: "))
-        .map(str::trim)
-        .filter(|name| name.starts_with("//") && !name.contains(char::is_whitespace))
-        .take(MAX_NEW_TESTS)
-        .map(|name| NewTest::Rust { name: name.to_string() })
-        .collect()
 }
 
 fn shot_of(step: &evidence::Step, dir: &Path) -> Shot {
@@ -658,6 +638,10 @@ fn shot_of(step: &evidence::Step, dir: &Path) -> Shot {
 impl Capturer for HostCapturer<'_> {
     fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
         let gap = |why: String| CaptureError::Gap(why);
+        // The host has the network and the user's home: no flow whose branch holds code is captured on it, whoever asks.
+        if req.flow != Flow::Docs {
+            return Err(gap("the host captures only the docs flow: a branch with code runs in sandboxes".to_string()));
+        }
         match self.store.running_heavy(req.now) {
             Ok(running) if running >= self.heavy_limit => return Err(CaptureError::Busy),
             Ok(_) => {}
@@ -686,7 +670,7 @@ impl HostCapturer<'_> {
         let dir = evidence::new_evidence_dir(self.gate, req.issue, req.dir).map_err(|g| gap(g.0))?;
         // Only paths that exist at the head, with what their pages say: a deleted path is no evidence.
         let facts = read_page_facts(req.dir, req.changed);
-        let plan = plan_capture(req.flow, req.changed, &facts, &new_rust_tests(req.flow, req.gate_report), req.port, &dir);
+        let plan = plan_capture(req.flow, req.changed, &facts, req.port, &dir);
         let request = EvidenceRequest { issue: req.issue, worktree: req.dir, dir: &dir, gate_report: req.gate_report, database_url: Some(req.database_url) };
         let steps = evidence::run_capture(self.env, &request, &plan.captures).map_err(|g| gap(g.0))?;
         Ok(Captured { shots: steps.iter().map(|s| shot_of(s, &dir)).collect(), dir, skipped: plan.skipped })
@@ -1052,28 +1036,6 @@ mod tests {
         assert_eq!((job.export_from.as_deref(), job.max_bundle_bytes), (Some(head.as_str()), 4096));
         assert_eq!(job.secrets, &secrets[..]);
         assert!(job.files.is_empty());
-    }
-
-    #[test]
-    fn the_tests_flows_capture_runs_each_new_rust_test_the_gate_report_names() {
-        let report = "tests gate: PASS\n  new test: //crates/x:unit::a::b\n  new test: street.spec.ts::draws > a street::chromium\n  new test: --help\n  new test: //bazel:all-x::c::other\nfaults: x\n";
-        let tests = new_rust_tests(Flow::Tests, report);
-        assert_eq!(tests, [NewTest::Rust { name: "//crates/x:unit::a::b".into() }, NewTest::Rust { name: "//bazel:all-x::c::other".into() }]);
-        // The docs flow has none, whatever the report says.
-        assert!(new_rust_tests(Flow::Docs, report).is_empty());
-        // The plan runs each of them exactly, after the gate report itself.
-        let dir = tempfile::tempdir().unwrap();
-        let plan = plan_capture(Flow::Tests, &[], &read_page_facts(dir.path(), &[]), &tests, 20007, dir.path());
-        let runs: Vec<&Vec<String>> = plan
-            .captures
-            .iter()
-            .filter_map(|c| match c {
-                evidence::Capture::Run { spec, .. } => Some(&spec.args),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(runs.len(), 2, "{:?}", plan.captures);
-        assert_eq!(runs[0], &["test", "//crates/x:unit", "--test_arg=a::b", "--test_arg=--exact", "--test_output=all"]);
     }
 
     #[test]
