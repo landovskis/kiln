@@ -27,21 +27,22 @@ pub struct GateFaults<'a> {
 }
 
 impl FaultsCheck for GateFaults<'_> {
-    fn check(&self, plan: &str, browser: bool) -> FaultsOutcome {
+    /// `browser` is not passed on: the Bazel proof cannot run browser tests, and the plan check refuses such plans first.
+    fn check(&self, plan: &str, _browser: bool) -> FaultsOutcome {
         let file = match write_plan(&self.scratch, plan) {
             Ok(file) => file,
             Err(why) => return FaultsOutcome::Unavailable(why),
         };
-        let outcome = self.run_gate(&file, browser);
+        let outcome = self.run_gate(&file);
         let _ = std::fs::remove_file(&file);
         outcome
     }
 }
 
 impl GateFaults<'_> {
-    fn run_gate(&self, file: &Path, browser: bool) -> FaultsOutcome {
+    fn run_gate(&self, file: &Path) -> FaultsOutcome {
         let clone = self.clone.to_string_lossy().to_string();
-        let mut args = vec![
+        let args = vec![
             factory_script(&self.factory, "gate.py"),
             "faults".to_string(),
             // The clone is the main checkout here: it holds no branch.
@@ -52,9 +53,6 @@ impl GateFaults<'_> {
             "--faults".to_string(),
             file.to_string_lossy().to_string(),
         ];
-        if browser {
-            args.push("--browser".to_string());
-        }
         match self.runner.run("python3", &args, None, FAULTS_TIMEOUT) {
             Ok(out) => match out.status {
                 0 => FaultsOutcome::Passed,
@@ -92,13 +90,17 @@ fn write_plan(scratch: &Path, plan: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// For the one refusal that means "install cargo-mutants": its backticked command, if that is an install of
-/// cargo-mutants, else the documented one. Any other refusal, or text that is not a refusal, is `None`.
+/// For the refusal that means "install cargo-mutants" (it is not where the gate looks, or it cannot list): the backticked
+/// install command the gate names, if that is an install of cargo-mutants, else the documented one. A refusal that names no
+/// such command and does not say cargo-mutants "is not at" somewhere, or text that is not a refusal, is `None`.
 pub(crate) fn setup_command(stdout: &str) -> Option<String> {
-    if !(stdout.contains("REFUSED") && stdout.contains("cargo-mutants") && stdout.contains("is not at")) {
+    if !(stdout.contains("REFUSED") && stdout.contains("cargo-mutants")) {
         return None;
     }
     let quoted = stdout.split('`').skip(1).step_by(2).map(str::trim).find(|c| c.starts_with("cargo install cargo-mutants ") && !c.contains('\n'));
+    if quoted.is_none() && !stdout.contains("is not at") {
+        return None;
+    }
     Some(quoted.unwrap_or(DEFAULT_SETUP).to_string())
 }
 
@@ -187,6 +189,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_listing_that_names_the_install_command_is_needs_setup_too() {
+        // gate.py's refusal when `cargo mutants --list` fails says nothing of "is not at".
+        let text = "REFUSED faults gate: `cargo mutants --list` exited 101: is cargo-mutants 27.1.0 installed? in the main checkout, run `cargo install cargo-mutants --version 27.1.0 --locked --root .tools`";
+        assert_eq!(
+            run_with(&Fake::exit(2, text), false),
+            FaultsOutcome::NeedsSetup("cargo install cargo-mutants --version 27.1.0 --locked --root .tools".to_string())
+        );
+        // A configured install command (another root, say) is passed on as it is, not replaced by the default.
+        let other = "REFUSED faults gate: cargo-mutants 27.1.0 is not at /m/x: run `cargo install cargo-mutants --version 27.1.0 --locked --root /opt/t`";
+        assert_eq!(
+            run_with(&Fake::exit(2, other), false),
+            FaultsOutcome::NeedsSetup("cargo install cargo-mutants --version 27.1.0 --locked --root /opt/t".to_string())
+        );
+        // Without that command, a refusal that merely mentions cargo-mutants is still some other refusal.
+        let FaultsOutcome::Unavailable(_) = run_with(&Fake::exit(2, "REFUSED faults gate: cargo-mutants 27.1.0 is odd"), false) else { panic!() };
+    }
+
+    #[test]
     fn another_refusal_is_unavailable() {
         let FaultsOutcome::Unavailable(why) = run_with(&Fake::exit(2, "REFUSED faults gate: a fault is left by a stopped run"), false) else { panic!() };
         assert!(!why.contains("stopped run"));
@@ -206,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_file_is_outside_the_clone_and_browser_adds_the_flag() {
+    fn the_plan_file_is_outside_the_clone_and_browser_adds_no_flag() {
         let dir = tempfile::tempdir().unwrap();
         let clone = dir.path().join("clone");
         let scratch = dir.path().join("scratch");
@@ -233,7 +253,8 @@ mod tests {
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
         let (_, second, _) = &calls[1];
         assert_ne!(second[second.iter().position(|a| a == "--faults").unwrap() + 1], file);
-        assert_eq!(second.last().map(String::as_str), Some("--browser"));
+        assert!(!second.contains(&"--browser".to_string()));
+        assert_eq!(second.len(), 8);
     }
 
     #[test]

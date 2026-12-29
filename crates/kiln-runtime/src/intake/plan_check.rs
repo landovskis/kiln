@@ -196,7 +196,32 @@ pub fn check_plan(flow: Flow, plan: &str) -> Vec<String> {
     for section in &found {
         section_problems(flow, section, &mut problems);
     }
+    if flow == Flow::Tests && (has_browser_test(plan) || found.iter().any(|s| s.heading == "Faults" && names_refused_kind(&s.body))) {
+        problems.push(UNPROVABLE.to_string());
+    }
     problems
+}
+
+/// What the tests flow's proof cannot cover yet: browser tests, and faults in markup or styles.
+const UNPROVABLE: &str = "the tests flow cannot prove browser tests or markup and style faults yet: a person has to take this issue";
+
+/// Whether the `## Faults` json block holds entries of a kind the proof cannot run (`markup`, `css`, whatever their case or
+/// the spaces around them). A kind with an empty list holds no fault and is not one. A block that is not json is not read:
+/// the faults gate reports that.
+fn names_refused_kind(body: &[&str]) -> bool {
+    let json: String = body
+        .iter()
+        .skip_while(|l| !l.trim_start().starts_with("```json"))
+        .skip(1)
+        .take_while(|l| !l.trim_start().starts_with("```"))
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let Ok(serde_json::Value::Object(kinds)) = serde_json::from_str::<serde_json::Value>(&json) else { return false };
+    kinds.iter().any(|(kind, entries)| {
+        let kind = kind.trim();
+        (kind.eq_ignore_ascii_case("markup") || kind.eq_ignore_ascii_case("css")) && !entries.as_array().is_some_and(Vec::is_empty) && !entries.is_null()
+    })
 }
 
 fn section_problems(flow: Flow, section: &Section, problems: &mut Vec<String>) {
@@ -431,6 +456,75 @@ mod tests {
         assert!(!check_plan(Flow::Code, &plan).is_empty());
         let plan = replace(CODE, "## Out of scope\nNothing\n", "##");
         assert!(has(&check_plan(Flow::Code, &plan), "## Out of scope is missing"));
+    }
+
+    const REFUSAL: &str = "the tests flow cannot prove browser tests or markup and style faults yet: a person has to take this issue";
+
+    fn tests_with_faults(json: &str) -> String {
+        replace(TESTS, "{ \"rust\": [] }", json)
+    }
+
+    #[test]
+    fn a_tests_plan_with_a_markup_fault_is_refused() {
+        let plan = tests_with_faults(r#"{ "markup": [{"file": "a.rs", "functions": ["draw"]}] }"#);
+        assert_eq!(check_plan(Flow::Tests, &plan), vec![REFUSAL]);
+    }
+
+    #[test]
+    fn a_tests_plan_with_a_css_fault_is_refused() {
+        let plan = tests_with_faults(r#"{ "css": [{"file": "a.css", "rule": ".a"}] }"#);
+        assert_eq!(check_plan(Flow::Tests, &plan), vec![REFUSAL]);
+    }
+
+    #[test]
+    fn a_tests_plan_with_a_playwright_spec_is_refused() {
+        for item in ["- browser: tests/e2e/street.spec.ts, name", "- model: tests/e2e/street.spec.ts, name", "- Playwright: a spec"] {
+            let plan = replace(TESTS, "- model: a.rs, a_test", item);
+            assert_eq!(check_plan(Flow::Tests, &plan), vec![REFUSAL], "{item}");
+        }
+    }
+
+    #[test]
+    fn a_tests_plan_with_rust_and_ftl_faults_passes() {
+        let plan = tests_with_faults(r#"{ "rust": [{"file": "a.rs", "functions": ["f"]}], "ftl": [{"file": "a.ftl", "messages": ["m"]}] }"#);
+        assert_eq!(check_plan(Flow::Tests, &plan), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_refused_kind_is_found_whatever_its_case_or_spacing() {
+        for key in ["Markup", "CSS", " css ", "Css"] {
+            let plan = tests_with_faults(&format!(r#"{{ "rust": [{{"file": "a.rs", "functions": ["f"]}}], "{key}": [{{"file": "a"}}] }}"#));
+            assert_eq!(check_plan(Flow::Tests, &plan), vec![REFUSAL], "{key}");
+        }
+    }
+
+    #[test]
+    fn a_refused_kind_among_valid_ones_still_refuses_once() {
+        let plan = tests_with_faults(r#"{ "rust": [{"file": "a.rs"}], "ftl": [{"file": "a.ftl"}], "markup": [{"file": "b.rs"}], "css": [{"file": "a.css"}] }"#);
+        let plan = replace(&plan, "- model: a.rs, a_test", "- model: a.rs, a_test\n- browser: tests/e2e/a.spec.ts, x");
+        assert_eq!(check_plan(Flow::Tests, &plan), vec![REFUSAL]);
+    }
+
+    #[test]
+    fn an_empty_refused_kind_proves_nothing_so_it_is_not_refused() {
+        let plan = tests_with_faults(r#"{ "rust": [{"file": "a.rs"}], "markup": [], "css": [] }"#);
+        assert_eq!(check_plan(Flow::Tests, &plan), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_empty_faults_section_is_still_the_old_problem_only() {
+        let plan = replace(TESTS, "```json\n{ \"rust\": [] }\n```\n", "");
+        let problems = check_plan(Flow::Tests, &plan);
+        assert!(has(&problems, "## Faults") && !problems.iter().any(|p| p == REFUSAL), "{problems:?}");
+    }
+
+    #[test]
+    fn other_flows_are_not_refused_for_markup_css_or_browser_tests() {
+        let code = replace(CODE, "- model: a.rs, a_test", "- browser: tests/e2e/a.spec.ts, x\n- model: a.rs, a_test\n- Playwright: markup css");
+        assert_eq!(check_plan(Flow::Code, &code), Vec::<String>::new());
+        // The docs flow has no tests or faults sections to read, but its own text may say anything about them.
+        let docs = replace(DOCS, "A page.", "A page about markup, css and Playwright tests/e2e/.");
+        assert_eq!(check_plan(Flow::Docs, &docs), Vec::<String>::new());
     }
 
     // has_browser_test
