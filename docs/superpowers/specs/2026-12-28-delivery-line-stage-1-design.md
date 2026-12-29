@@ -297,3 +297,31 @@ These were settled without the owner, after a reader's questions; each is marked
 - A deploy-failure stop is cleared by a person (the owner's choice); the fix goes through the whole line.
 - A notified person is a Linear user named by email; an existing assignee is kept and mentioned; reminders stop after three.
 - The metrics definitions (start, end, reopened, valid bug, past work's human wait).
+
+## Amendments after build
+
+2026-12-29. What was built differs from the text above in these ways; the text above is left as it was written.
+
+- **Bisect state is in `merge_bisects` and `merge_bisected`**, not in `merge_batches`, and it is **not rebuilt from the
+  records** if the database is lost: the search is dropped and a red batch is handed back whole. `merge_bisected` lists the
+  integration pull requests a search closed on purpose, so the recovery of a lost red report leaves them alone.
+- **The record is `**Factory · handed back** (<station>)`**, the shape the skills already use, with the reason on the first
+  line of its text, not a new `hand-back` record. A reason is `triage`, `budget`, `no person configured` and so on.
+- **Reminders run in the plan loop's sweep** (and in `kiln-runtime notify once`), so the plan loop must be on for them, and
+  so is the release of a hand-back's labels. CityLoom has the plan loop off today.
+- **Emails are resolved to Linear users on first use**, not when the settings are checked: a wrong email shows as a failed
+  notification. The settings check covers only that the configured states exist in the team.
+- **The change failure rate is over requests**, not batches as the PRD defines it. Whether the target is set against requests
+  or batches is an open decision of the owner (PRD Q1).
+- **A fix work item moved to another team is not detected**; one that is Cancelled, closed by hand or deleted leaves its
+  batch for a person.
+- **After a failed Deploy job, `main`'s newest Postsubmit run is red**, and the merge loop and the integrate runbook refuse to
+  merge on a red `main`, so the fix cannot merge without a hand step (merge it by hand, or re-run the workflow if the failure
+  was transient). Not built: accept a red newest run only if its head sha is the failed batch's merge sha, every merged
+  undeployed work item has a `deploy-fix` record naming an open fix, and the dispatch holds only that fix's pull request.
+- **Stage 1 has no re-plan path.** A person who moves a work item from `Plan Review` to the intake state gets the same plan
+  back in `Plan Review` with a new notification; to change a plan they edit the issue or hand the work item back. Kiln's own
+  user never approves a plan, so the Linear key must belong to a dedicated Kiln user.
+- **Off switches were added** for the new behaviour of the live loops: `[merge] bisect_max_runs = 0` and `[deploy]
+  file_fix = false`. Unknown keys in `[merge]`, `[deploy]`, `[plan]`, `[notify]` and `[budget]` are refused; `[intake]` and
+  `[implement]` keys are still not checked.

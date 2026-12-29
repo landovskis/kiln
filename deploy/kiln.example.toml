@@ -105,8 +105,9 @@ paused = false
 # How long after a merge its deploy may take to appear and finish, in minutes (1 or more). Past it the deploy has failed:
 # the batch is handed back and one Urgent fix work item is filed for it. Default 120.
 # timeout_minutes = 120
-# Whether a failed deploy files an Urgent fix work item and a Done fix closes its batch. Default true. false is the off switch for
-# this behaviour of the live loop: a failed deploy is handed back and held, and nothing is filed, waited for or closed by a fix.
+# Whether a failed deploy files an Urgent fix work item (in the intake state) and a Done fix closes its batch. Default true.
+# false is the off switch for this behaviour of the live loop: a failed deploy is handed back and held, and nothing is
+# filed, waited for or closed by a fix.
 # file_fix = true
 
 # The intake loop. Optional: `kiln-runtime intake once` is live by default and refuses unless enabled is true here. It triages
@@ -123,7 +124,10 @@ paused = false
 # A plan posted at or after this time (RFC 3339, UTC) waits in the Plan Review state until a person moves the work item out
 # of it to the working state; the implement loop builds nothing from a newer plan that has no such approval. Needs
 # `linear.states.planReview` in the factory's config.json, and the people who approve must be in `allowed_authors`. Plans
-# posted earlier are not held. Leave out to hold no plan.
+# posted earlier are not held. Leave out to hold no plan. Only a person approves: Kiln's own user (the Linear key's) never
+# does, so the key must belong to a dedicated Kiln user.
+# The plan loop's sweep also releases the wait labels of a work item a person moved out of Handed Back, and sends the
+# reminders of [notify]. Without `[plan] enabled = true` neither happens: with `linear.states.handedBack` set, turn this on.
 # require_approval_from = "2026-12-28T00:00:00Z"
 
 # The merge loop. Optional, and every key has a default: `kiln-runtime merge once` is live by default and refuses unless
@@ -136,9 +140,10 @@ paused = false
 # How long the batch's test run may take, in minutes. Default 180.
 # test_timeout_minutes = 180
 # When a batch is red, the loop splits it in two (by PR number) and builds the halves one after the other, each after the
-# previous deploy, to find the work item that breaks CI. This is the most CI runs the whole search may spend (the red run that
-# began it is not counted). 0 is the off switch: a red batch is handed back whole, with no search and no stop. A work item found alone is handed back with no stop; a search that spends
-# its runs without finding one hands back everything under suspicion and records a stop. Default 3.
+# previous deploy, to find the work item that breaks CI. This is the most CI runs the whole search may spend (the red run
+# that began it is not counted). 0 is the off switch: a red batch is handed back whole, with no search and no stop. A work
+# item found alone is handed back with no stop; a search that spends its runs without finding one hands back everything
+# under suspicion and records a stop. Default 3.
 # bisect_max_runs = 3
 
 # The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln-runtime implement once` is live by
@@ -202,10 +207,12 @@ paused = false
 
 # Who is told when a work item waits for a person (Plan Review, In Review, Handed Back), and how often they are reminded.
 # People are Linear users, named by email. An unassigned work item is assigned to the person and they are mentioned in a
-# comment; one already assigned keeps its assignee, who is mentioned as well. The plan loop's sweep sends the reminders (so `[plan] enabled` must be on), `kiln-runtime notify once` sends them by hand.
+# comment; one already assigned keeps its assignee, who is mentioned as well. The plan loop's sweep sends the reminders (so
+# `[plan] enabled` must be on); `kiln-runtime notify once` sends them by hand. Emails are resolved to users on first use,
+# not when the settings are checked.
 # Without a `[notify]` section nobody is told and nothing changes: no assignment, no mention, no hand-back.
-# With one, a gate with no person (no owner and no key of its own) hands the work item back with the reason "no person configured".
-# Unknown keys are refused.
+# With one, a gate with no person (no owner and no key of its own) hands the work item back with the reason
+# "no person configured". Unknown keys are refused.
 # [notify]
 # The person for every gate that has no key of its own. No default.
 # owner = "you@example.com"
@@ -213,7 +220,8 @@ paused = false
 # plan = "planner@example.com"
 # pull = "reviewer@example.com"
 # handback = "triager@example.com"
-# A work item that waited this many hours in one of those states is reminded, then once each period after the last reminder. Default 4.
+# A work item that waited this many hours in one of those states is reminded, then once each period after the last
+# reminder. Default 4.
 # escalate_after_hours = 4
 # At most this many reminders for one stay in a state, so an ignored work item does not become noise. Default 3.
 # escalate_max_reminders = 3

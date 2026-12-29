@@ -114,6 +114,10 @@ in `docs/design.md`.
 
 Amber is a person, red is a stop or a hand-back, green is the line moving.
 
+In the state diagrams a state is a tracker status (a real state, kept where a person acts, and Done and Cancelled) or a
+place that Kiln derives from the work item's records, worktree and pull request. Needs revision is a reason of Handed back,
+not a status.
+
 ![The flow, from ideation to Done](./diagrams/flow.svg)
 
 ![A work item's tracker states](./diagrams/states.svg)
@@ -127,7 +131,7 @@ The SVGs are rendered from the sources, which share the Kiln brand's look in `di
 
 | ID | Question | Answer | Date Answered |
 | -- | -------- | ------ | ------------- |
-| Q1 | What are today's lead time and change failure rate, to set the guardrail target against? | | |
+| Q1 | What are today's lead time and change failure rate, to set the guardrail target against? | Open. `kiln-runtime metrics` produces the baseline from the tracker's history; the live run is the owner's. | |
 | Q2 | Is GitLab (merge requests) wanted, and if so in which milestone? | GitHub in milestone 1; GitLab in milestone 2, with Jira. | 2026-12-28 |
 | Q3 | Should a failed deploy be reverted by Kiln, or only stop the line with an Urgent fix work item? | Stop the line only. A revert is an irreversible action on main, so a person decides. | 2026-12-28 |
 | Q4 | When integration CI fails, is handing back the whole batch acceptable, or must Kiln find the culprit? | Kiln bisects the batch within a limit and hands back the culprits; the other items retry in the next batch. Whole-batch hand-back and a stop only when no culprit is found. | 2026-12-28 |
