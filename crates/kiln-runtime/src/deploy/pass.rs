@@ -194,9 +194,14 @@ fn see(raw: &RawIssue, cfg: &Config, trust: &Trust, prs: &dyn PrSource) -> Resul
         .max_by_key(|found| found.1)
         .map(|found| found.0);
     let deployed = counted.iter().any(|r| matches!(r.kind, RecordKind::Deployed { .. }));
-    let handed_back_deploy = counted.iter().any(|r| matches!(&r.kind, RecordKind::HandedBack { station } if station == "deploy"));
+    // A deploy hand-back, and the fix filed for it, belong to the merge they followed: ones before the newest `merged` record are
+    // of an earlier merge of the issue (rework), and say nothing of this one.
+    let newest_merge = merged_record.map(|found| found.2);
+    let of_this_merge = |r: &&&Record| newest_merge.is_none_or(|merged| r.created_at >= merged);
+    let handed_back_deploy = counted.iter().filter(of_this_merge).any(|r| matches!(&r.kind, RecordKind::HandedBack { station } if station == "deploy"));
     let deploy_fix = counted
         .iter()
+        .filter(of_this_merge)
         .filter_map(|r| match &r.kind {
             RecordKind::DeployFix { fix } => Some((fix.as_str(), r.created_at)),
             _ => None,
@@ -205,6 +210,7 @@ fn see(raw: &RawIssue, cfg: &Config, trust: &Trust, prs: &dyn PrSource) -> Resul
         .map(|found| found.0.to_string());
     let failure = counted
         .iter()
+        .filter(of_this_merge)
         .filter(|r| matches!(&r.kind, RecordKind::HandedBack { station } if station == "deploy"))
         .max_by_key(|r| r.created_at)
         .and_then(|r| raw.comments.iter().find(|c| c.id == r.comment_id).map(|c| (c, r.created_at)))
@@ -1205,6 +1211,11 @@ mod tests {
 
     /// The merge loop's deploy clause over these issues, built as its pass builds it, with `main` green.
     fn merge_loop_clear(w: &World) -> Result<(), String> {
+        merge_loop_clear_with(w, "success")
+    }
+
+    /// The same, with the newest Postsubmit run on `main` ended `conclusion`.
+    fn merge_loop_clear_with(w: &World, conclusion: &str) -> Result<(), String> {
         let trust = Trust::new(["u1".to_string()]);
         let merged: Vec<crate::merge::plan::MergedIssue> = raws(w)
             .iter()
@@ -1213,8 +1224,8 @@ mod tests {
                 crate::merge::plan::merged_issue_of(&raw.key.identifier, &records, &raw.labels, &trust, &w.cfg.deploy_failed_label, false)
             })
             .collect();
-        let green = crate::merge::plan::PostsubmitRun { status: "completed".into(), conclusion: Some("success".into()) };
-        crate::merge::plan::deploy_clear(true, &merged, Some(&green))
+        let newest = crate::merge::plan::PostsubmitRun { status: "completed".into(), conclusion: Some(conclusion.into()) };
+        crate::merge::plan::deploy_clear(true, &merged, Some(&newest))
     }
 
     #[test]
@@ -1350,26 +1361,55 @@ mod tests {
         assert!(w.calls().is_empty());
     }
 
-    #[test]
-    fn a_failure_a_person_clears_waits_for_the_run_of_the_fix_and_is_then_deployed() {
-        let mut w = batch_world(failed_run());
-        w.reader.states.insert(FIX.into(), Ok("In Progress".into()));
-        // The deploy fails: handed back, fixed, held. The merge loop is held too.
-        let report = deploy_once(&w.reads(), &w.writes(), false, NOW);
-        assert!(report.failures.is_empty(), "{report:?}");
-        replay(&mut w);
-        assert!(merge_loop_clear(&w).unwrap_err().contains("failed deploy waiting for a person"));
-        // A person clears the failure by removing the label.
+    fn clear_the_label(w: &mut World) {
         for raw in w.issues.by_team.get_mut("Cityloom").unwrap().as_mut().unwrap() {
             raw.labels.retain(|l| l != "S-deploy-failed");
         }
-        assert_eq!(merge_loop_clear(&w), Ok(()), "an acknowledged failure no longer holds the merge loop, so the fix may merge");
-        // The fix has not run yet: the deploy loop waits, hands nothing back and files nothing.
+    }
+
+    #[test]
+    fn a_site_failure_a_person_clears_lets_the_merge_loop_go_on_and_is_then_deployed() {
+        // The deploy run is green (main is green), the live site did not answer: handed back, fixed, held.
+        let mut w = batch_world(deployed_run());
+        w.site = FakeSite(Ok((500, 401, String::new())));
+        w.reader.states.insert(FIX.into(), Ok("In Progress".into()));
+        let report = deploy_once(&w.reads(), &w.writes(), false, NOW);
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert!(w.calls().iter().any(|c| c.starts_with("create fix")));
+        replay(&mut w);
+        assert!(merge_loop_clear(&w).unwrap_err().contains("failed deploy waiting for a person"));
+        // A person repairs the site and clears the failure by removing the label: the merge loop is clear (the fix may merge), and
+        // the next deploy pass records the deploy once the site answers.
+        clear_the_label(&mut w);
+        assert_eq!(merge_loop_clear(&w), Ok(()), "an acknowledged failure no longer holds the merge loop");
+        w.site = healthy_site();
+        let report = deploy_once(&w.reads(), &w.writes(), false, NOW + 600);
+        assert!(report.failures.is_empty(), "{report:?}");
+        let posts: Vec<String> = w.calls().into_iter().filter(|c| c.starts_with("post")).collect();
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert!(posts.iter().all(|p| p.contains("**Factory \u{b7} deployed** https://runs/1")), "{posts:?}");
+        assert!(w.calls().iter().all(|c| !c.contains("create fix")), "no second fix: {:?}", w.calls());
+        replay(&mut w);
+        assert_eq!(merge_loop_clear(&w), Ok(()));
+    }
+
+    #[test]
+    fn a_failed_deploy_job_keeps_the_merge_loop_held_by_the_red_main_even_when_the_failure_is_cleared() {
+        // Known limit, pinned: the newest Postsubmit run on `main` is the failed one, and `deploy_clear` wants it green.
+        let mut w = batch_world(failed_run());
+        w.reader.states.insert(FIX.into(), Ok("In Progress".into()));
+        deploy_once(&w.reads(), &w.writes(), false, NOW);
+        replay(&mut w);
+        clear_the_label(&mut w);
+        let error = merge_loop_clear_with(&w, "failure").unwrap_err();
+        assert!(error.contains("main is red or its deploy failed"), "{error}");
+        assert_eq!(merge_loop_clear_with(&w, "success"), Ok(()), "it is the red run alone that holds it, not the acknowledged failure");
+        // The deploy loop waits for the run of the fix instead of handing the batch back again.
         let waiting = deploy_once(&w.reads(), &w.writes(), false, NOW + 600);
         let [Action::Wait { why, .. }] = waiting.plan.actions.as_slice() else { panic!("{:?}", waiting.plan) };
         assert!(why.contains("waiting for a run after the cleared failure"), "{why}");
         assert!(w.calls().is_empty(), "{:?}", w.calls());
-        // The fix's run deploys: the existing path records the deploy on the batch, honestly naming both runs.
+        // When the fix's run deploys, the existing path records the deploy on the batch, naming both runs.
         let fix_run = RunFacts { created_at: MERGED_AT + 3600, ..deployed_run() };
         w.deploys.facts.get_mut(SHA).unwrap().later_deploying = Some(RunFacts { id: 3, url: "https://runs/3".into(), ..fix_run });
         let deployed = deploy_once(&w.reads(), &w.writes(), false, NOW + 4000);
@@ -1377,7 +1417,37 @@ mod tests {
         let posts: Vec<String> = w.calls().into_iter().filter(|c| c.starts_with("post")).collect();
         assert_eq!(posts.len(), 2, "{posts:?}");
         assert!(posts.iter().all(|p| p.contains("**Factory \u{b7} deployed** https://runs/3") && p.contains("own run")), "{posts:?}");
-        assert!(w.calls().iter().all(|c| !c.contains("create fix")));
+    }
+
+    /// An issue merged, failed, fixed, and then merged again as rework: the records are in this order.
+    fn reworked_issue(n: u32) -> RawIssue {
+        let at = |secs: i64| (MERGED_AT + secs) * 1000;
+        let mut i = issue(n, "In Review", Some("p1"));
+        i.labels = vec!["S-feasible".into()];
+        let merged = format!("**Factory \u{b7} merged** https://github.com/o/r/pull/{n} `{SHA}` (batch https://github.com/o/r/pull/50, 0.1.0)");
+        for (id, secs, body) in [
+            ("m1", 10, merged.clone()),
+            ("h1", 20, "**Factory \u{b7} handed back** (deploy)\nFAILED: the first deploy".to_string()),
+            ("f1", 30, deploy_fix_body(FIX)),
+            ("m2", 40, merged),
+        ] {
+            i.comments.push(Comment { id: id.into(), author: "u1".into(), created_at: at(secs), body });
+        }
+        i
+    }
+
+    #[test]
+    fn a_failure_of_an_earlier_merge_is_not_this_merges_fix_or_failure() {
+        // The fix of the first failure is Done and deployed, but the rework merged after it has not been deployed.
+        let w = with_done_fix(World::new(vec![reworked_issue(11)], FakeDeploys::batch(facts(failed_run()))));
+        let plan = w.plan();
+        assert!(plan.actions.iter().all(|a| !matches!(a, Action::CloseWithFix { .. })), "the old fix does not close the new merge: {plan:?}");
+        // Its own run failed: that is a failure to hand back and to fix, not a wait for a cleared failure.
+        let [Action::HandBack { identifier, body, .. }, Action::FileFix { batch, .. }] = plan.actions.as_slice() else { panic!("{plan:?}") };
+        assert_eq!(identifier, "CLM-11");
+        assert!(body.contains("Deploy to Railway: failure"), "{body}");
+        assert_eq!(batch, &["CLM-11".to_string()], "a new fix, the old record being of the old merge");
+        assert!(plan.errors.is_empty(), "{plan:?}");
     }
 
     #[test]

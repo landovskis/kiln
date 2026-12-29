@@ -64,11 +64,11 @@ impl Write {
 pub(crate) const DEPLOYED: &[Write] = &[Write::PostRecord, Write::MoveToDone, Write::RemoveLabel, Write::RemoveWorktree];
 pub(crate) const FINISHED: &[Write] = &[Write::MoveToDone, Write::RemoveLabel, Write::RemoveWorktree];
 pub(crate) const HANDED_BACK: &[Write] = &[Write::LabelFailed, Write::PostHandedBack, Write::MoveToWorking];
-/// The fix of a failed deploy: filed once for the batch, then recorded on each of its work items.
 /// A batch whose fix is Done: the failure is cleared, the fix's own deploy is recorded on the work item (so the merge loop
 /// counts it deployed), and it is closed as any deployed one. The label goes first: a pass that stops after it is planned
 /// again, the label being gone is no obstacle, while a label left behind a posted record would never be seen again.
 pub(crate) const CLOSED_WITH_FIX: &[Write] = &[Write::RemoveFailedLabel, Write::PostRecord, Write::MoveToDone, Write::RemoveLabel, Write::RemoveWorktree];
+/// The fix of a failed deploy: filed once for the batch, then recorded on each of its work items.
 pub(crate) const FIX_FILED: &[Write] = &[Write::FileFix];
 pub(crate) const FIX_RECORDED: &[Write] = &[Write::PostFixRecord];
 

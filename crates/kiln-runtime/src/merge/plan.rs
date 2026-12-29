@@ -327,7 +327,13 @@ pub fn merged_issue_of(issue: &str, records: &[Record], labels: &[String], trust
     }
     let deploy_failed = labels.iter().any(|l| l == deploy_failed_label);
     let deployed = !just_posted && has(&|k| matches!(k, RecordKind::Deployed { .. }));
-    let handed_back = has(&|k| matches!(k, RecordKind::HandedBack { station } if station == "deploy"));
+    // Only a failure of the newest merge counts: one of an earlier merge of the same work item says nothing of this one.
+    let newest_merge = records.iter().filter(|r| trust.counts(r) && matches!(r.kind, RecordKind::Merged { .. })).map(|r| r.created_at).max();
+    let handed_back = records.iter().any(|r| {
+        trust.counts(r)
+            && matches!(&r.kind, RecordKind::HandedBack { station } if station == "deploy")
+            && newest_merge.is_none_or(|merged| r.created_at >= merged)
+    });
     Some(MergedIssue { issue: issue.to_string(), deployed, deploy_failed, acknowledged: !just_posted && handed_back && !deploy_failed })
 }
 
@@ -718,6 +724,30 @@ mod tests {
         let deployed = comment("e", "alex", "**Factory \u{b7} deployed** https://runs/1");
         assert_eq!(ack(merged_of(&[merged, deployed], &[], false)), Some((true, false, false)));
         assert_eq!(merged_of(&[], &[], false), None, "not merged");
+    }
+
+    fn comment_at(id: &str, at: i64, body: &str) -> Comment {
+        Comment { id: id.into(), author: "alex".into(), created_at: at, body: body.into() }
+    }
+
+    #[test]
+    fn a_hand_back_of_an_older_merge_acknowledges_nothing() {
+        let ack = |comments: &[Comment]| merged_of(comments, &[], false).map(|m| m.acknowledged);
+        let old_merge = comment_at("a", 10, MERGED_BODY);
+        let hand_back = comment_at("b", 20, HANDED_BACK_DEPLOY);
+        assert_eq!(ack(&[old_merge.clone(), hand_back.clone()]), Some(true));
+        // Rework merged again after the failure: that merge has not been deployed, and nothing has acknowledged it.
+        let new_merge = comment_at("c", 30, MERGED_BODY);
+        assert_eq!(ack(&[old_merge.clone(), hand_back.clone(), new_merge.clone()]), Some(false));
+        // Whatever order the comments are listed in.
+        assert_eq!(ack(&[new_merge, hand_back.clone(), old_merge]), Some(false));
+        // Only a trusted `merged` record dates the merge: neither a later record of another kind nor a stranger's.
+        let later_note = comment_at("e", 50, "**Factory \u{b7} reminder** (In Review)");
+        let stranger = Comment { author: "stranger".into(), ..comment_at("f", 60, MERGED_BODY) };
+        assert_eq!(ack(&[comment_at("a", 10, MERGED_BODY), comment_at("b", 20, HANDED_BACK_DEPLOY), later_note, stranger]), Some(true));
+        // A failure of the new merge acknowledges it again.
+        let new_failure = comment_at("d", 40, HANDED_BACK_DEPLOY);
+        assert_eq!(ack(&[comment_at("a", 10, MERGED_BODY), hand_back, comment_at("c", 30, MERGED_BODY), new_failure]), Some(true));
     }
 
     #[test]
