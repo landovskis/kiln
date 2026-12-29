@@ -10,8 +10,8 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use send_wrapper::SendWrapper;
 use serde::de::DeserializeOwned;
-use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AbortController, Blob, BlobPropertyBag, Headers, Request, RequestCache, RequestInit, Response, Url, VisibilityState};
 
@@ -55,11 +55,15 @@ pub struct BrowserApi;
 
 impl Api for BrowserApi {
     async fn get_json(&self, path: &str) -> Result<String, ApiFailure> {
-        fetch_text(path, None).await
+        fetch_text("GET", path, None, None).await
     }
 
     async fn get_json_with_bearer(&self, path: &str, token: &str) -> Result<String, ApiFailure> {
-        fetch_text(path, Some(token)).await
+        fetch_text("GET", path, Some(token), None).await
+    }
+
+    async fn post_json(&self, path: &str, body: &str) -> Result<String, ApiFailure> {
+        fetch_text("POST", path, None, Some(body)).await
     }
 }
 
@@ -87,20 +91,25 @@ impl Drop for AbortTimer {
     }
 }
 
-/// One GET; a secret goes only in the `Authorization` request header, never in the URL. The request
+/// One request; a secret goes only in the `Authorization` request header, never in the URL. A `body` is sent as JSON; the
+/// browser adds `Origin` itself. The request
 /// (including reading the body) is aborted after `FETCH_TIMEOUT_SECS`; an abort is `Unreachable`.
-async fn fetch_text(path: &str, token: Option<&str>) -> Result<String, ApiFailure> {
+async fn fetch_text(method: &str, path: &str, token: Option<&str>, body: Option<&str>) -> Result<String, ApiFailure> {
     let window = web_sys::window().ok_or(ApiFailure::Unreachable)?;
     let controller = AbortController::new().map_err(|_| ApiFailure::Unreachable)?;
     let init = RequestInit::new();
-    init.set_method("GET");
+    init.set_method(method);
     init.set_cache(RequestCache::NoStore);
     init.set_signal(Some(&controller.signal()));
+    let headers = Headers::new().map_err(|_| ApiFailure::Unreachable)?;
     if let Some(token) = token {
-        let headers = Headers::new().map_err(|_| ApiFailure::Unreachable)?;
         headers.set("Authorization", &bearer_header(token)).map_err(|_| ApiFailure::Unreachable)?;
-        init.set_headers(&headers);
     }
+    if let Some(body) = body {
+        headers.set("Content-Type", "application/json").map_err(|_| ApiFailure::Unreachable)?;
+        init.set_body(&JsValue::from_str(body));
+    }
+    init.set_headers(&headers);
     let request = Request::new_with_str_and_init(path, &init).map_err(|_| ApiFailure::Unreachable)?;
     let _timer = AbortTimer::start(&window, controller)?;
     let response = JsFuture::from(window.fetch_with_request(&request)).await.map_err(|_| ApiFailure::Unreachable)?;
@@ -149,6 +158,14 @@ pub fn use_feed<T>(path: impl Into<String>) -> RwSignal<Feed<T>>
 where
     T: DeserializeOwned + Send + Sync + 'static,
 {
+    use_feed_with_refresh(path).0
+}
+
+/// `use_feed`, and a function that fetches at once, for a screen that has just changed something.
+pub fn use_feed_with_refresh<T>(path: impl Into<String>) -> (RwSignal<Feed<T>>, impl Fn() + Clone)
+where
+    T: DeserializeOwned + Send + Sync + 'static,
+{
     let path: String = path.into();
     let feed = RwSignal::new(Feed::<T>::default());
     let schedule = Rc::new(RefCell::new(Schedule::default()));
@@ -192,6 +209,13 @@ where
     let interval = window.set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), (POLL_SECS * 1000) as i32).expect("a timer");
 
     let document = window.document().expect("a document");
+    let refresh = {
+        let (schedule, fetch) = (schedule.clone(), fetch.clone());
+        move || {
+            let ticket = schedule.borrow_mut().refresh(BrowserClock.now_secs());
+            fetch(ticket);
+        }
+    };
     let visible_again = {
         let (schedule, fetch) = (schedule, fetch);
         Closure::<dyn FnMut()>::new(move || {
@@ -211,5 +235,5 @@ where
         drop(tick);
     });
 
-    feed
+    (feed, refresh)
 }

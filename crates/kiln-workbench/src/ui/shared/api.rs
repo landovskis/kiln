@@ -1,8 +1,8 @@
-//! The port to the workbench server: one read-only GET that returns the JSON body.
+//! The port to the workbench server: GETs that return the JSON body, and the one POST that changes something.
 
 use std::future::Future;
 
-/// Why a GET gave no usable body.
+/// Why a request gave no usable body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiFailure {
     /// The request never completed (server down, network).
@@ -25,7 +25,7 @@ impl ApiFailure {
     }
 }
 
-/// Read-only access to the API. The browser implementation uses `fetch` (which is asynchronous, so
+/// Access to the API. The browser implementation uses `fetch` (which is asynchronous, so
 /// the port is too); tests use a fake that answers at once.
 pub trait Api {
     fn get_json(&self, path: &str) -> impl Future<Output = Result<String, ApiFailure>>;
@@ -34,6 +34,9 @@ pub trait Api {
     /// `bearer_header`). The token is only this call's argument: implementations must not keep it,
     /// log it or put it in the URL.
     fn get_json_with_bearer(&self, path: &str, token: &str) -> impl Future<Output = Result<String, ApiFailure>>;
+
+    /// A POST of the JSON `body`, returning the answer's body.
+    fn post_json(&self, path: &str, body: &str) -> impl Future<Output = Result<String, ApiFailure>>;
 }
 
 /// The value of the `Authorization` header that presents `token`.

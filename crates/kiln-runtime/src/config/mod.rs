@@ -1961,6 +1961,14 @@ mod tests {
         assert_eq!(cfg.caps_in_flight, 5);
     }
 
+    /// `kiln-workbench` reads its own table from the same file.
+    #[test]
+    fn a_workbench_table_is_accepted() {
+        let (dir, token) = setup();
+        let body = format!("{}\n[workbench]\nport = 1\nstatic_dir = \"/s\"\n", good_toml(&token));
+        load(dir.path(), &toml_for(dir.path(), &body)).expect("loads");
+    }
+
     fn ws_body(token: &Path, tail: &str) -> String {
         format!("allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n{tail}", token.display())
     }

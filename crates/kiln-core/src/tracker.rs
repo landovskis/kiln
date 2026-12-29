@@ -117,6 +117,8 @@ pub struct WorkingItem {
     pub labels: Vec<String>,
     /// The project of the work item, if it has one.
     pub project_id: Option<String>,
+    /// A parent of other work items: it tracks them and is not work of its own.
+    pub has_sub_issues: bool,
 }
 
 pub trait QueueSource {

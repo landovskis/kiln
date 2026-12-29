@@ -48,7 +48,8 @@ Kiln was built in phases, each one switched on separately:
    verdict with the skill's.
 3. **The loops, one at a time.** Deploy, intake, plan, merge, implement and ideate, each behind its own `enabled` switch, each
    first run as a dry run and then watched for one pass.
-4. **The daemon and the workbench.** One long-running process with webhooks, and a read-only web view of what Kiln has stored.
+4. **The daemon and the workbench.** One long-running process with webhooks, and a web view of what Kiln has stored, which writes only which projects are
+   paused (`project_pauses`).
 
 ### Related documents
 
@@ -86,7 +87,9 @@ Kiln was built in phases, each one switched on separately:
 - **A hosted service.** Kiln runs on one machine the owner controls (launchd on a Mac is the documented setup). There is
   no multi-user mode, no remote API and no authentication other than the workbench's token for hidden tests.
 - **Working on several machines at once.** Every lock is a file beside the database.
-- **Writing from the workbench.** The workbench reads; it never writes to the database, the tracker, the code host or git.
+- **Writing from the workbench**, except pauses. The workbench writes whether a project is paused (`project_pauses`) and
+  nothing else: nothing more in the database, and nothing to the tracker, the code host or git. That request takes no
+  token; its `Host` and `Origin` checks stop web pages, not programs on the machine.
 
 ## Scenarios
 
@@ -118,7 +121,7 @@ The workspace has four crates:
 | `kiln-core` | What any loop is built from: the runner of tasks, gates and guards and the run types; the `Tracker`, `CodeHost`, `Sandbox` and `Provider` interfaces; and what every loop shares, such as where a work item is (`place`), its records and whose records count. No I/O. |
 | `kiln-runtime` | The `kiln-runtime` daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops and each loop's rules, the store. |
 | `kiln-api` | The types the workbench's server and page share, and the store's tables, which the coordinator and the workbench both use. |
-| `kiln-workbench` | The `kiln-workbench` command: a read-only HTTP API over Kiln's SQLite file, and the Leptos front end, compiled to WebAssembly, that it serves. |
+| `kiln-workbench` | The `kiln-workbench` command: an HTTP API over Kiln's SQLite file (read-only but for project pauses), and the Leptos front end, compiled to WebAssembly, that it serves. |
 
 `crates/kiln-runtime/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `daemon`, `shadow`), with
 the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`). A loop's rules, the pure
@@ -226,7 +229,8 @@ follows:
 - SIGTERM lets a running pass finish for `grace_secs`, then interrupts it.
 
 After a live loop run, the daemon records where every work item is (a shadow pass), at most every five minutes for each
-repository. This is how the workbench keeps up with the loops.
+repository. This is how the workbench keeps up with the loops, and how a project Kiln has not seen gets its row in
+`project_pauses`, from `kiln.toml`.
 
 ### Storage
 
@@ -261,15 +265,18 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
 - **Command line.** `kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]` starts the daemon; there are no
   commands. Reports go to stdout; progress and reasons go to stderr. The exit codes are listed in `docs/coordinator.md`.
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
-  loop switches, `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. The `config.json` of each served repository's
+  loop switches, `[runner]`, `[daemon]`, `[hooks]` and the workbench's `[workbench]`. `[daemon]`, `[hooks]`, `[ideate]`,
+  `[sandbox]` and `[runner.stations.*]` refuse a key they do not know; an unknown top-level key or table is ignored, as is
+  an unknown key in most other sections. `[workbench]` is checked only by `kiln-workbench`, which refuses a key it does
+  not know there. The `config.json` of each served repository's
   `factory_dir` holds the factory's own settings (the tracker's team and states, rounds, the code host's repository and branches),
   and Kiln reads it from there, never from a checkout.
 - **Records.** Kiln writes and reads `**Factory · …**` comments on work items, in the skills' shapes. These comments are the
   contract between Kiln, the skills and the person.
 - **Webhooks.** One route for the code host and one for the tracker answer, and each delivery's signature is checked against
   its source's secret.
-- **Workbench.** `kiln-workbench` (config: `deploy/kiln-workbench.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
-  the pipeline, a work item, a run (`#/run/<id>`) and health.
+- **Workbench.** `kiln-workbench` (config: the `[workbench]` table of `deploy/kiln.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
+  the pipeline, a work item, a run (`#/run/<id>`), the projects (`#/projects`, to pause and resume them) and health.
 
 ## Dependencies
 
@@ -329,7 +336,7 @@ a station outputs, is untrusted.
   picture or an archive. A key that cannot be read for this fails the run.
 - **What runs on the host is merged code.** Pre-implement hooks are read from the main checkout, never from a worktree.
 - **Writes have separate identities.**
-  - The tracker: shadow mode and the station and triage commands need only a read-only key. The loops that post
+  - The tracker: a dry run needs only a read-only key. The loops that post
     records, labels and state moves need a key with write access, in the same key file.
   - Pushes are made as the factory's own identity on the code host.
   - The merge is made as the person, with `--match-head-commit`, and only while `origin/main` is where the batch started.
@@ -338,8 +345,8 @@ a station outputs, is untrusted.
   `[sandbox]`'s, and its `state_dir`, are also refused in a folder that sandboxes mount: the main checkout, the worktrees, the
   source repository and the tiles. No secret, address or payload is ever written to the log.
 - **Webhooks.** The receiver binds to loopback only. Each delivery's signature is checked against its source's secret.
-- **The workbench.** It binds to loopback only, checks the `Host` and `Origin` headers, answers GET requests only, and answers
-  with text only. The details of hidden tests are behind a separate bearer token, which the page keeps only in memory.
+- **The workbench.** It binds to loopback only, checks the `Host` and `Origin` headers, accepts no write but a project's pause
+  (`POST`), and answers with text only. The details of hidden tests are behind a separate bearer token, which the page keeps only in memory.
   A `bind` key in its configuration is refused.
 - **TLS.** Kiln's HTTPS clients trust the Mozilla roots. If `SSL_CERT_FILE` names a PEM bundle, its certificates replace
   that list, for use behind a proxy that re-signs HTTPS.

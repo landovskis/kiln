@@ -297,9 +297,13 @@ fn label_names(node: &Value) -> Vec<String> {
     node.pointer("/labels/nodes").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("name")?.as_str().map(str::to_string)).collect()
 }
 
+fn has_sub_issues(node: &Value) -> Result<bool, SourceError> {
+    let nodes = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
+    Ok(!nodes.is_empty())
+}
+
 fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
     let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(p));
-    let sub_issues = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
     let relations = node.get(RELATIONS_FIELD).ok_or_else(|| missing(RELATIONS_FIELD))?;
     let mut open_blockers = Vec::new();
     // More relations than one page: the rest are unread, so the pass fails closed.
@@ -329,7 +333,7 @@ fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
         labels: label_names(node),
         project_id: node.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
         created_at: parse_time(&text("/createdAt")?)?,
-        has_sub_issues: !sub_issues.is_empty(),
+        has_sub_issues: has_sub_issues(node)?,
         open_blockers,
         unreadable_blocker,
     })
@@ -346,7 +350,8 @@ impl QueueSource for LinearClient {
     }
 
     fn working_items(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
-        let nodes = self.issues_in_state(team, working_state, "identifier branchName labels { nodes { name } } project { id }")?;
+        let fields = format!("identifier branchName labels {{ nodes {{ name }} }} project {{ id }} {SUB_ISSUES_FIELD}(first: 1) {{ nodes {{ id }} }}");
+        let nodes = self.issues_in_state(team, working_state, &fields)?;
         nodes
             .iter()
             .map(|n| {
@@ -356,6 +361,7 @@ impl QueueSource for LinearClient {
                     branch: text("branchName")?,
                     labels: label_names(n),
                     project_id: n.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
+                    has_sub_issues: has_sub_issues(n)?,
                 })
             })
             .collect()
@@ -667,11 +673,25 @@ mod tests {
     fn working_issues_carry_their_branch_and_labels() {
         let url = serve(|_, req| {
             assert_eq!(req["variables"]["state"], "In Progress");
-            let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}});
-            (200, page(vec![node], None))
+            assert!(req["query"].as_str().unwrap().contains("children(first: 1)"), "the count needs the sub-issues");
+            let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}, "children": {"nodes": []}});
+            let parent = json!({"identifier": "CLM-6", "branchName": "alex/clm-6", "labels": {"nodes": []}, "children": {"nodes": [{"id": "c"}]}});
+            (200, page(vec![node, parent], None))
         });
         let got = client(url).working_items("Cityloom", "In Progress").unwrap();
-        assert_eq!(got, [WorkingIssue { identifier: "CLM-5".into(), branch: "alex/clm-5".into(), labels: vec!["S-blocked".into()], project_id: None }]);
+        assert_eq!(
+            got,
+            [
+                WorkingIssue {
+                    identifier: "CLM-5".into(),
+                    branch: "alex/clm-5".into(),
+                    labels: vec!["S-blocked".into()],
+                    project_id: None,
+                    has_sub_issues: false
+                },
+                WorkingIssue { identifier: "CLM-6".into(), branch: "alex/clm-6".into(), labels: vec![], project_id: None, has_sub_issues: true },
+            ]
+        );
     }
 
     #[test]

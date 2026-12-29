@@ -1,9 +1,11 @@
-//! The only thing Kiln writes: its own decisions, in SQLite. Where an issue
-//! stands is never read back from here; losing the file changes no placement.
+//! The only thing Kiln writes: its own decisions and records, in SQLite. Where an issue
+//! stands is never read back from here; losing the file changes no placement. Which projects are paused is read
+//! back (`pauses`): losing the file loses every change made to that since `kiln.toml` gave it.
 
 pub(crate) mod daemon;
 pub(crate) mod feed;
 pub(crate) mod loops;
+pub(crate) mod pauses;
 pub(crate) mod runs;
 pub(crate) mod status;
 

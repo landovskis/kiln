@@ -1,9 +1,10 @@
-//! The Kiln workbench: a read-only view of the coordinator's store.
+//! The Kiln workbench: a view of the coordinator's store, which also pauses and resumes projects. That is its one write:
+//! the `project_pauses` table, and nothing else. Any program on this machine can send the request.
 //!
 //! `ui` is a Leptos client-side page compiled to WebAssembly. Its layout is vertical slices: `shared` is the shell
 //! (router, theme, polling, text), and each screen is a folder with its own `vm` (DOM-free, tested natively) and
 //! `view` (thin Leptos functions over the view-model that decide nothing). `server` answers the browser from the
-//! store, and `command` is what the `kiln-workbench` program runs. Neither of the two is in the wasm build.
+//! store (reading through `reader`, writing through `writer`), and `command` is what the `kiln-workbench` program runs. Neither of the two is in the wasm build.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod command;

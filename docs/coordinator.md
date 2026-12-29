@@ -36,7 +36,13 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
    (`name`, `tracker_project_id`, `team`, `paused`). A `[[products]]` entry needs a `[workspace]` and at least one
    `[[products.repos]]` (see [Products and repositories](#products-and-repositories)); with it every project of the product's Linear `team` gets a
    loop, found in Linear each time a pass starts (a new one runs at once), and `paused_projects` lists, by name, those that
-   must not start new steps. The factory's own settings (`config.json`, the station prompts and the
+   must not start new steps. `paused_projects`, like `paused`, gives only the starting value of a project Kiln has not
+   seen: the daemon's first recording, after a live run of a loop, puts it in the database at `db_path`, which decides
+   from then on, so editing either key no longer pauses or unpauses it, and deleting the database loses every change made
+   there. A name in `paused_projects` that no project of the team has is refused while one of them is not yet in the
+   database, and only warned about after that; correct it anyway, as Kiln refuses to run once a new project appears in that
+   team, until `kiln.toml` is fixed. A database that exists but cannot be read stops the pass. The factory's own
+   settings (`config.json`, the station prompts and the
    merge scripts) are in the folder `factory_dir` names, outside every checkout; this repository carries CityLoom's in
    `factory/cityloom`. Its `scripts/` also hold the gates (`gate.py`) and the app capture (`capture-app.sh`): Kiln runs
    them from there, on the host and, mounted read-only at `/opt/kiln/factory`, in the gate and app sandboxes. `gate.py`
@@ -76,7 +82,8 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
    ```
 
    Before you replace the binary that a daemon runs, stop the daemon and wait until its gates have ended
-   (`pgrep -fl 'kiln-runtime (--|gate-sandbox)'` prints nothing). A gate is a process of its own that runs the
+   (`pgrep -fl 'kiln-runtime (--|gate-sandbox)'` prints nothing; that finds only a daemon of this version, so for an older
+   one see [the upgrade steps](#upgrading-from-kiln-workbenchtoml)). A gate is a process of its own that runs the
    binary as it is on the disk, so a new one under an old daemon gives two versions at work, and each makes the other's
    `kiln-proxy` again, which takes the running sandboxes' access away.
 
@@ -144,7 +151,10 @@ kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]
 ## What it writes
 
 Its own SQLite file, at `db_path` (its folder is created if missing), and what the enabled loops write to Linear, GitHub
-and git. After a live run of a loop it also records where every issue is (the shadow pass), for the workbench. With a
+and git. After a live run of a loop it also records where every issue is (the shadow pass), for the workbench. Nothing
+reads that back to place an issue, so deleting the file changes no placement. The same pass gives each project Kiln has
+not seen its row in `project_pauses`, which is read back (the [workbench](#pausing-a-project) changes it): deleting the
+file loses every change made there, and each project takes its value from `kiln.toml` again. With a
 `[workspace]` (see [Products and repositories](#products-and-repositories)) it first clones each paired repository that is
 missing and fast-forwards the managed clones.
 
@@ -409,13 +419,14 @@ ports it faithfully (a bug in the runbook is ported with it); the **Resume** pat
 
 The daemon records where every issue is (the shadow pass, in every paired repository) after a live run of any loop, at most every five minutes for each paired repository, up to 15 minutes (three repositories or more), so the stored line, and the workbench over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
 
-`kiln-workbench` is a read-only view of the stored line: overview (what was recently completed, what needs you and what is running), the pipeline of every product (its
+`kiln-workbench` is a view of the stored line, which can also pause and resume a project: overview (what was recently completed, what needs you and what is running), the pipeline of every product (its
 issues under the phases Intake, Plan, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
 newest run, each card with its issue's), an issue (where it is among the phases, its loop runs, places, attempts and
 deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order),
-an agent run's activity (below) and health. The pipeline shows all products at once, or one chosen with the filter
-(`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. It is the
-`kiln-workbench` crate (the read-only API, the `kiln-workbench` command and the Leptos front end, compiled to
+an agent run's activity (below), the projects (to [pause and resume](#pausing-a-project) them) and health. The pipeline shows all products at once, or one chosen with the filter
+(`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes one table of it, `project_pauses` (see
+[Pausing a project](#pausing-a-project)); it writes nothing else there, and nothing to Linear, GitHub or git. It is the
+`kiln-workbench` crate (the API, the `kiln-workbench` command and the Leptos front end, compiled to
 WebAssembly), with the types they share in `kiln-api`.
 
 The overview has three cards:
@@ -438,28 +449,30 @@ Build the front end (once: `cargo install trunk --locked`), from the repository 
 The bundle is written to `crates/kiln-workbench/dist` and is not committed. Prefix the script with
 `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin` on a Mac whose default rustup host is x86_64.
 
-Configure: copy `deploy/kiln-workbench.example.toml` to a private path, for example `~/.config/kiln/kiln-workbench.toml`. Keys:
-`db_path` (Kiln's database; a missing file reads as empty and is never created), `port`,
+Configure: the workbench reads the same `kiln.toml` as `kiln-runtime` (see [Set up](#set-up)): the top-level `db_path`
+(Kiln's database; a missing file reads as empty and is never created) and its own `[workbench]` table, with `port`,
 `static_dir` (the built `dist`; nothing outside it is served),
-and optionally `hidden_token_file` and `stale_after_secs` (default 1800). The server listens on 127.0.0.1 only, on a port
+and optionally `hidden_token_file` and `stale_after_secs` (default 1800). It ignores the rest of the file, and refuses a
+key in `[workbench]` that it does not know. The server listens on 127.0.0.1 only, on a port
 other than the webhook listener's. There is no bind option, and a `bind` key is refused.
 
 A screen calls itself stale when a repository it shows has not been recorded without read errors for
 `stale_after_secs`: a repository whose passes keep failing, or that no pass has reached, makes it stale even while
-others record. Health lists each repository with its last such recording and marks the stale ones. When upgrading, restart the daemon before
-`kiln-workbench`: until a pass has written the catalog, the workbench shows no projects and nothing waiting.
+others record. Health lists each repository with its last such recording and marks the stale ones. When upgrading, restart
+the daemon before `kiln-workbench`: a daemon from before this version ignores pauses made in the workbench (see
+[the upgrade steps](#upgrading-from-kiln-workbenchtoml)). Until a pass has written the catalog, the workbench shows no
+projects and nothing waiting. Only a live daemon with at least one loop enabled gets that far.
 
 The repositories, products and projects come from the database, so there is nothing to list here. The daemon's recording
 pass writes them from `kiln.toml`: a product is a `[[products]]` entry, or without a `[workspace]`
 the `team` of a project. A repository that leaves `[workspace]` leaves the workbench at the next recording. `/api/overview` counts
 each product's issues in flight and PRs awaiting approval against the caps of its primary repository; no page shows
-them. The old `repo`
-and `[[projects]]` keys are ignored, and `kiln-workbench` says so when it starts.
+them.
 
 Run:
 
 ```
-cargo run -p kiln-workbench --release -- --config ~/.config/kiln/kiln-workbench.toml
+cargo run -p kiln-workbench --release -- --config ~/.config/kiln/kiln.toml
 ```
 
 or keep it running with launchd (`deploy/kiln.workbench.plist.example`; copy it to `~/Library/LaunchAgents/`, replace the
@@ -472,30 +485,98 @@ launchctl bootout gui/$(id -u)/app.cityloom.kiln.workbench
 
 Then open `http://127.0.0.1:<port>/`.
 
+#### Upgrading from `kiln-workbench.toml`
+
+The workbench used to have a file of its own, which is not read any more. It can now also pause a project, and only a
+`kiln-runtime` of this version obeys that: a new workbench beside an old daemon accepts a pause that the daemon ignores,
+and it keeps starting paid work. `kiln-runtime` is also only the daemon now: it refuses the old commands. Upgrade in this
+order:
+
+1. Stop what runs the old `kiln-runtime`: the daemon (`launchctl bootout gui/$(id -u)/app.cityloom.kiln.daemon`, or stop
+   the one you started by hand) and every scheduled loop job. Unload each
+   `app.cityloom.kiln.<loop>` job and delete its file from `~/Library/LaunchAgents/`, and remove the cron lines: the new
+   `kiln-runtime` refuses their commands. The daemon runs those loops instead, each one that has `enabled = true` in
+   `kiln.toml`. Then wait until `pgrep -fl kiln-runtime` prints nothing: it lists every old daemon, loop run and gate that
+   is still going (and any other process with `kiln-runtime` in its command line, such as an open log or editor; the
+   workbench is `kiln-workbench`, so it is not listed for its name).
+2. Build both commands and the front end, from the repository root, and put the commands where your launchd jobs run them
+   from: `cargo build --release -p kiln-runtime -p kiln-workbench`, then `./scripts/build-workbench.sh`. Build the proxy's
+   image again too, if you use the sandboxes.
+3. In the daemon's launchd job, delete the `daemon` argument (`deploy/kiln.daemon.plist.example` shows the arguments), then
+   start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.cityloom.kiln.daemon.plist`. (`kickstart` does
+   not read a changed file.) Leave `paused_projects` and `paused` in `kiln.toml` as they are: the daemon obeys them until
+   its first recording, after the first live run of a loop, copies them to the database. A `--dry-run` daemon copies
+   nothing. Before you go on, read the daemon's log (`kiln-daemon.log` in the plist): it must say
+   `kiln-runtime daemon: running N loop(s); stop it with SIGTERM`, with N at least 1. If it says
+   `another daemon already holds the lock beside <db_path>; this one does not start`, an old daemon is still running: go back
+   to step 1.
+4. Move the settings and restart the workbench:
+   - In `kiln.toml`, add a `[workbench]` table and move `port`, `static_dir`, `hidden_token_file` and `stale_after_secs`
+     into it (the last two only if you set them). `db_path` is already there; the old `repo` and `[[projects]]` keys of
+     the workbench's file have no successor.
+   - Delete `kiln-workbench.toml`.
+   - Point `--config` at `kiln.toml`: in your launchd job (`~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist`,
+     then `launchctl bootout` and `bootstrap` it as above), or wherever you start it by hand.
+
+Going back to an older `kiln-runtime` returns control of pauses to `kiln.toml`, as it does not read them from the
+database: first set `paused_projects` (for a project listed by hand, `paused`) there to what the Projects page shows. Its
+daemon also needs the `daemon` argument back. When you upgrade again, the pauses still in the database apply at once, over
+what you set in `kiln.toml` in the meantime. So do step 4 before you start the daemon in step 3 (the workbench works
+without it), check the Projects page, and pause there what must not run.
+
 #### Upgrading from `kiln-gui`
 
-The command, its config file and its launchd job were called `kiln-gui`; the old names are not read. Do these in order,
-so that the old service no longer holds the port:
+The command, its config file and its launchd job were called `kiln-gui`; the old names are not read. First build and
+restart the daemon (steps 1 to 3 of the section above). Then do these in order, so that the old service no longer holds
+the port:
 
 1. Stop the old service: `launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui`, then delete
    `~/Library/LaunchAgents/app.cityloom.kiln.gui.plist`. If you started it by hand instead, stop that process.
 2. In the checkout, delete what is left of the old crates: `rm -rf crates/kiln-gui crates/kiln-gui-server crates/kiln-gui-bin`.
    Git leaves their untracked build output (`dist`) behind, and a folder under `crates/` without a `Cargo.toml` stops
    every cargo command.
-3. Rename your `kiln-gui.toml` to `kiln-workbench.toml`.
-4. In it, set `static_dir` to the checkout's `crates/kiln-workbench/dist`.
+3. Move the settings of your `kiln-gui.toml` into `kiln.toml` (see the section above), then delete it.
+4. In `[workbench]`, set `static_dir` to the checkout's `crates/kiln-workbench/dist`.
 5. Build the front end (`./scripts/build-workbench.sh`) and the command (`cargo build --release -p kiln-workbench`).
 6. Copy `deploy/kiln.workbench.plist.example` to `~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist`, replace
    the placeholders, and `launchctl bootstrap` it as above.
 
-To look at the workbench without a real store, write a fixture database and a matching config (it refuses to overwrite a file,
-reads nothing real, and `--stale` makes the newest decision two hours old). It includes running work, a feed and a
+To look at the workbench without a real store, write a fixture database and a matching config, a `kiln.toml` for the
+workbench alone (it refuses to overwrite a file, reads nothing real, and `--stale` makes the newest decision two hours old). It includes running work, a feed and a
 withheld feed, whose leases last six hours:
 
 ```
 cargo run -p kiln-workbench --example make_fixture --features test-support -- /path/fixture.db
 kiln-workbench --config /path/kiln-workbench.fixture.toml
 ```
+
+### Pausing a project
+
+The **Projects** page (`#/projects`) lists every project under its product, each Running or Paused, with a button to
+pause or resume it. A change applies from the next pass: it does not stop a run under way. Resuming asks first, as it can
+start work that spends API credit; pausing does not ask. If a change is refused the page says why, and each row keeps
+showing what the server last reported. It needs no token: anyone who can use a browser on this Mac can use it.
+
+The page uses two requests. `GET /api/projects` lists every project the last recording pass found, ordered by product, then name:
+
+```
+{"projects":[{"id":"<linear project id>","name":"web","product":"Shop","paused":false}]}
+```
+
+To pause or resume one, send `POST /api/project/<id>/pause` with the body `{"paused": true}` or `{"paused": false}`,
+`Content-Type: application/json` and an `Origin` header naming the workbench itself; no token is asked for. **Resuming a
+project can start work that spends API credit.**
+
+```
+curl -X POST http://127.0.0.1:8788/api/project/<id>/pause \
+  -H 'Origin: http://127.0.0.1:8788' -H 'Content-Type: application/json' -d '{"paused": true}'
+```
+
+The answer to a stored change is the body sent. Otherwise nothing is written: 400 for a body that is not that object,
+403 for a missing or foreign `Host` or `Origin`, 404 for an id that is not listed, 409 when there is no database or it
+has no pause table yet (start a `kiln-runtime` daemon of this version, or upgrade and restart an older one: it makes both
+when it starts, and records the projects after its first live run of a loop), 413 for a body over 1024 bytes, 415 for another content type,
+503 when the database is busy for 2 seconds, and 500 when it cannot be written. The workbench never creates the database.
 
 ### Running and agent activity
 
@@ -590,7 +671,9 @@ Known to stay visible:
 Security:
 
 - Loopback only; the `Host` and `Origin` headers are checked, and a request with another one is refused.
-- GET only, and the answers are text only.
+- GET, and the one `POST` that [pauses or resumes a project](#pausing-a-project); the answers are text only.
+- The one write is to `project_pauses`. It needs no token: the `Host` and `Origin` checks stop web pages, not programs.
+  **Any program on this machine can send the request**, and so pause or resume a project.
 - The details of hidden tests are behind a separate bearer token, kept in `hidden_token_file` (mode 0600, refused
   otherwise). Leave the key out to turn them off. The page holds the token in memory only, never in storage or a URL.
 - Never tunnel or forward the port, and never log the token.

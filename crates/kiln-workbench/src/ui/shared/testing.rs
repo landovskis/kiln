@@ -58,6 +58,8 @@ pub struct FakeApi {
     pub asked: RefCell<Vec<String>>,
     /// Test only: the path and the `Authorization` value of each bearer call, in order.
     pub bearer_calls: RefCell<Vec<(String, String)>>,
+    /// Test only: the path and body of each POST, in order.
+    pub posted: RefCell<Vec<(String, String)>>,
     /// Test only: what happened, in order ("request sent", plus whatever a test pushes).
     pub events: RefCell<Vec<String>>,
     /// While true a bearer call does not answer (its future stays pending).
@@ -65,6 +67,12 @@ pub struct FakeApi {
 }
 
 impl Api for FakeApi {
+    fn post_json(&self, path: &str, body: &str) -> impl Future<Output = Result<String, ApiFailure>> {
+        self.posted.borrow_mut().push((path.to_string(), body.to_string()));
+        let answer = self.answers.borrow_mut().pop_front().unwrap_or(Err(ApiFailure::Unreachable));
+        std::future::ready(answer)
+    }
+
     fn get_json(&self, path: &str) -> impl Future<Output = Result<String, ApiFailure>> {
         self.asked.borrow_mut().push(path.to_string());
         let answer = self.answers.borrow_mut().pop_front().unwrap_or(Err(ApiFailure::Unreachable));
