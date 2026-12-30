@@ -145,41 +145,26 @@ pub(crate) fn finish_ideate(
     ok
 }
 
-/// How one product's pass ended; `stopped` when the API key is refused or the limit is spent, which no later product can fix.
-pub(crate) struct ProductEnd {
-    pub outcome: LoopOutcome,
-    pub stopped: bool,
-}
-
-/// Runs `pass` once per product, in the clone of its primary repository: the other repositories of a product, and every
-/// product after one that `stopped`, are left out. A repository that no product lists is the repository of its own pass.
-/// `load` reads one clone's configuration.
+/// Runs `pass` once per product of `args` (one, when it names a unit), in the clone of its primary repository: the other
+/// repositories of a product are left out. A repository that no product lists is the repository of its own pass. `load`
+/// reads one clone's configuration.
 pub(crate) fn ideate_each_product(
     args: &LoopArgs,
     shell: &dyn Shell,
     err: &mut dyn Write,
     load: &dyn Fn(&LoopArgs) -> Result<Config, String>,
-    pass: &mut dyn FnMut(&LoopArgs, Config, &mut dyn Write) -> ProductEnd,
+    pass: &mut dyn FnMut(&LoopArgs, Config, &mut dyn Write) -> LoopOutcome,
 ) -> LoopOutcome {
-    let mut stopped = false;
-    crate::git::repos::each_applicable(args, shell, err, &mut |a, err| {
-        if stopped {
-            return None;
-        }
-        match load(a) {
-            Err(message) => Some(LoopOutcome::Refused(message)),
-            Ok(cfg) if !cfg.product_repos().is_empty() && !cfg.is_primary() => None,
-            Ok(cfg) => {
-                let end = pass(a, cfg, err);
-                stopped = end.stopped;
-                Some(end.outcome)
-            }
-        }
+    crate::git::repos::each_applicable(args, shell, err, &mut |a, err| match load(a) {
+        Err(message) => Some(LoopOutcome::Refused(message)),
+        Ok(cfg) if !cfg.product_repos().is_empty() && !cfg.is_primary() => None,
+        Ok(cfg) => Some(pass(a, cfg, err)),
     })
 }
 
-/// One ideate pass over every product against the real Linear, Docker sandboxes, git and clock, written to `out` and `err`.
-/// `Mode::DryRun` takes no lock, opens no database and needs no `enabled`.
+/// One ideate pass for the product `args` names (every product when it names none) against the real Linear, Docker
+/// sandboxes, git and clock, written to `out` and `err`. `Mode::DryRun` takes no lock, opens no database and needs no
+/// `enabled`.
 ///
 /// `changed` is true when a live pass created an issue.
 pub fn run_ideate_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
@@ -195,15 +180,15 @@ pub fn run_ideate_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &m
 
 enum End {
     LockBusy,
-    Done { ok: bool, changed: bool, stopped: bool },
+    Done { ok: bool, changed: bool },
 }
 
-fn ideate_product(cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &mut dyn Write) -> ProductEnd {
+fn ideate_product(cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
     match ideate_pass_once(cfg, opts, out, err) {
-        Ok(End::LockBusy) => ProductEnd { outcome: LoopOutcome::LockBusy, stopped: false },
-        Ok(End::Done { ok: true, changed, stopped }) => ProductEnd { outcome: LoopOutcome::Ok { changed }, stopped },
-        Ok(End::Done { ok: false, changed, stopped }) => ProductEnd { outcome: LoopOutcome::Errors { changed }, stopped },
-        Err(message) => ProductEnd { outcome: LoopOutcome::Refused(message), stopped: false },
+        Ok(End::LockBusy) => LoopOutcome::LockBusy,
+        Ok(End::Done { ok: true, changed }) => LoopOutcome::Ok { changed },
+        Ok(End::Done { ok: false, changed }) => LoopOutcome::Errors { changed },
+        Err(message) => LoopOutcome::Refused(message),
     }
 }
 
@@ -274,7 +259,7 @@ fn ideate_pass_once(cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &m
     let ended_at = now();
     let log = store.as_ref().map(|st| st as &dyn IdeateLog);
     let ok = finish_ideate(&report, cfg.product_name(), &team, opts.dry_run, (started_at, ended_at), sandbox::interrupted(), log, out, err);
-    Ok(End::Done { ok, changed: !opts.dry_run && !report.proposed.is_empty(), stopped: report.stop.is_some() })
+    Ok(End::Done { ok, changed: !opts.dry_run && !report.proposed.is_empty() })
 }
 
 #[cfg(test)]
@@ -361,7 +346,7 @@ mod tests {
         );
         let config = dir.join("kiln.toml");
         std::fs::write(&config, toml).unwrap();
-        LoopArgs { config, root: dir.join("root") }
+        LoopArgs::new(config, dir.join("root"))
     }
 
     fn config_of(args: &LoopArgs) -> Result<Config, String> {
@@ -379,7 +364,7 @@ mod tests {
         Ok(cfg)
     }
 
-    fn walk(args: &LoopArgs, ends: Vec<ProductEnd>) -> (LoopOutcome, Vec<String>) {
+    fn walk(args: &LoopArgs, ends: Vec<LoopOutcome>) -> (LoopOutcome, Vec<String>) {
         let shell = Recorder::new(vec![Recorder::ok(""), Recorder::ok(""), Recorder::ok("")]);
         let (ran, mut ends) = (RefCell::new(Vec::new()), ends.into_iter());
         let outcome = ideate_each_product(args, &shell, &mut Vec::new(), &config_of, &mut |_, cfg, _| {
@@ -389,27 +374,34 @@ mod tests {
         (outcome, ran.into_inner())
     }
 
-    fn end(outcome: LoopOutcome, stopped: bool) -> ProductEnd {
-        ProductEnd { outcome, stopped }
-    }
-
     #[test]
     fn each_product_runs_in_its_primary_clone_and_a_failure_does_not_stop_the_next() {
         let dir = tempfile::tempdir().unwrap();
         let args = workspace(dir.path());
-        let ends = vec![end(LoopOutcome::Refused("no agent file".into()), false), end(LoopOutcome::Ok { changed: true }, false)];
+        let ends = vec![LoopOutcome::Refused("no agent file".into()), LoopOutcome::Ok { changed: true }];
         let (outcome, ran) = walk(&args, ends);
         assert_eq!(ran, ["o/a", "o/c"], "the primaries only, and the second still ran");
         assert!(matches!(outcome, LoopOutcome::Ok { changed: true } | LoopOutcome::Errors { .. }), "{outcome:?}");
     }
 
     #[test]
-    fn a_claude_stop_skips_the_remaining_products() {
+    fn a_claude_stop_in_one_product_does_not_skip_another() {
         let dir = tempfile::tempdir().unwrap();
         let args = workspace(dir.path());
-        let (outcome, ran) = walk(&args, vec![end(LoopOutcome::Errors { changed: false }, true)]);
-        assert_eq!(ran, ["o/a"]);
+        let (outcome, ran) = walk(&args, vec![LoopOutcome::Errors { changed: false }, LoopOutcome::Ok { changed: false }]);
+        assert_eq!(ran, ["o/a", "o/c"]);
         assert!(matches!(outcome, LoopOutcome::Errors { .. }), "{outcome:?}");
+    }
+
+    #[test]
+    fn an_ideate_pass_runs_for_the_wakes_product_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = workspace(dir.path());
+        for (unit, primary) in [("A", "o/a"), ("C", "o/c")] {
+            let (outcome, ran) = walk(&args.for_unit(unit), vec![LoopOutcome::Ok { changed: true }]);
+            assert_eq!(ran, [primary], "{unit}");
+            assert_eq!(outcome, LoopOutcome::Ok { changed: true });
+        }
     }
 
     struct Log(RefCell<Vec<crate::store::IdeatePass>>);

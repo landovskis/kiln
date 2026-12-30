@@ -215,7 +215,8 @@ pub fn worktree_folders(kiln_toml: &Path, root: &Path) -> Result<Vec<PathBuf>, S
 
 /// What to run a pass over: without a `[workspace]` the arguments as they are; with one, one `LoopArgs` per distinct
 /// paired repository, its root the clone's main checkout (cloned or fetched first). A repository whose clone fails is
-/// left out with one line on `err`; `Err` only when none remains.
+/// left out with one line on `err`; `Err` only when none remains. With `args.unit` only the repositories of the product
+/// of that name are prepared; `Err` when no product has it.
 pub fn roots(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write) -> Result<Vec<LoopArgs>, String> {
     roots_and_skips(args, shell, err).map(|(found, _)| found)
 }
@@ -229,10 +230,20 @@ pub fn roots_and_skips(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write) 
         None => return Ok((vec![args.clone()], Vec::new())),
         Some(p) => p,
     };
+    if let Some(unit) = &args.unit
+        && !pairs.products.contains(unit)
+    {
+        return Err(format!("no product is named {unit:?}"));
+    }
+    let wanted = pairs.repos.iter().zip(&pairs.products).filter(|(_, product)| args.unit.as_ref().is_none_or(|u| u == *product));
     let (mut found, mut skipped) = (Vec::new(), Vec::new());
-    for repo in &pairs.repos {
+    for (repo, _) in wanted {
         match ensure_clone(shell, &pairs.dir, repo) {
-            Ok(main) => found.push(LoopArgs { config: args.config.clone(), root: main }),
+            Ok(main) => {
+                let mut one = args.clone();
+                one.root = main;
+                found.push(one);
+            }
             Err(e) => {
                 let _ = writeln!(err, "repository {repo} skipped: {e}");
                 skipped.push((repo.clone(), e));
@@ -595,7 +606,7 @@ mod tests {
     fn args_with(dir: &Path, toml: &str) -> LoopArgs {
         let config = dir.join("kiln.toml");
         std::fs::write(&config, toml).unwrap();
-        LoopArgs { config, root: dir.join("root") }
+        LoopArgs::new(config, dir.join("root"))
     }
 
     fn two_repos(dir: &Path) -> LoopArgs {
@@ -738,6 +749,45 @@ mod tests {
         let got = roots(&args, &shell, &mut err).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!((&got[0].config, &got[0].root), (&args.config, &args.root));
+        assert!(shell.calls.borrow().is_empty() && err.is_empty());
+    }
+
+    /// `two_repos`, and a second product `C` with `o/c`.
+    fn two_products(dir: &Path) -> LoopArgs {
+        let args = two_repos(dir);
+        let toml = std::fs::read_to_string(&args.config).unwrap() + "[[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"o/c\"\n";
+        std::fs::write(&args.config, toml).unwrap();
+        args
+    }
+
+    #[test]
+    fn roots_keep_only_the_repositories_of_the_named_product() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = two_products(dir.path());
+        let ws = dir.path().join("ws");
+        for (unit, repos) in [("A", &["o/a", "o/b"][..]), ("C", &["o/c"])] {
+            let shell = Recorder::new(repos.iter().map(|_| Recorder::ok("")).collect());
+            let got = roots(&args.for_unit(unit), &shell, &mut Vec::new()).unwrap();
+            let mains: Vec<PathBuf> = repos.iter().map(|r| ws.join(r).join("main")).collect();
+            assert_eq!(got.iter().map(|a| a.root.clone()).collect::<Vec<_>>(), mains, "{unit}");
+            assert!(got.iter().all(|a| a.unit.as_deref() == Some(unit)), "each keeps the unit it runs for");
+            assert_eq!(shell.calls.borrow().len(), repos.len(), "no other product's repository is touched for {unit}");
+        }
+        // A name no product has is refused, and nothing is cloned.
+        let shell = Recorder::new(vec![]);
+        let err = roots(&args.for_unit("Nope"), &shell, &mut Vec::new()).unwrap_err();
+        assert!(err.contains("Nope"), "{err}");
+        assert!(shell.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn without_a_workspace_the_unit_filter_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = args_with(dir.path(), "allowed_authors = []\n");
+        let shell = Recorder::new(vec![]);
+        let mut err = Vec::new();
+        let got = roots(&args.for_unit("o/r"), &shell, &mut err).unwrap();
+        assert_eq!(got.iter().map(|a| (&a.config, &a.root)).collect::<Vec<_>>(), [(&args.config, &args.root)]);
         assert!(shell.calls.borrow().is_empty() && err.is_empty());
     }
 

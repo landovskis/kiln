@@ -41,11 +41,26 @@ pub enum LoopOutcome {
     Refused(String),
 }
 
-/// What the loops need to find their configuration.
+/// What the loops need to find their configuration, and which product they run for.
 #[derive(Debug, Clone)]
 pub struct LoopArgs {
     pub config: PathBuf,
     pub root: PathBuf,
+    /// The unit (`daemon::units::Unit::name`) to run for; `None` is every paired repository. Without a `[workspace]`
+    /// there is one repository and it changes nothing.
+    pub unit: Option<String>,
+}
+
+impl LoopArgs {
+    /// Over every paired repository.
+    pub fn new(config: PathBuf, root: PathBuf) -> LoopArgs {
+        LoopArgs { config, root, unit: None }
+    }
+
+    /// The same, over the repositories of `unit` alone.
+    pub fn for_unit(&self, unit: &str) -> LoopArgs {
+        LoopArgs { unit: Some(unit.to_string()), ..self.clone() }
+    }
 }
 
 /// Why a merge pass may not run, or `Ok`. A live pass needs `[merge] enabled = true`; a dry run does not (it takes
@@ -545,7 +560,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            World { dir, args: LoopArgs { config, root } }
+            World { dir, args: LoopArgs::new(config, root) }
         }
 
         fn state(&self) -> PathBuf {

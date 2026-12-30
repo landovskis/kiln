@@ -350,7 +350,7 @@ impl kiln_core::faults::FaultsCheck for NoStation {
 /// Err for a refusal (configuration, usage).
 fn run_notify(args: &[String]) -> Result<bool, String> {
     let parsed = notify::cmd::parse(args, USAGE)?;
-    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let largs = loops::LoopArgs::new(parsed.config, parsed.root);
     let mode = if parsed.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
     answer(notify::cmd::run_notify_loop(&largs, mode, &mut out, &mut err))
@@ -360,7 +360,7 @@ fn run_notify(args: &[String]) -> Result<bool, String> {
 /// finished, 1 when a read or the store failed, 2 when it was refused.
 fn run_metrics(args: &[String]) -> Result<bool, String> {
     let parsed = metrics::cmd::parse(args, USAGE)?;
-    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let largs = loops::LoopArgs::new(parsed.config, parsed.root);
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
     answer(metrics::cmd::run_metrics(&largs, &mut out, &mut err))
 }

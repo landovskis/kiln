@@ -277,7 +277,7 @@ mod tests {
         }
         let config = dir.join("kiln.toml");
         std::fs::write(&config, toml).unwrap();
-        LoopArgs { config, root: dir.join("root") }
+        LoopArgs::new(config, dir.join("root"))
     }
 
     /// The configuration of the clone at `root` (`<ws>/<owner>/<name>/main`) in the product of `o/a` and `o/b`.
@@ -359,6 +359,33 @@ mod tests {
         assert_eq!(out, LoopOutcome::Ok { changed: false });
         let said = String::from_utf8(err).unwrap();
         assert!(said.contains("o/a") && said.contains("no such repository"), "{said}");
+    }
+
+    #[test]
+    fn a_unit_whose_repositories_cannot_be_prepared_is_refused_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = workspace(dir.path(), &["o/a"]);
+        let toml = std::fs::read_to_string(&args.config).unwrap() + "[[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"o/c\"\n";
+        std::fs::write(&args.config, toml).unwrap();
+        // `o/c`'s own configuration: the primary of its product.
+        let load = |a: &LoopArgs| {
+            let mut cfg = config_of(a)?;
+            let repos = vec![ProductRepo { repo: "o/c".into(), site: None, sonar_project_key: None, sonar_pull_requests: None }];
+            cfg.products.push(ProductConfig { name: "C".into(), team: "C".into(), paused_projects: vec![], repos });
+            Ok(cfg)
+        };
+        // One answer: a run that also prepared `o/c` would ask the shell twice.
+        let failed = CmdOut { stdout: String::new(), stderr: "fatal: no such repository".into(), status: Some(128) };
+        let (mut err, shell) = (Vec::new(), Recorder::new(vec![failed]));
+        let (out, passes) = run(&args.for_unit("A"), &shell, &mut err, &load);
+        assert!(matches!(out, LoopOutcome::Refused(_)), "another product's pass must not hide it: {out:?}");
+        assert!(passes.is_empty(), "{passes:?}");
+        assert!(String::from_utf8(err).unwrap().contains("o/a"));
+
+        let (mut err, shell) = (Vec::new(), Recorder::new(vec![Recorder::ok("")]));
+        let (out, passes) = run(&args.for_unit("C"), &shell, &mut err, &load);
+        assert_eq!((out, passes), (LoopOutcome::Ok { changed: true }, vec!["o/c".to_string()]));
+        assert!(err.is_empty(), "nothing is said of the other product: {}", String::from_utf8_lossy(&err));
     }
 
     #[test]

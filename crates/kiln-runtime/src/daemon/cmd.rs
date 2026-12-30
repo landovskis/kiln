@@ -4,6 +4,7 @@
 //! count) as input, so the tests run the same assembly in-process with fakes; [`run`] only supplies the real ones and
 //! blocks. The process leaves through the supervisor's `exit(0)` or the watchdog's `exit(70)`.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,8 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kiln_core::wake::{LoopKind, Reason, Wake, Window};
 
-use crate::config::Config;
 use crate::config::daemon::{DaemonConfig, HooksConfig, read_secret_0600};
+use crate::config::{Config, DEFAULT_IDEATE_INTERVAL_HOURS};
 use crate::daemon::receiver::{self, Accept, Receiver, Secrets};
 use crate::daemon::scheduler::{self, Clock, SystemClock};
 use crate::daemon::units::Unit;
@@ -113,7 +114,7 @@ fn load_each(roots: &[LoopArgs], loader: &dyn Fn(&Path, &Path) -> Result<Config,
 
 /// The paired repositories' roots (without a `[workspace]` the one root given) with each one's resolved configuration.
 fn load_all(config: &Path, root: &Path, err: &mut dyn Write) -> Result<Vec<(PathBuf, Config)>, String> {
-    let args = LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() };
+    let args = LoopArgs::new(config.to_path_buf(), root.to_path_buf());
     let shell = RealShell { interrupted: crate::sandbox::interrupted };
     for line in crate::config::ignored_runner_keys(config) {
         let _ = writeln!(err, "kiln-runtime daemon: {line}");
@@ -136,10 +137,9 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         eprintln!("kiln-runtime daemon: the {} loop is not run: {reason}", kind.name());
     }
     let mode = if dry_run { Mode::DryRun } else { Mode::Live };
-    let cfgs: Vec<Config> = loaded.iter().map(|(_, c)| c.clone()).collect();
     // A dry run makes no sandbox.
     let infra = if dry_run { None } else { infra_prepare(cfg, config, root) };
-    let real: Arc<dyn Runner> = Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL });
+    let real: Arc<dyn Runner> = Arc::new(RealRunner { args: LoopArgs::new(config.to_path_buf(), root.to_path_buf()), mode, loops: Loops::REAL });
     let real = match &infra {
         Some(prepare) => Arc::new(InfraFirst { inner: real, prepare: prepare.clone() }),
         None => real,
@@ -150,14 +150,14 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         units: units.iter().map(|u| u.name.clone()).collect(),
         daemon,
         hooks: hooks.map(|cfg_hooks| HooksSetup { cfg: cfg_hooks, units }),
-        // The loops expand the original arguments per repository themselves.
+        // The loops expand the original arguments, narrowed to the wake-up's unit, per repository themselves.
         runner: Arc::new(IdeateInterval {
             inner: Arc::new(
-                RecordingRunner::new(real, LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, record_decisions, real_now)
+                RecordingRunner::new(real, LoopArgs::new(config.to_path_buf(), root.to_path_buf()), mode, record_decisions, real_now)
                     .for_repositories(paired_count(config, root)),
             ),
             db_path: cfg.db_path.clone(),
-            interval_hours: cfgs.iter().find_map(|c| c.ideate().ok().filter(|i| i.enabled).map(|i| i.interval_hours)).unwrap_or(24),
+            interval_hours: ideate_intervals(&loaded),
             now: real_now,
         }),
         clock: Arc::new(SystemClock::new()),
@@ -221,7 +221,7 @@ impl Loops {
     };
 }
 
-/// Maps a wake-up to the loop's own entry point: the loop as a plain function.
+/// Maps a wake-up to the loop's own entry point (the loop as a plain function), for the wake-up's product alone.
 pub struct RealRunner {
     args: LoopArgs,
     mode: Mode,
@@ -233,16 +233,17 @@ impl Runner for RealRunner {
         // Unlocked handles: a run lasts for minutes, and a lock held that long would stall the receiver's and the
         // scheduler's log lines. Each write locks for itself.
         let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+        let args = self.args.for_unit(&wake.product);
         let restrict = Restrict { project: wake.project.clone(), issue: wake.issue.clone() };
         let outcome = match kind {
             // Deploy and merge are whole-loop: the restriction is for intake, plan and implement.
-            LoopKind::Deploy => (self.loops.deploy)(&self.args, self.mode, self.mode == Mode::Live, &mut out, &mut err),
-            LoopKind::Merge => (self.loops.merge)(&self.args, self.mode, &mut out, &mut err),
-            LoopKind::Intake => (self.loops.intake)(&self.args, self.mode, &restrict, &mut out, &mut err),
-            LoopKind::Plan => (self.loops.plan)(&self.args, self.mode, &restrict, &mut out, &mut err),
-            LoopKind::Implement => (self.loops.implement)(&self.args, self.mode, &restrict, &mut out, &mut err),
-            // Ideate is whole-loop too: it proposes for every product, whatever project or issue woke it.
-            LoopKind::Ideate => (self.loops.ideate)(&self.args, self.mode, &mut out, &mut err),
+            LoopKind::Deploy => (self.loops.deploy)(&args, self.mode, self.mode == Mode::Live, &mut out, &mut err),
+            LoopKind::Merge => (self.loops.merge)(&args, self.mode, &mut out, &mut err),
+            LoopKind::Intake => (self.loops.intake)(&args, self.mode, &restrict, &mut out, &mut err),
+            LoopKind::Plan => (self.loops.plan)(&args, self.mode, &restrict, &mut out, &mut err),
+            LoopKind::Implement => (self.loops.implement)(&args, self.mode, &restrict, &mut out, &mut err),
+            // Ideate is whole-loop too: it proposes for the whole product, whatever project or issue woke it.
+            LoopKind::Ideate => (self.loops.ideate)(&args, self.mode, &mut out, &mut err),
         };
         if let LoopOutcome::Refused(message) = &outcome {
             eprintln!("kiln-runtime daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
@@ -306,21 +307,35 @@ fn infra_prepare(cfg: &Config, config: &Path, root: &Path) -> Option<Prepare> {
 // ---------------------------------------------------------------------------------------------------------------
 // The ideate interval
 
-/// Wraps a runner: a sweep or start-up wake of the ideate loop runs only when `interval_hours` have passed since a
-/// pass last ended; a manual wake always runs. Every other loop passes straight through. A store error lets the run
+/// Wraps a runner: a sweep or start-up wake of the ideate loop runs only when the `interval_hours` of the
+/// wake's product have passed since a pass of that product last ended; a manual wake always runs. Every other loop passes straight through. A store error lets the run
 /// go ahead: a pass that is too early does less harm than one that never comes.
 struct IdeateInterval {
     inner: Arc<dyn Runner>,
     db_path: PathBuf,
-    interval_hours: u32,
+    /// Each product's `interval_hours`, by unit name.
+    interval_hours: HashMap<String, u32>,
     now: fn() -> i64,
+}
+
+/// Each unit's `interval_hours`, from its own configuration: that of its first loaded repository, the primary when it
+/// loaded. A unit whose `[ideate]` has problems has none (its passes are refused).
+fn ideate_intervals(loaded: &[(PathBuf, Config)]) -> HashMap<String, u32> {
+    let mut intervals = HashMap::new();
+    for (_, cfg) in loaded {
+        if let Ok(ideate) = cfg.ideate() {
+            intervals.entry(cfg.unit().to_string()).or_insert(ideate.interval_hours);
+        }
+    }
+    intervals
 }
 
 impl Runner for IdeateInterval {
     fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
         if kind == LoopKind::Ideate && matches!(wake.reason, Reason::Sweep | Reason::Start) {
-            let last = Store::open(&self.db_path).and_then(|s| s.last_ideate_pass_end()).unwrap_or(None);
-            if !loops::ideate::ideate_due(last, (self.now)(), self.interval_hours) {
+            let last = Store::open(&self.db_path).and_then(|s| s.last_ideate_pass_end(&wake.product)).unwrap_or(None);
+            let hours = self.interval_hours.get(&wake.product).copied().unwrap_or(DEFAULT_IDEATE_INTERVAL_HOURS);
+            if !loops::ideate::ideate_due(last, (self.now)(), hours) {
                 return LoopOutcome::Ok { changed: false };
             }
         }
@@ -337,7 +352,7 @@ const RECORD_EVERY_SECS: i64 = 300;
 /// The most the spacing grows to, so the newest record stays well inside the workbench's default `stale_after_secs` (1800).
 const RECORD_EVERY_MAX_SECS: i64 = 900;
 
-/// The shadow pass, for the daemon: places every issue and records the decisions, in every paired repository. Each
+/// The shadow pass, for the daemon: places every issue and records the decisions, in every repository of `args`. Each
 /// checkout of a `[workspace]` is first cloned or fast-forwarded; the pass itself reads Linear and GitHub and writes only
 /// Kiln's own store.
 fn record_decisions(args: &LoopArgs) -> Result<(), String> {
@@ -404,8 +419,8 @@ fn paired_count(config: &Path, root: &Path) -> usize {
     crate::git::repos::paired(config, root).ok().flatten().map_or(1, |p| p.repos.len())
 }
 
-/// Wraps a runner: after a live run of any loop it records where every issue is, at most every `every` seconds,
-/// so the stored line (and the workbench over it) follows what the loops do. A failed recording is logged and never fails the
+/// Wraps a runner: after a live run of any loop it records where every issue of the wake-up's product is, at most every
+/// `every` seconds for each product, so the stored line (and the workbench over it) follows what the loops do. A failed recording is logged and never fails the
 /// run; a dry-run daemon records nothing.
 pub struct RecordingRunner {
     inner: Arc<dyn Runner>,
@@ -413,14 +428,15 @@ pub struct RecordingRunner {
     mode: Mode,
     record: fn(&LoopArgs) -> Result<(), String>,
     now: fn() -> i64,
-    last: std::sync::Mutex<Option<i64>>,
-    /// The least time between two recordings.
+    /// When each unit was last recorded, by name.
+    last: std::sync::Mutex<HashMap<String, i64>>,
+    /// The least time between two recordings of one unit.
     every: i64,
 }
 
 impl RecordingRunner {
     pub fn new(inner: Arc<dyn Runner>, args: LoopArgs, mode: Mode, record: fn(&LoopArgs) -> Result<(), String>, now: fn() -> i64) -> RecordingRunner {
-        RecordingRunner { inner, args, mode, record, now, last: std::sync::Mutex::new(None), every: RECORD_EVERY_SECS }
+        RecordingRunner { inner, args, mode, record, now, last: std::sync::Mutex::default(), every: RECORD_EVERY_SECS }
     }
 
     /// Spaces recordings by `count` times [`RECORD_EVERY_SECS`], up to [`RECORD_EVERY_MAX_SECS`]. Each one reads every
@@ -437,16 +453,16 @@ impl Runner for RecordingRunner {
         let looked = matches!(outcome, LoopOutcome::Ok { .. } | LoopOutcome::Errors { .. });
         if self.mode == Mode::Live && looked {
             let now = (self.now)();
-            // The slot is taken before the recording, so two loops finishing together record once.
+            // The slot is taken before the recording, so two loops of a product finishing together record once.
             let due = {
                 let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-                let due = last.is_none_or(|at| now - at >= self.every);
+                let due = last.get(&wake.product).is_none_or(|at| now - at >= self.every);
                 if due {
-                    *last = Some(now);
+                    last.insert(wake.product.clone(), now);
                 }
                 due
             };
-            if due && let Err(e) = (self.record)(&self.args) {
+            if due && let Err(e) = (self.record)(&self.args.for_unit(&wake.product)) {
                 eprintln!("kiln-runtime daemon: the decisions could not be recorded: {}", e.lines().next().unwrap_or_default());
             }
         }
@@ -841,7 +857,7 @@ mod tests {
         fn now() -> i64 {
             NOW.load(Ordering::SeqCst)
         }
-        let args = LoopArgs { config: "c".into(), root: ".".into() };
+        let args = LoopArgs::new("c".into(), ".".into());
         let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Sweep };
         let live = RecordingRunner::new(Arc::new(Inner(LoopOutcome::Ok { changed: false })), args.clone(), Mode::Live, record, now);
         live.run(LoopKind::Merge, &wake);
@@ -1072,7 +1088,7 @@ mod tests {
 
     fn gated(db: &Path, now: fn() -> i64) -> (Arc<Count>, IdeateInterval) {
         let count = Arc::new(Count(std::sync::atomic::AtomicU32::new(0)));
-        (count.clone(), IdeateInterval { inner: count, db_path: db.to_path_buf(), interval_hours: 24, now })
+        (count.clone(), IdeateInterval { inner: count, db_path: db.to_path_buf(), interval_hours: HashMap::from([(UNIT.to_string(), 24)]), now })
     }
 
     fn wake_of(kind: LoopKind, reason: Reason) -> Wake {
@@ -1102,7 +1118,7 @@ mod tests {
             .record_ideate_pass(&crate::store::IdeatePass {
                 started_at: 999_000,
                 ended_at: 1_000_000,
-                product: "A".into(),
+                product: UNIT.into(),
                 proposed: 1,
                 dropped: 0,
                 stopped_on: None,
@@ -1130,7 +1146,7 @@ mod tests {
             .record_ideate_pass(&crate::store::IdeatePass {
                 started_at: 1,
                 ended_at: 1_000_000,
-                product: "A".into(),
+                product: UNIT.into(),
                 proposed: 0,
                 dropped: 0,
                 stopped_on: None,
@@ -1139,6 +1155,97 @@ mod tests {
         let (count, gate) = gated(&db, now);
         gate.run(LoopKind::Ideate, &wake_of(LoopKind::Ideate, Reason::Manual));
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_sweep_wake_runs_when_that_products_interval_has_passed_whatever_another_product_did() {
+        fn now() -> i64 {
+            1_000_000
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("kiln.db");
+        let store = Store::open(&db).unwrap();
+        // Hours since each product's last pass, and each one's interval: `quick` and `slow` ended together.
+        for (product, hours) in [("quick", 2), ("slow", 2), ("just-ran", 0)] {
+            let ended_at = now() - hours * 3600;
+            let pass = crate::store::IdeatePass { started_at: ended_at, ended_at, product: product.into(), proposed: 0, dropped: 0, stopped_on: None };
+            store.record_ideate_pass(&pass).unwrap();
+        }
+        let intervals = [("quick", 1), ("slow", 24), ("just-ran", 1), ("never-ran", 24)];
+        let runner = Recorder::ok();
+        let gate = IdeateInterval { inner: runner.clone(), db_path: db, interval_hours: intervals.iter().map(|(p, h)| (p.to_string(), *h)).collect(), now };
+        for (product, _) in intervals {
+            gate.run(LoopKind::Ideate, &Wake { product: product.into(), ..wake_of(LoopKind::Ideate, Reason::Sweep) });
+        }
+        let ran: Vec<String> = runner.runs.lock().unwrap().iter().map(|(_, w)| w.product.clone()).collect();
+        assert_eq!(ran, ["quick", "never-ran"]);
+    }
+
+    #[test]
+    fn each_products_ideate_interval_is_that_of_its_own_configuration() {
+        use crate::config::{IdeateConfig, ProductConfig, ProductRepo};
+        let product = |name: &str, repos: &[&str]| ProductConfig {
+            name: name.into(),
+            team: name.into(),
+            paused_projects: vec![],
+            repos: repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None, sonar_project_key: None, sonar_pull_requests: None }).collect(),
+        };
+        let loaded = |repo: &str, hours: Option<u32>| {
+            let mut cfg = testutil::config(vec![]);
+            cfg.repo = repo.into();
+            cfg.products = vec![product("A", &["o/a", "o/b"]), product("C", &["o/c"]), product("D", &["o/d"])];
+            cfg.ideate = hours
+                .map(|interval_hours| IdeateConfig { enabled: true, max_open: 5, interval_hours, proposed_state: "Proposed".into() })
+                .ok_or_else(|| vec!["bad".to_string()]);
+            (PathBuf::from(repo), cfg)
+        };
+        let got = ideate_intervals(&[loaded("o/a", Some(6)), loaded("o/b", Some(7)), loaded("o/c", Some(12)), loaded("o/d", None)]);
+        assert_eq!(got, HashMap::from([("A".to_string(), 6), ("C".to_string(), 12)]));
+    }
+
+    #[test]
+    fn every_loop_is_called_for_the_wakes_unit() {
+        use std::cell::RefCell;
+        thread_local! {
+            static UNITS: RefCell<Vec<Option<String>>> = const { RefCell::new(Vec::new()) };
+        }
+        fn note(args: &LoopArgs) -> LoopOutcome {
+            UNITS.with(|u| u.borrow_mut().push(args.unit.clone()));
+            LoopOutcome::Ok { changed: false }
+        }
+        fn whole(a: &LoopArgs, _: Mode, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(a)
+        }
+        fn restricted(a: &LoopArgs, _: Mode, _: &Restrict, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(a)
+        }
+        fn deploy(a: &LoopArgs, _: Mode, _: bool, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(a)
+        }
+        let runner = RealRunner {
+            args: LoopArgs::new("c".into(), ".".into()),
+            mode: Mode::Live,
+            loops: Loops { deploy, merge: whole, intake: restricted, plan: restricted, implement: restricted, ideate: whole },
+        };
+        for kind in ALL {
+            runner.run(kind, &Wake { product: kind.name().to_string(), ..wake_of(kind, Reason::Sweep) });
+        }
+        assert_eq!(UNITS.with(|u| u.borrow().clone()), ALL.map(|k| Some(k.name().to_string())));
+    }
+
+    #[test]
+    fn each_product_is_recorded_on_its_own_spacing() {
+        static RECORDED: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+        fn record(args: &LoopArgs) -> Result<(), String> {
+            RECORDED.lock().unwrap().push(args.unit.clone());
+            Ok(())
+        }
+        let runner = RecordingRunner::new(Recorder::ok(), LoopArgs::new("c".into(), ".".into()), Mode::Live, record, || 1_000);
+        for product in ["a", "b", "a"] {
+            runner.run(LoopKind::Merge, &Wake { product: product.into(), ..wake_of(LoopKind::Merge, Reason::Sweep) });
+        }
+        // `a`'s recording does not use up `b`'s turn, and `a` is not recorded twice.
+        assert_eq!(*RECORDED.lock().unwrap(), [Some("a".to_string()), Some("b".to_string())]);
     }
 
     #[test]
@@ -1175,7 +1282,7 @@ mod tests {
             LoopOutcome::Ok { changed: false }
         }
         let fakes = Loops { deploy, merge, intake, plan, implement, ideate };
-        let args = LoopArgs { config: "c.toml".into(), root: ".".into() };
+        let args = LoopArgs::new("c.toml".into(), ".".into());
         let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), product: UNIT.to_string(), reason: Reason::Linear };
 
         // With no loop enabled, a dry run still makes all five eligible.
@@ -1495,7 +1602,7 @@ mod tests {
             }
             install_process_handlers();
             let runner = RealRunner {
-                args: LoopArgs { config: "c".into(), root: ".".into() },
+                args: LoopArgs::new("c".into(), ".".into()),
                 mode: Mode::Live,
                 loops: Loops { deploy, merge, intake: other, plan: other, implement: other, ideate },
             };
@@ -1524,7 +1631,7 @@ mod tests {
 
     #[test]
     fn one_repository_that_cannot_be_loaded_is_said_and_the_others_still_serve() {
-        let roots = ["/w/a/main", "/w/b/main"].map(|r| LoopArgs { config: "t.toml".into(), root: r.into() });
+        let roots = ["/w/a/main", "/w/b/main"].map(|r| LoopArgs::new("t.toml".into(), r.into()));
         let loader = |root: &Path, _: &Path| {
             if root.ends_with("a/main") { Err("boom".to_string()) } else { Ok(testutil::config(vec![project("p1")])) }
         };
@@ -1555,7 +1662,7 @@ mod tests {
             dir.join("ws")
         );
         std::fs::write(&toml, text).unwrap();
-        LoopArgs { config: toml, root: dir.into() }
+        LoopArgs::new(toml, dir.into())
     }
 
     #[test]
@@ -1590,7 +1697,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let toml = dir.path().join("kiln.toml");
         std::fs::write(&toml, "").unwrap();
-        let args = LoopArgs { config: toml, root: dir.path().into() };
+        let args = LoopArgs::new(toml, dir.path().into());
         let mut recorded = Vec::new();
         let result = record_each(&args, &FakeShell::new(vec![]), &mut Vec::new(), &mut |a| {
             recorded.push(a.root.clone());
@@ -1636,7 +1743,7 @@ mod tests {
         fn now() -> i64 {
             NOW.load(Ordering::SeqCst)
         }
-        let args = LoopArgs { config: "c".into(), root: ".".into() };
+        let args = LoopArgs::new("c".into(), ".".into());
         let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Sweep };
         let runner = RecordingRunner::new(Arc::new(Looked), args, Mode::Live, record, now).for_repositories(3);
         runner.run(LoopKind::Merge, &wake);
@@ -1660,7 +1767,7 @@ mod tests {
             Ok(())
         }
         let every = |count| {
-            let args = LoopArgs { config: "c".into(), root: ".".into() };
+            let args = LoopArgs::new("c".into(), ".".into());
             RecordingRunner::new(Arc::new(Looked), args, Mode::Live, record, || 0).for_repositories(count).every
         };
         assert_eq!([every(0), every(1), every(2), every(3), every(8)], [300, 300, 600, 900, 900]);
