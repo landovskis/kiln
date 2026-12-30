@@ -1,6 +1,6 @@
 //! The actions an agent takes, read from its `stream-json` lines, masked before they are stored or shown.
 
-use crate::claude::{REDACTED, replace_known};
+use crate::redact::{REDACTED, replace_known};
 use crate::secret_scan::secrets_in;
 use serde_json::Value;
 

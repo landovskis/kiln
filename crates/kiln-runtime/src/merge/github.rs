@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use crate::merge::plan::{ClosedBatch, MergedBatch, OpenIntegration, parse_batch_body};
 use kiln_core::approval::{Review, parse_reviews};
-use kiln_core::claude::redact;
 use kiln_core::code_host::CheckLine;
+use kiln_core::redact::redact;
 use serde_json::Value;
 
 use crate::git::github::GhRunner;

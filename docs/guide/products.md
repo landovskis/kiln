@@ -35,6 +35,11 @@ site = "https://site.example.com"
   with one `<issue>: skipped, its plan names a repository that is not one of the product's` line on stderr per pass. To
   recover, have an allowed author post a new plan comment: the header line `**Factory · plan**`, a blank line, then
   `Repo: owner/name` naming a listed repository as the plan's first line, then the plan. The newest counting plan wins.
+- What runs for what: intake and plan once per product, in its primary clone; implement, merge and deploy once per repository
+  of the product; ideate once per product. The daemon keeps a worker for each loop and product, and the wake queue, back-off,
+  in-flight slot and pass lock ([`<kind>-<product>.lock`](#lock-files)) are for each loop and product, so
+  one product's slow or backed-off pass leaves the others alone. Without products the root repository is the one unit. A hung
+  run still restarts the whole daemon; only that product's loop is then backed off.
 - The shadow pass, in a secondary repository, places the whole team's issues without plan routing.
 - `site` (an `https://` address) is set on the repository entry: it is what the deploy loop probes after a deploy of that
   repository. A repository with no `site` is refused by the deploy loop with a line saying so, and the other repositories still
@@ -63,3 +68,13 @@ site = "https://site.example.com"
   that names a Sonar project, as the shared `merge.md` does, must be replaced in that repository's factory folder
   (`agents/merge.md`).
 - The rest of `[runner]`, the sandbox settings and Sonar's `base_url` and `token_file` are one for all repositories.
+- A loop runs for a product only when at least one of the product's repositories could run it: a repository's own settings can
+  rule out a loop there. The daemon says at start-up which loops it runs for each product, and why it leaves one out. A product
+  none of whose repositories could be loaded at start-up keeps every loop, since its clones may come back.
+
+## Lock files
+
+A pass holds the file `<kind>-<product>.lock` beside the database, where `<product>` is the product's name in lowercase with
+every character other than an ASCII letter or digit replaced by `-`. The merge loop of the product `City Loom` locks
+`merge-city-loom.lock`; without products the root repository `owner/name` locks `merge-owner-name.lock`. Two products whose
+names come out the same (`City Loom` and `city-loom`) would share a lock, so the daemon refuses to start and names both.

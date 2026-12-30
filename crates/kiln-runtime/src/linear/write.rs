@@ -1,6 +1,6 @@
 //! Kiln's write path to Linear: comments, states and labels.
 
-use kiln_core::claude::redact;
+use kiln_core::redact::redact;
 use serde_json::{Value, json};
 
 use crate::linear::LinearClient;

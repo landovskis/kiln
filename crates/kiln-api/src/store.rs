@@ -198,6 +198,7 @@ pub const DAEMON: &str = "CREATE TABLE IF NOT EXISTS wakeups (
     kind TEXT NOT NULL,
     project TEXT,
     issue TEXT,
+    product TEXT,
     reason TEXT NOT NULL,
     queued_at INTEGER NOT NULL,
     not_before INTEGER NOT NULL,
@@ -223,6 +224,18 @@ CREATE TABLE IF NOT EXISTS daemon_loops (
     last_run_ended INTEGER,
     last_outcome TEXT,
     last_sweep INTEGER
+);
+CREATE TABLE IF NOT EXISTS daemon_unit_loops (
+    kind TEXT NOT NULL,
+    product TEXT NOT NULL,
+    consecutive_timeouts INTEGER NOT NULL DEFAULT 0,
+    consecutive_panics INTEGER NOT NULL DEFAULT 0,
+    backoff_until INTEGER,
+    last_run_started INTEGER,
+    last_run_ended INTEGER,
+    last_outcome TEXT,
+    last_sweep INTEGER,
+    PRIMARY KEY (kind, product)
 );
 CREATE TABLE IF NOT EXISTS hook_sources (
     source TEXT PRIMARY KEY,

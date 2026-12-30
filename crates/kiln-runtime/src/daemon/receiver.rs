@@ -11,12 +11,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use kiln_core::hooks::{Expect, Reject, Source, map_github, map_linear, verify_github, verify_linear};
-use kiln_core::wake::{LoopKind, Reason, Window};
+use kiln_core::hooks::{Expect, ProjectUnit, Reject, Source, map_github, map_linear, verify_github, verify_linear};
+use kiln_core::wake::{Reason, Window};
 
 use crate::config::daemon::HooksConfig;
 use crate::daemon::request;
 use crate::daemon::scheduler::Clock;
+use crate::daemon::units::{Unit, UnitLoop};
 use crate::daemon::worker::Notify;
 use crate::proxy::http::{Head, answer, remaining};
 use crate::store::Store;
@@ -33,14 +34,13 @@ impl std::fmt::Debug for Secrets {
     }
 }
 
-/// What the receiver accepts beyond `[hooks]`: the configured repository and Linear projects (they come from the
-/// project table), and the merge window the queued wake-ups use.
+/// What the receiver accepts beyond `[hooks]`: the units (each one's repositories and Linear projects, which come from
+/// the configuration), and the merge window the queued wake-ups use.
 pub struct Accept {
-    pub repos: Vec<String>,
-    pub linear_projects: Vec<String>,
+    pub units: Vec<Unit>,
     pub window: Window,
-    /// The loops the daemon runs. A wake-up for any other loop (a skill-owned one) is dropped: it is never woken.
-    pub kinds: Vec<LoopKind>,
+    /// The loops the daemon runs, each for one unit. A wake-up for any other is dropped: it has no worker to take it.
+    pub loops: Vec<UnitLoop>,
 }
 
 /// Where the receiver's one line per delivery goes. The daemon passes its own log, so a test can read every line.
@@ -396,9 +396,9 @@ fn first_of_a_spell(said: &mut bool, failing: bool) -> bool {
     first
 }
 
-/// What the daemon accepts for one paired repository.
-fn expect_for<'a>(ctx: &'a Ctx, repo: &'a str) -> Expect<'a> {
-    Expect { repo, tracker_org: &ctx.tracker_org, linear_projects: &ctx.accept.linear_projects, default_branch: &ctx.default_branch }
+/// What the daemon accepts for one repository of the unit `product`; `projects` and `products` are those of every unit.
+fn expect_for<'a>(ctx: &'a Ctx, repo: &'a str, product: &'a str, units: &'a [ProjectUnit], products: &'a [String]) -> Expect<'a> {
+    Expect { repo, product, products, tracker_org: &ctx.tracker_org, linear_projects: units, default_branch: &ctx.default_branch }
 }
 
 fn process(ctx: &Ctx, store: &Store, delivery: &Delivery) -> Answer {
@@ -442,15 +442,24 @@ fn process(ctx: &Ctx, store: &Store, delivery: &Delivery) -> Answer {
         Ok(false) => {}
         Err(_) => return refuse(500, &event, "store error"),
     }
+    let products: Vec<String> = ctx.accept.units.iter().map(|u| u.name.clone()).collect();
+    let projects: Vec<ProjectUnit> =
+        ctx.accept.units.iter().flat_map(|u| u.projects.iter().map(|project| ProjectUnit { project: project.clone(), product: u.name.clone() })).collect();
     let wakes = match source {
-        // A delivery names one repository; it is accepted when that is any of the paired ones, compared exactly.
-        Source::Github => ctx.accept.repos.iter().flat_map(|repo| map_github(github_event.unwrap_or(""), body, &expect_for(ctx, repo))).collect(),
+        // A delivery names one repository; it is accepted when a unit lists it, compared exactly, and wakes that unit.
+        Source::Github => ctx
+            .accept
+            .units
+            .iter()
+            .flat_map(|u| u.repos.iter().map(move |repo| (repo, &u.name)))
+            .flat_map(|(repo, product)| map_github(github_event.unwrap_or(""), body, &expect_for(ctx, repo, product, &projects, &products)))
+            .collect(),
         // Linear's mapping never reads the repository.
-        Source::Linear => map_linear(body, &expect_for(ctx, "")),
+        Source::Linear => map_linear(body, &expect_for(ctx, "", "", &projects, &products)),
     };
     let reason = if source == Source::Github { Reason::Github } else { Reason::Linear };
-    // Still a 200 with the delivery recorded: only the wake-ups of loops this daemon does not run are dropped.
-    let wakes: Vec<_> = wakes.into_iter().filter(|w| ctx.accept.kinds.contains(&w.kind)).collect();
+    // Still a 200 with the delivery recorded: only the wake-ups of loops this daemon does not run for the unit are dropped.
+    let wakes: Vec<_> = wakes.into_iter().filter(|w| ctx.accept.loops.iter().any(|(kind, unit)| *kind == w.kind && *unit == w.product)).collect();
     let queued = !wakes.is_empty();
     let stored = wakes
         .into_iter()
@@ -479,7 +488,10 @@ fn capture(dir: &Path, source: Source, event: &str, body: &[u8]) -> std::io::Res
 
 #[cfg(test)]
 mod tests {
+    use kiln_core::wake::LoopKind;
+
     use super::*;
+    use crate::daemon::units::every_loop;
     use crate::proxy::http::MAX_HEAD;
     use hmac::{Hmac, KeyInit, Mac};
     use kiln_core::hooks::Source;
@@ -521,6 +533,10 @@ mod tests {
         hex(&mac.finalize().into_bytes())
     }
 
+    fn unit(name: &str, repos: &[&str], projects: &[&str]) -> Unit {
+        Unit { name: name.to_string(), repos: repos.iter().map(|r| r.to_string()).collect(), projects: projects.iter().map(|p| p.to_string()).collect() }
+    }
+
     struct Harness {
         _dir: tempfile::TempDir,
         db: std::path::PathBuf,
@@ -541,10 +557,16 @@ mod tests {
         }
 
         fn with_setup(capture: bool, limits: Limits, kinds: Vec<LoopKind>) -> Harness {
-            Harness::with_repos(capture, limits, kinds, vec!["landovskis/cityloom".to_string()])
+            Harness::with_units(capture, limits, kinds, vec![unit("a", &["landovskis/cityloom"], &["proj-1"])])
         }
 
-        fn with_repos(capture: bool, limits: Limits, kinds: Vec<LoopKind>, repos: Vec<String>) -> Harness {
+        fn with_units(capture: bool, limits: Limits, kinds: Vec<LoopKind>, units: Vec<Unit>) -> Harness {
+            let names: Vec<&str> = units.iter().map(|u| u.name.as_str()).collect();
+            let loops = every_loop(&kinds, &names);
+            Harness::with_loops(capture, limits, loops, units)
+        }
+
+        fn with_loops(capture: bool, limits: Limits, loops: Vec<UnitLoop>, units: Vec<Unit>) -> Harness {
             let dir = tempfile::tempdir().unwrap();
             let db = dir.path().join("state").join("t.db");
             crate::store::Store::open(&db).unwrap();
@@ -563,7 +585,7 @@ mod tests {
             let logs = Arc::new(Mutex::new(Vec::new()));
             let sink = logs.clone();
             let log: LogFn = Arc::new(move |l| sink.lock().unwrap().push(l));
-            let accept = Accept { repos, linear_projects: vec!["proj-1".to_string()], window: W, kinds };
+            let accept = Accept { units, window: W, loops };
             let secrets = Secrets { github: GH_SECRET.to_vec(), linear: LIN_SECRET.to_vec() };
             let rx = start_with(&cfg, secrets, &db, notify.clone(), clock.clone(), accept, log, limits).unwrap();
             let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
@@ -596,6 +618,13 @@ mod tests {
 
         fn count(&self, table: &str) -> i64 {
             Connection::open(&self.db).unwrap().query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        }
+
+        /// Every queued wake-up as `(kind, product)`, sorted.
+        fn wakes(&self) -> Vec<(String, String)> {
+            let db = Connection::open(&self.db).unwrap();
+            let mut stmt = db.prepare("SELECT kind, product FROM wakeups ORDER BY kind, product").unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
         }
 
         fn log_lines(&self) -> Vec<String> {
@@ -904,14 +933,76 @@ mod tests {
 
     #[test]
     fn a_delivery_for_any_listed_repository_is_accepted_and_others_are_dropped() {
-        let repos = vec!["a/x".to_string(), "b/y".to_string()];
-        let h = Harness::with_repos(false, Limits::DEFAULT, ALL.to_vec(), repos);
+        let units = vec![unit("a", &["a/x"], &[]), unit("b", &["b/y"], &[])];
+        let h = Harness::with_units(false, Limits::DEFAULT, ALL.to_vec(), units);
         for (i, repo) in ["a/x", "b/y"].into_iter().enumerate() {
             assert_eq!(h.github("pull_request", &format!("m{i}"), &PR.replace("landovskis/cityloom", repo)), 200);
             assert!(h.log_lines().last().unwrap().ends_with("-> queued"), "{repo}: {:?}", h.log_lines());
         }
         assert_eq!(h.github("pull_request", "m9", &PR.replace("landovskis/cityloom", "c/z")), 200);
         assert!(h.log_lines().last().unwrap().ends_with("-> nothing to queue"), "c/z is not a paired repository");
+    }
+
+    fn products_of(wakes: &[(String, String)]) -> Vec<&str> {
+        wakes.iter().map(|(_, p)| p.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    }
+
+    #[test]
+    fn a_github_delivery_queues_wakes_for_the_product_that_lists_its_repository() {
+        let units = vec![unit("a", &["a/x"], &[]), unit("b", &["b/y", "b/z"], &[])];
+        let h = Harness::with_units(false, Limits::DEFAULT, ALL.to_vec(), units);
+        assert_eq!(h.github("pull_request", "m1", &PR.replace("landovskis/cityloom", "b/z")), 200);
+        let wakes = h.wakes();
+        assert!(!wakes.is_empty());
+        assert_eq!(products_of(&wakes), ["b"], "{wakes:?}");
+        assert_eq!(h.github("pull_request", "m2", &PR.replace("landovskis/cityloom", "a/x")), 200);
+        assert_eq!(products_of(&h.wakes()), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_linear_delivery_with_a_project_queues_wakes_for_that_products_loops_only() {
+        let units = vec![unit("a", &[], &["proj-0"]), unit("b", &[], &["proj-1"])];
+        let h = Harness::with_units(false, Limits::DEFAULT, ALL.to_vec(), units);
+        assert_eq!(h.linear("l1", L_COMMENT), 200);
+        let wakes = h.wakes();
+        assert!(!wakes.is_empty());
+        assert_eq!(products_of(&wakes), ["b"], "{wakes:?}");
+    }
+
+    #[test]
+    fn a_linear_delivery_without_a_project_queues_wakes_for_every_product() {
+        let units = vec![unit("a", &[], &["proj-0"]), unit("b", &[], &["proj-1"])];
+        let h = Harness::with_units(false, Limits::DEFAULT, ALL.to_vec(), units);
+        let body = L_COMMENT.replace("\"projectId\": \"proj-1\",", "");
+        assert_ne!(body, L_COMMENT, "the project id is in the fixture");
+        assert_eq!(h.linear("l1", &body), 200);
+        assert_eq!(products_of(&h.wakes()), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_wake_is_dropped_for_the_unit_the_loop_does_not_run_for_and_queued_for_the_other() {
+        let units = vec![unit("a", &["a/x"], &["proj-0"]), unit("b", &["b/y"], &["proj-1"])];
+        let mut loops = every_loop(&ALL, &["a", "b"]);
+        loops.retain(|l| *l != (LoopKind::Implement, "b".to_string()));
+        let h = Harness::with_loops(false, Limits::DEFAULT, loops, units);
+        // GitHub: a push to each one's default branch; Linear: a delivery without a project, for both.
+        for (id, repo) in [("g1", "a/x"), ("g2", "b/y")] {
+            assert_eq!(h.github("push", id, &PUSH_MAIN.replace("landovskis/cityloom", repo)), 200);
+        }
+        assert_eq!(h.linear("l1", &L_COMMENT.replace("\"projectId\": \"proj-1\",", "")), 200);
+        let wakes = h.wakes();
+        let of = |product: &str| wakes.iter().filter(|(_, p)| p == product).map(|(k, _)| k.as_str()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(of("a"), ["deploy", "implement", "intake", "merge"].into());
+        assert_eq!(of("b"), ["deploy", "intake", "merge"].into());
+    }
+
+    #[test]
+    fn a_linear_delivery_for_a_project_no_product_has_is_dropped() {
+        let units = vec![unit("a", &[], &["proj-0"]), unit("b", &[], &["proj-2"])];
+        let h = Harness::with_units(false, Limits::DEFAULT, ALL.to_vec(), units);
+        assert_eq!(h.linear("l1", L_COMMENT), 200);
+        assert_eq!(h.count("wakeups"), 0);
+        assert_eq!(h.count("deliveries"), 1);
     }
 
     #[test]
@@ -1406,7 +1497,7 @@ mod tests {
             silent_secs: 1800,
             capture: false,
         };
-        let accept = Accept { repos: vec!["a/b".to_string()], linear_projects: vec![], window: W, kinds: ALL.to_vec() };
+        let accept = Accept { units: vec![unit("a", &["a/b"], &[])], window: W, loops: every_loop(&ALL, &["a"]) };
         let secrets = Secrets { github: b"g".to_vec(), linear: b"l".to_vec() };
         let rx = start(&cfg, secrets, &db, Arc::new(Notify::new()), Arc::new(FakeClock(AtomicI64::new(NOW))), accept, Arc::new(|_| {})).unwrap();
         let addr = rx.addr;

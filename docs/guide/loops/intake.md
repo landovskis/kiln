@@ -10,7 +10,8 @@ runs the planner.
 - In a dry run it writes nothing (no Linear write, no database row), takes no lock and runs no station; it prints what a
   pass would do.
 - `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off). It does not turn the plan loop on. A live pass also needs the `[runner]` and `[sandbox]` sections and Docker.
-- A lock file `intake.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
+- A lock file `intake-<product>.lock` beside the database keeps two passes of a product from running at once
+  ([how the name is made](../products.md#lock-files)); a pass that finds it held prints
   `another pass is running`. Each live pass records a row in the database's `intake_passes` table.
 - A station failure writes nothing to Linear for that issue.
 

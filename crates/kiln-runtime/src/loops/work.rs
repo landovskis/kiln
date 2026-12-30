@@ -6,6 +6,7 @@ use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiln_core::trust::Trust;
+use kiln_core::wake::LoopKind;
 
 use crate::git::github::ShellGh;
 use crate::implement::cmd::{self, ImplementDeps, ImplementEnd};
@@ -82,10 +83,7 @@ pub fn run_plan_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Wr
     )
 }
 
-/// Intake runs once per product, in its primary repository: in a `[workspace]` the other repositories of a product
-/// answer `Ok { changed: false }` without a pass, a line or a refusal. A repository that no product lists (and any run
-/// without products) is the repository of its own pass, as it always was. `load` reads one clone's configuration; a
-/// clone that cannot be prepared never reaches `pass`, so a secondary never takes the primary's place.
+/// Runs the intake or plan `pass` once per product, in its primary repository: see [`crate::git::repos::each_primary`].
 fn intake_in_primary(
     args: &LoopArgs,
     shell: &dyn crate::shared::shell::Shell,
@@ -93,11 +91,7 @@ fn intake_in_primary(
     load: &dyn Fn(&LoopArgs) -> Result<crate::config::Config, String>,
     pass: &mut dyn FnMut(&LoopArgs, crate::config::Config, &mut dyn Write) -> LoopOutcome,
 ) -> LoopOutcome {
-    crate::git::repos::each_applicable(args, shell, err, &mut |a, err| match load(a) {
-        Err(message) => Some(LoopOutcome::Refused(message)),
-        Ok(cfg) if !cfg.product_repos().is_empty() && !cfg.is_primary() => None,
-        Ok(cfg) => Some(pass(a, cfg, err)),
-    })
+    crate::git::repos::each_primary(args, shell, err, load, pass)
 }
 
 fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, phase: Phase, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
@@ -131,8 +125,8 @@ fn intake_pass_once(
     let (mut _lock, mut store) = (None, None);
     if !opts.dry_run {
         let lock = match phase {
-            Phase::Intake => crate::lock_path(&cfg.db_path),
-            Phase::Plan => crate::plan_lock_path(&cfg.db_path),
+            Phase::Intake => crate::daemon::start::loop_lock_path(LoopKind::Intake, &cfg.db_path, cfg.unit()),
+            Phase::Plan => crate::daemon::start::loop_lock_path(LoopKind::Plan, &cfg.db_path, cfg.unit()),
         };
         match crate::begin_live_pass_with(&lock, &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
@@ -277,7 +271,7 @@ mod tests {
         }
         let config = dir.join("kiln.toml");
         std::fs::write(&config, toml).unwrap();
-        LoopArgs { config, root: dir.join("root") }
+        LoopArgs::new(config, dir.join("root"))
     }
 
     /// The configuration of the clone at `root` (`<ws>/<owner>/<name>/main`) in the product of `o/a` and `o/b`.
@@ -359,6 +353,33 @@ mod tests {
         assert_eq!(out, LoopOutcome::Ok { changed: false });
         let said = String::from_utf8(err).unwrap();
         assert!(said.contains("o/a") && said.contains("no such repository"), "{said}");
+    }
+
+    #[test]
+    fn a_unit_whose_repositories_cannot_be_prepared_is_refused_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = workspace(dir.path(), &["o/a"]);
+        let toml = std::fs::read_to_string(&args.config).unwrap() + "[[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"o/c\"\n";
+        std::fs::write(&args.config, toml).unwrap();
+        // `o/c`'s own configuration: the primary of its product.
+        let load = |a: &LoopArgs| {
+            let mut cfg = config_of(a)?;
+            let repos = vec![ProductRepo { repo: "o/c".into(), site: None, sonar_project_key: None, sonar_pull_requests: None }];
+            cfg.products.push(ProductConfig { name: "C".into(), team: "C".into(), paused_projects: vec![], repos });
+            Ok(cfg)
+        };
+        // One answer: a run that also prepared `o/c` would ask the shell twice.
+        let failed = CmdOut { stdout: String::new(), stderr: "fatal: no such repository".into(), status: Some(128) };
+        let (mut err, shell) = (Vec::new(), Recorder::new(vec![failed]));
+        let (out, passes) = run(&args.for_unit("A"), &shell, &mut err, &load);
+        assert!(matches!(out, LoopOutcome::Refused(_)), "another product's pass must not hide it: {out:?}");
+        assert!(passes.is_empty(), "{passes:?}");
+        assert!(String::from_utf8(err).unwrap().contains("o/a"));
+
+        let (mut err, shell) = (Vec::new(), Recorder::new(vec![Recorder::ok("")]));
+        let (out, passes) = run(&args.for_unit("C"), &shell, &mut err, &load);
+        assert_eq!((out, passes), (LoopOutcome::Ok { changed: true }, vec!["o/c".to_string()]));
+        assert!(err.is_empty(), "nothing is said of the other product: {}", String::from_utf8_lossy(&err));
     }
 
     #[test]

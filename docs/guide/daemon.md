@@ -4,7 +4,10 @@
 (`deploy/kiln.daemon.plist.example`). It holds a queue of wake-ups, a sweep that runs every loop on a timer (`[daemon]
 sweep_secs`, default 600) and, when `[hooks]` is set, a webhook receiver on `127.0.0.1` that turns GitHub and Linear events
 into wake-ups for the loops. It runs only the loops `kiln.toml` enables (`--dry-run` runs every configured loop, each dry,
-enabled or not). Without `[hooks]`, or while the tunnel is down, the sweep alone still moves work. Only `/hooks/github` and `/hooks/linear` answer, each checked against its secret's signature.
+enabled or not). Each loop has one worker for each product it can run for (the root repository is the one unit when `kiln.toml` lists no products), and the
+wake queue, back-off, in-flight slot and pass lock are kept for each loop and product: a slow or failing product does not hold
+up another's pass of the same loop. Without `[hooks]`, or while the tunnel is down, the sweep alone still moves work.
+Only `/hooks/github` and `/hooks/linear` answer, each checked against its secret's signature.
 
 ## Set-up, in order
 
@@ -56,8 +59,14 @@ The log (`kiln-daemon.log` in the plist) holds lines that start `kiln-runtime da
   or are over the limits (16 KiB, 64 of them).
 - `hook connections are being dropped: <why>`: too many are open at once, or the daemon cannot start a thread for them.
   Said once until one is served again.
-- `the <loop> loop is not run: <reason>` (at start-up): it is not enabled, or its settings are incomplete, in `kiln.toml`.
-- `the <loop> loop was refused: ...`: the pass itself refused to run (a switch, the configuration or the host is not ready).
+- `the <loop> loop (<product>) ...`: a line about one product's loop, such as `... found its lock busy; its wake-up was dropped
+  after N tries` or `... worker hit a store error: ...`.
+- `running N loop(s): <product> (<loop>, ...), ...` (at start-up): the loops that run for each product, each counted once.
+- `the <loop> loop (<product>) is not run: <reason>` (at start-up): it is not enabled, or its settings are incomplete, in
+  `kiln.toml` or in every one of that product's repositories.
+- `the <loop> loop (<product>) was refused: ...`: the pass itself refused to run (a switch, the configuration or the host is not
+  ready).
+- `the decisions of <product> could not be recorded: ...`: the shadow pass after a run failed; the run itself is not affected.
 - `warning: no GitHub webhook delivery for N min although sweeps found changes; check the webhook and the tunnel`: see below.
 - `info: no Linear webhook delivery ...`: the same for Linear, information only.
 - `panic in thread ...`, `loop <loop> exceeded its deadline; exiting`: see below.
@@ -68,10 +77,12 @@ window, and the time survives a restart. GitHub's is a `warning`. Linear's is on
 events for the factory identity's own changes is not confirmed.
 
 **Kill, sleep, hang.** A killed daemon restarts through KeepAlive (10 s apart), starts a pass again from the records, and
-repeats no write. A pass that panics is recorded and the other loops and the receiver keep going; the loop is backed off
-(60 s, doubling to 10 minutes, back to nothing after a success) and the sweep brings its work back. A pass past its deadline
-(`deadline_<loop>_secs`) makes the daemon exit 70, and launchd restarts it; the timeout is recorded and counts toward the
-loop's back-off. After a sleep the daemon notices the clock jump and runs a sweep. SIGTERM lets a running pass finish for
+repeats no write. A pass that panics is recorded and the other loops, the other products' runs of that loop and the receiver
+keep going; that product's loop is backed off (60 s, doubling to 10 minutes, back to nothing after a success) and the sweep
+brings its work back. A hung run still restarts the whole daemon: a pass past its deadline (`deadline_<loop>_secs`) makes the
+daemon exit 70, and launchd restarts it, which interrupts every product's runs. The timeout is recorded against that
+product's loop alone and counts toward its back-off, so after the restart only that product's loop is backed off.
+After a sleep the daemon notices the clock jump and runs a sweep. SIGTERM lets a running pass finish for
 `grace_secs` (default 60), then interrupts it.
 
 **Journal mode (a deliberate deviation).** The design asked for SQLite's WAL journal. The store keeps the default rollback
@@ -82,6 +93,20 @@ journal instead, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, 
 two secret files, Linear organisation, default branch, silent window, capture) are in `deploy/kiln.example.toml`, every key with
 its default. A bad key stops the daemon from starting. A missing, empty or group- or world-readable secret file stops the
 receiver only; the loops keep running on the sweep.
+
+## Upgrading
+
+From a daemon that kept one worker per loop:
+
+- The old `<kind>.lock` files and the `daemon_loops` table are left behind and no longer used; the lock files may be deleted.
+- Wake-ups queued before the upgrade are closed at the first start, and the start-up sweep queues one for every loop and
+  product in their place. A back-off in force is forgotten.
+- Passes of different products now overlap, so the sandboxes open at once and the simultaneous requests to Linear and GitHub
+  grow with the number of products. Nothing caps the passes; `[implement] heavy_limit` still bounds the heavy steps of all
+  products together.
+
+Renaming a product in `kiln.toml` makes it a new one to the daemon: at the next start its queued wake-ups are retired, its
+back-off is reset, and ideate, when enabled, is due at once, because its last pass is recorded under the old name.
 
 ## Unproven
 

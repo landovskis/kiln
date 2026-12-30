@@ -11,17 +11,18 @@ cancelling it: a cancelled proposal stays in the duplicate check, so the loop do
   case and spacing) or each other are dropped.
 - `[ideate]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off), `max_open` (default 5: the
   most issues open in `Proposed` at once, so the loop stops when nobody reads them) and `interval_hours` (default 24:
-  the daemon's least time between passes). Unknown keys are refused.
+  the daemon's least time between a product's passes). Unknown keys are refused.
 - The station's [prompt](../../reference/factory-config.md#station-prompts) is `ideate.md`; `crates/kiln-runtime/factory/agents` carries
   a copy of `deploy/ideate.agent.example.md`. The loop refuses without it.
 - The daemon runs it only when `[ideate] enabled = true`, `linear.proposed` is set and names a state of the team, the
   agent file exists, and the `[runner]` and `[sandbox]` sections are there and a sandbox passes the self-check. A dry run
   needs neither `enabled` nor the agent file: it reads Linear, writes nothing, takes no lock and runs no station, and
   prints how many proposals are open and whether a pass would run.
-- A lock file `ideate.lock` beside the database keeps two passes from running at once (`another pass is running`). Each
-  live pass records a row per product in the `ideate_passes` table. A Claude stop (API key refused, limit reached) skips
-  the remaining products.
-- The loop runs on the sweep when `interval_hours` have passed since a pass last ended. Webhooks never wake it, and it
+- A lock file `ideate-<product>.lock` beside the database keeps two passes of a product from running at once
+  (`another pass is running`; [how the name is made](../products.md#lock-files)). Each
+  live pass records a row per product in the `ideate_passes` table. A Claude stop (API key refused, limit reached) ends
+  that product's pass; the other products' passes run all the same.
+- The loop runs for a product on the sweep when `interval_hours` have passed since a pass of that product last ended. Webhooks never wake it, and it
   cannot be run on demand. `[daemon] deadline_ideate_secs` (default 3600) is its watchdog deadline.
 
 Unproven until the first live pass: `issues(includeArchived: true)` returning archived issues, which keeps old

@@ -1,6 +1,6 @@
 //! The texts of the records the implement loop posts, laid out as the skills post them
 //! (`factory-build`, `factory-review`, `factory-evidence`, `factory-plan`). The caller passes every body
-//! through `claude::redact`.
+//! through `redact::redact`.
 
 use kiln_core::record::Verdict;
 

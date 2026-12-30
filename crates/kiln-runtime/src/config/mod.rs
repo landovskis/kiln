@@ -182,6 +182,11 @@ impl Config {
         self.product_of_repo().map_or(self.repo.as_str(), |p| p.name.as_str())
     }
 
+    /// The unit a worker serves for this clone: the name of the product that lists its repository, else the repository.
+    pub fn unit(&self) -> &str {
+        self.product_name()
+    }
+
     /// The repositories of the product that lists this clone's repository, in listed order; empty when none does.
     pub fn product_repos(&self) -> Vec<String> {
         self.product_of_repo().map(|p| p.repos.iter().map(|r| r.repo.clone()).collect()).unwrap_or_default()
@@ -981,7 +986,7 @@ fn parse_utc_ms(s: &str) -> Option<i64> {
 }
 
 const DEFAULT_IDEATE_MAX_OPEN: u32 = 5;
-const DEFAULT_IDEATE_INTERVAL_HOURS: u32 = 24;
+pub(crate) const DEFAULT_IDEATE_INTERVAL_HOURS: u32 = 24;
 
 /// Reads `[ideate]`: every key is optional, one problem per bad key, whatever the others hold.
 fn parse_ideate(section: Option<&toml::Value>, factory: &Value) -> Result<IdeateConfig, Vec<String>> {

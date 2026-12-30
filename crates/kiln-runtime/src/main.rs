@@ -18,8 +18,12 @@ mod shared;
 mod store;
 
 use kiln_core::run::RunRecorder;
+#[cfg(test)]
+use kiln_core::wake::LoopKind;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,8 +36,7 @@ use shared::source::SecretString;
 // The merge helpers moved to `loops`; the tests below reach them through here.
 #[cfg(test)]
 use loops::{
-    MergeDeps, MergeLog, Scratch, finish_merge_pass, lexically_normal, main_dir_from, merge_lock_path, merge_once_with, merge_refusal, merge_row, preflight,
-    refused_or,
+    MergeDeps, MergeLog, Scratch, finish_merge_pass, lexically_normal, main_dir_from, merge_once_with, merge_refusal, merge_row, preflight, refused_or,
 };
 
 const USAGE: &str = "usage:
@@ -175,16 +178,6 @@ fn exit_code(result: &Result<bool, String>, interrupted: bool) -> u8 {
     }
 }
 
-/// The intake lock sits beside the database.
-pub(crate) fn lock_path(db_path: &Path) -> PathBuf {
-    db_path.with_file_name("intake.lock")
-}
-
-/// The plan loop's lock, beside the database: its own, so a plan pass and an intake pass run side by side.
-pub(crate) fn plan_lock_path(db_path: &Path) -> PathBuf {
-    db_path.with_file_name("plan.lock")
-}
-
 /// Takes the pass lock. `None` (after saying so on `out`) means another pass holds it, which is no failure.
 fn pass_lock(path: &Path, out: &mut dyn Write) -> Result<Option<shared::lock::PassLock>, String> {
     let lock = shared::lock::try_lock(path)?;
@@ -307,7 +300,7 @@ fn finish_plan_pass(
 /// creates and migrates nothing. `None` (after saying so on `out`) means another pass is running.
 #[cfg(test)]
 fn begin_live_pass(db_path: &Path, out: &mut dyn Write) -> Result<Option<(shared::lock::PassLock, store::Store)>, String> {
-    begin_live_pass_with(&lock_path(db_path), db_path, out)
+    begin_live_pass_with(&daemon::start::loop_lock_path(LoopKind::Intake, db_path, "test"), db_path, out)
 }
 
 /// `begin_live_pass` with the lock file of the loop named.
@@ -350,7 +343,7 @@ impl kiln_core::faults::FaultsCheck for NoStation {
 /// Err for a refusal (configuration, usage).
 fn run_notify(args: &[String]) -> Result<bool, String> {
     let parsed = notify::cmd::parse(args, USAGE)?;
-    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let largs = loops::LoopArgs::new(parsed.config, parsed.root);
     let mode = if parsed.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
     answer(notify::cmd::run_notify_loop(&largs, mode, &mut out, &mut err))
@@ -360,7 +353,7 @@ fn run_notify(args: &[String]) -> Result<bool, String> {
 /// finished, 1 when a read or the store failed, 2 when it was refused.
 fn run_metrics(args: &[String]) -> Result<bool, String> {
     let parsed = metrics::cmd::parse(args, USAGE)?;
-    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let largs = loops::LoopArgs::new(parsed.config, parsed.root);
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
     answer(metrics::cmd::run_metrics(&largs, &mut out, &mut err))
 }
@@ -557,8 +550,9 @@ mod tests {
         assert!(e.contains("[plan] section has problems"), "{e}");
         assert_eq!(plan_refusal(&shared::testutil::config(vec![]), true), Ok(()));
         let db = Path::new("/srv/state/kiln.db");
-        assert_eq!(plan_lock_path(db), Path::new("/srv/state/plan.lock"));
-        assert_ne!(plan_lock_path(db), lock_path(db), "plan and intake passes do not wait for each other");
+        let plan = daemon::start::loop_lock_path(LoopKind::Plan, db, "cityloom");
+        assert_eq!(plan, Path::new("/srv/state/plan-cityloom.lock"));
+        assert_ne!(plan, daemon::start::loop_lock_path(LoopKind::Intake, db, "cityloom"), "plan and intake passes do not wait for each other");
     }
 
     #[test]
@@ -625,13 +619,13 @@ mod tests {
         let db = dir.path().join("state").join("kiln.db");
         assert!(open_store(&db, true).unwrap().is_none());
         assert!(!dir.path().join("state").exists());
-        assert_eq!(lock_path(&db), dir.path().join("state").join("intake.lock"));
+        assert_eq!(daemon::start::loop_lock_path(LoopKind::Intake, &db, "cityloom"), dir.path().join("state").join("intake-cityloom.lock"));
     }
 
     #[test]
     fn a_held_lock_is_exit_0_with_the_message() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("intake.lock");
+        let path = dir.path().join("intake-cityloom.lock");
         let mut out = Vec::new();
         let held = pass_lock(&path, &mut out).unwrap();
         assert!(held.is_some() && out.is_empty());
@@ -639,7 +633,7 @@ mod tests {
         assert!(pass_lock(&path, &mut out).unwrap().is_none());
         assert_eq!(String::from_utf8(out).unwrap(), "another pass is running\n");
         // A lock that cannot be opened at all is an error, not "someone else has it".
-        assert!(pass_lock(&dir.path().join("missing").join("intake.lock"), &mut Vec::new()).is_err());
+        assert!(pass_lock(&dir.path().join("missing").join("intake-cityloom.lock"), &mut Vec::new()).is_err());
     }
 
     #[test]
@@ -922,7 +916,7 @@ mod tests {
     fn a_held_lock_opens_no_database_and_exits_0() {
         let w = MergeWorld::new(true);
         std::fs::create_dir_all(w.state()).unwrap();
-        let held = shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().unwrap();
+        let held = shared::lock::try_lock(&daemon::start::loop_lock_path(LoopKind::Merge, &w.cfg.db_path, w.cfg.unit())).unwrap().unwrap();
         let ran = run_merge_in(&w, false, vec![]);
         assert_eq!(ran.result, Ok(true));
         assert_eq!(ran.out, "another pass is running\n");
@@ -956,7 +950,7 @@ mod tests {
         }
         // A live pass would hold the lock: it is free now.
         std::fs::create_dir_all(w.state()).unwrap();
-        assert!(shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().is_some());
+        assert!(shared::lock::try_lock(&daemon::start::loop_lock_path(LoopKind::Merge, &w.cfg.db_path, w.cfg.unit())).unwrap().is_some());
     }
 
     #[test]
@@ -973,7 +967,10 @@ mod tests {
         assert!(ran.out.contains("merge pass\n") && ran.out.contains("errors:"), "{}", ran.out);
         assert!(ran.out.trim_end().lines().last().unwrap().starts_with("merge: "), "{}", ran.out);
         assert_eq!(std::fs::read_dir(w.tmp()).unwrap().count(), 0, "the scratch directory is removed");
-        assert!(shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().is_some(), "the lock is released");
+        assert!(
+            shared::lock::try_lock(&daemon::start::loop_lock_path(LoopKind::Merge, &w.cfg.db_path, w.cfg.unit())).unwrap().is_some(),
+            "the lock is released"
+        );
         assert!(ran.shell.iter().all(|c| c.contains("worktree list")), "{:?}", ran.shell);
     }
 

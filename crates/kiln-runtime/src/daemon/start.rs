@@ -5,7 +5,11 @@ use std::path::{Path, PathBuf};
 use kiln_core::wake::LoopKind;
 
 use crate::config::Config;
+use crate::daemon::units::{Unit, UnitLoop, lock_slug};
 use crate::shared::lock::{self, PassLock};
+
+/// Every loop kind.
+pub const ALL: [LoopKind; 6] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan, LoopKind::Ideate];
 
 /// The loops the daemon runs, and the ones it leaves alone with the reason.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,12 +45,12 @@ pub fn eligible_loops(cfg: &Config, dry_run: bool) -> Eligibility {
     out
 }
 
-/// `eligible_loops` over every repository's configuration: a loop runs when it is eligible for at least one repository,
-/// and is skipped (with the first repository's reason) only when it is ineligible everywhere.
-pub fn eligible_loops_all(roots: &[(PathBuf, Config)], dry_run: bool) -> Eligibility {
-    let all: Vec<Eligibility> = roots.iter().map(|(_, cfg)| eligible_loops(cfg, dry_run)).collect();
+/// `eligible_loops` over the configurations of a unit's repositories: a loop runs when it is eligible for at least one
+/// repository, and is skipped (with the first repository's reason) only when it is ineligible for all of them.
+fn eligible_loops_all(cfgs: &[&Config], dry_run: bool) -> Eligibility {
+    let all: Vec<Eligibility> = cfgs.iter().map(|cfg| eligible_loops(cfg, dry_run)).collect();
     let mut out = Eligibility { run: Vec::new(), skipped: Vec::new() };
-    for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan, LoopKind::Ideate] {
+    for kind in ALL {
         if all.iter().any(|e| e.run.contains(&kind)) {
             out.run.push(kind);
         } else if let Some((_, reason)) = all.first().and_then(|e| e.skipped.iter().find(|(k, _)| *k == kind)) {
@@ -54,6 +58,34 @@ pub fn eligible_loops_all(roots: &[(PathBuf, Config)], dry_run: bool) -> Eligibi
         }
     }
     out
+}
+
+/// Each unit's name with the loops the daemon runs for it, judged by the configurations of that unit's own repositories.
+/// A unit none of whose repositories could be loaded keeps every loop: its clone may come back while the daemon runs, and
+/// a pass that may not run refuses by itself.
+pub fn eligible_by_unit(units: &[Unit], loaded: &[(PathBuf, Config)], dry_run: bool) -> Vec<(String, Eligibility)> {
+    let of_unit = |name: &str| {
+        let cfgs: Vec<&Config> = loaded.iter().map(|(_, cfg)| cfg).filter(|cfg| cfg.unit() == name).collect();
+        if cfgs.is_empty() { Eligibility { run: ALL.to_vec(), skipped: Vec::new() } } else { eligible_loops_all(&cfgs, dry_run) }
+    };
+    units.iter().map(|unit| (unit.name.clone(), of_unit(&unit.name))).collect()
+}
+
+/// The (loop, unit) pairs that run.
+pub fn loops_to_run(eligible: &[(String, Eligibility)]) -> Vec<UnitLoop> {
+    eligible.iter().flat_map(|(unit, e)| e.run.iter().map(|&kind| (kind, unit.clone()))).collect()
+}
+
+/// What the start-up line says is running: each unit with its loops.
+pub fn running_line(eligible: &[(String, Eligibility)]) -> String {
+    let units: Vec<String> = eligible
+        .iter()
+        .map(|(unit, e)| {
+            let kinds: Vec<&str> = e.run.iter().map(|k| k.name()).collect();
+            format!("{unit} ({})", if kinds.is_empty() { "no loop".to_string() } else { kinds.join(", ") })
+        })
+        .collect();
+    format!("running {} loop(s): {}; stop it with SIGTERM", loops_to_run(eligible).len(), units.join(", "))
 }
 
 /// Why the loop would refuse to run live, by its own check.
@@ -69,24 +101,17 @@ fn refusal(kind: LoopKind, cfg: &Config) -> Result<(), String> {
     }
 }
 
-/// The lock file of a loop's pass, beside the database.
-pub fn loop_lock_path(kind: LoopKind, db_path: &Path) -> PathBuf {
-    match kind {
-        LoopKind::Deploy => lock::deploy_lock_path(db_path),
-        LoopKind::Merge => crate::loops::merge_lock_path(db_path),
-        LoopKind::Intake => crate::lock_path(db_path),
-        LoopKind::Plan => crate::plan_lock_path(db_path),
-        LoopKind::Implement => lock::implement_lock_path(db_path),
-        LoopKind::Ideate => crate::loops::ideate::ideate_lock_path(db_path),
-    }
+/// The lock file of a loop's pass for one unit, beside the database: each (loop, unit) has its own.
+pub fn loop_lock_path(kind: LoopKind, db_path: &Path, unit: &str) -> PathBuf {
+    db_path.with_file_name(format!("{}-{}.lock", kind.name(), lock_slug(unit)))
 }
 
-/// The loops whose pass lock another process holds right now (each lock is tried once and released at once).
-pub fn warn_held_locks(db_path: &Path, loops: &[LoopKind]) -> Result<Vec<LoopKind>, String> {
+/// Those of `loops` whose pass lock another process holds right now (each lock is tried once and released at once).
+pub fn warn_held_locks(db_path: &Path, loops: &[UnitLoop]) -> Result<Vec<UnitLoop>, String> {
     let mut held = Vec::new();
-    for &kind in loops {
-        if lock::try_lock(&loop_lock_path(kind, db_path))?.is_none() {
-            held.push(kind);
+    for (kind, unit) in loops {
+        if lock::try_lock(&loop_lock_path(*kind, db_path, unit))?.is_none() {
+            held.push((*kind, unit.clone()));
         }
     }
     Ok(held)
@@ -101,9 +126,8 @@ pub fn take_daemon_lock(db_path: &Path) -> Result<Option<PassLock>, String> {
 mod tests {
     use super::*;
     use crate::config;
+    use crate::daemon::units::every_loop;
     use crate::shared::testutil;
-
-    const ALL: [LoopKind; 5] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan];
 
     /// A configuration whose sections are all valid and every one of them enabled except as `on` says.
     struct Sections {
@@ -202,7 +226,7 @@ mod tests {
         assert_eq!(got.run.last(), Some(&LoopKind::Ideate));
         let all = eligible_loops(&ideate_on(true), true);
         assert_eq!(all.run.last(), Some(&LoopKind::Ideate));
-        assert_eq!(loop_lock_path(LoopKind::Ideate, Path::new("/v/db")), PathBuf::from("/v/ideate.lock"));
+        assert_eq!(loop_lock_path(LoopKind::Ideate, Path::new("/v/db"), "CityLoom"), PathBuf::from("/v/ideate-cityloom.lock"));
     }
 
     #[test]
@@ -232,7 +256,7 @@ mod tests {
         assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake]);
         assert_eq!(got.skipped.len(), 1);
         assert!(got.skipped[0].1.contains("[plan] enabled"), "{:?}", got.skipped);
-        assert_eq!(loop_lock_path(LoopKind::Plan, Path::new("/v/db")), PathBuf::from("/v/plan.lock"));
+        assert_eq!(loop_lock_path(LoopKind::Plan, Path::new("/v/db"), "CityLoom"), PathBuf::from("/v/plan-cityloom.lock"));
     }
 
     #[test]
@@ -290,16 +314,106 @@ mod tests {
         let a = cfg_with(&Sections { merge: false, intake: false, ..ALL_ON });
         let b = cfg_with(&Sections { deploy: false, intake: false, ..ALL_ON });
         let reason = eligible_loops(&a, false).skipped.iter().find(|(k, _)| *k == LoopKind::Intake).unwrap().1.clone();
-        let got = eligible_loops_all(&[(PathBuf::from("a"), a), (PathBuf::from("b"), b)], false);
+        let got = eligible_loops_all(&[&a, &b], false);
         assert!(got.run.contains(&LoopKind::Deploy) && got.run.contains(&LoopKind::Merge), "{got:?}");
         assert_eq!(got.skipped, vec![(LoopKind::Intake, reason)]);
         assert_eq!(got.run.len() + got.skipped.len(), 5);
     }
 
+    /// Units A (repositories o/a1 and o/a2) and B (o/b), with the configurations of the repositories in `loaded`.
+    fn two_units(loaded: Vec<(&str, Config)>) -> (Vec<Unit>, Vec<(PathBuf, Config)>) {
+        let product = |name: &str, repos: &[&str]| config::ProductConfig {
+            name: name.into(),
+            team: name.into(),
+            paused_projects: vec![],
+            repos: repos.iter().map(|r| config::ProductRepo { repo: r.to_string(), site: None, sonar_project_key: None, sonar_pull_requests: None }).collect(),
+        };
+        let loaded: Vec<(PathBuf, Config)> = loaded
+            .into_iter()
+            .map(|(repo, mut cfg)| {
+                cfg.repo = repo.into();
+                cfg.products = vec![product("A", &["o/a1", "o/a2"]), product("B", &["o/b"])];
+                (PathBuf::from(repo), cfg)
+            })
+            .collect();
+        (crate::daemon::units::units(&loaded).unwrap(), loaded)
+    }
+
+    #[test]
+    fn a_loop_is_run_only_for_the_units_with_a_repository_it_is_eligible_for() {
+        let off = || cfg_with(&Sections { implement: false, ..ALL_ON });
+        // One of A's two repositories is enough for A; none of B's is eligible.
+        let (units, loaded) = two_units(vec![("o/a1", off()), ("o/a2", cfg_with(&ALL_ON)), ("o/b", off())]);
+        let got = eligible_by_unit(&units, &loaded, false);
+        let run = loops_to_run(&got);
+        assert!(run.contains(&(LoopKind::Implement, "A".to_string())), "{run:?}");
+        assert!(!run.contains(&(LoopKind::Implement, "B".to_string())), "{run:?}");
+        assert!(run.contains(&(LoopKind::Merge, "B".to_string())), "B keeps its other loops: {run:?}");
+        assert_eq!(got[0].1.skipped, vec![]);
+        assert_eq!(got[1].1.skipped.iter().map(|(k, _)| *k).collect::<Vec<_>>(), [LoopKind::Implement]);
+        assert_eq!(running_line(&got), "running 9 loop(s): A (deploy, merge, implement, intake, plan), B (deploy, merge, intake, plan); stop it with SIGTERM");
+    }
+
+    #[test]
+    fn the_start_up_line_says_when_a_unit_has_no_loop() {
+        let one = |unit: &str, run: Vec<LoopKind>| (unit.to_string(), Eligibility { run, skipped: vec![] });
+        let line = running_line(&[one("A", vec![LoopKind::Merge]), one("B", vec![])]);
+        assert_eq!(line, "running 1 loop(s): A (merge), B (no loop); stop it with SIGTERM");
+    }
+
+    #[test]
+    fn a_unit_with_no_loaded_repository_keeps_every_loop() {
+        let (units, loaded) = two_units(vec![("o/a1", cfg_with(&Sections { implement: false, ..ALL_ON }))]);
+        for dry_run in [false, true] {
+            let got = eligible_by_unit(&units, &loaded, dry_run);
+            assert_eq!(got[1], ("B".to_string(), Eligibility { run: ALL.to_vec(), skipped: vec![] }));
+        }
+    }
+
     #[test]
     fn a_single_root_gives_what_eligible_loops_gives() {
         let cfg = cfg_with(&Sections { merge: false, ..ALL_ON });
-        let one = eligible_loops_all(&[(PathBuf::from("a"), cfg.clone())], false);
+        let one = eligible_loops_all(&[&cfg], false);
         assert_eq!(one, eligible_loops(&cfg, false));
+    }
+
+    #[test]
+    fn lock_paths_differ_by_kind_and_by_unit() {
+        let db = Path::new("/v/db");
+        let kinds = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake, LoopKind::Plan, LoopKind::Implement, LoopKind::Ideate];
+        let mut seen = std::collections::HashSet::new();
+        for kind in kinds {
+            for unit in ["CityLoom", "Other"] {
+                assert!(seen.insert(loop_lock_path(kind, db, unit)), "{kind:?} {unit} shares a lock");
+            }
+        }
+        assert_eq!(loop_lock_path(LoopKind::Implement, db, "CityLoom"), PathBuf::from("/v/implement-cityloom.lock"));
+    }
+
+    #[test]
+    fn the_same_kind_and_unit_always_give_the_same_path() {
+        let db = Path::new("/v/db");
+        assert_eq!(loop_lock_path(LoopKind::Merge, db, "A b"), loop_lock_path(LoopKind::Merge, db, "A b"));
+        assert_eq!(loop_lock_path(LoopKind::Merge, db, "A b"), PathBuf::from("/v/merge-a-b.lock"));
+    }
+
+    #[test]
+    fn a_pass_of_one_unit_finds_its_lock_busy_while_another_unit_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("kiln.db");
+        let a = loop_lock_path(LoopKind::Implement, &db, "a");
+        let b = loop_lock_path(LoopKind::Implement, &db, "b");
+        let held = lock::try_lock(&a).unwrap().unwrap();
+        assert!(lock::try_lock(&a).unwrap().is_none(), "the same unit's pass finds it busy");
+        let beside = lock::try_lock(&b).unwrap();
+        assert!(beside.is_some(), "another unit's pass takes its lock while the first unit's is held");
+        drop(beside);
+        drop(held);
+        assert_eq!(warn_held_locks(&db, &every_loop(&[LoopKind::Implement], &["a", "b"])).unwrap(), vec![]);
+        let _held = lock::try_lock(&b).unwrap().unwrap();
+        assert_eq!(
+            warn_held_locks(&db, &every_loop(&[LoopKind::Implement, LoopKind::Merge], &["a", "b"])).unwrap(),
+            vec![(LoopKind::Implement, "b".to_string())]
+        );
     }
 }

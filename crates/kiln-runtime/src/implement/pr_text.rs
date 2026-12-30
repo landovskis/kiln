@@ -1,7 +1,7 @@
 //! The pull request's title and body, laid out as `factory-evidence` step 4 says, and the links to the evidence.
 //! Free text from a station never starts a line the readers of a body treat as structure: a `Release:` line (CI and
 //! `batch.py level` read it), the `### Product owner` block, the attribution line. Such a line is quoted.
-//! The caller passes the body through `claude::redact`.
+//! The caller passes the body through `redact::redact`.
 
 use kiln_core::record::Flow;
 

@@ -1,8 +1,8 @@
-//! Finds the secrets in a command line: what [`redact`](crate::claude::redact) finds, and what it does not know, which is
+//! Finds the secrets in a command line: what [`redact`](crate::redact::redact) finds, and what it does not know, which is
 //! token shapes, private key blocks, cookie headers, a password in an address, and the value that follows a name, flag or key announcing a secret. It reads shell quoting and
 //! substitutions, because where such a value ends depends on them. It errs towards hiding too much.
 
-use crate::claude::{REDACTED, redact_spans};
+use crate::redact::{REDACTED, redact_spans};
 use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -61,7 +61,7 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| pattern(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?s:(.*?))(?:-----END|\z)"));
 /// A `Cookie` or `Set-Cookie` name and its colon; the group is the quote that closes a JSON-like key.
 static COOKIE: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?i)(?:^|[^A-Za-z0-9_.-]|-H|\\[rn])(?:set-)?cookie(\\?["'])?:"#));
-/// An address up to where its password starts. [`redact`](crate::claude::redact) may have hidden the scheme.
+/// An address up to where its password starts. [`redact`](crate::redact::redact) may have hidden the scheme.
 static URL_USER: LazyLock<Regex> = LazyLock::new(|| pattern(&format!(r"(?:[A-Za-z][A-Za-z0-9+.-]*|{})://[^\s/:]*:", regex::escape(REDACTED))));
 /// A name that may announce a secret. A known secret already replaced may have been one too.
 static NAME: LazyLock<Regex> = LazyLock::new(|| {

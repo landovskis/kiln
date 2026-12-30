@@ -439,9 +439,9 @@ impl Store {
         Ok(())
     }
 
-    /// When the latest ideate pass ended, if any ran.
-    pub fn last_ideate_pass_end(&self) -> Result<Option<i64>, StoreError> {
-        Ok(self.db.query_row("SELECT MAX(ended_at) FROM ideate_passes", [], |r| r.get(0))?)
+    /// When the latest ideate pass of `product` ended, if any ran.
+    pub fn last_ideate_pass_end(&self, product: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self.db.query_row("SELECT MAX(ended_at) FROM ideate_passes WHERE product = ?1", [product], |r| r.get(0))?)
     }
 
     /// The most recent intake pass, if any.
@@ -1052,12 +1052,12 @@ mod tests {
     fn an_ideate_pass_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.db")).unwrap();
-        assert_eq!(store.last_ideate_pass_end().unwrap(), None);
+        assert_eq!(store.last_ideate_pass_end(&ideate_pass().product).unwrap(), None);
         let none = IdeatePass { stopped_on: None, ended_at: 30, ..ideate_pass() };
         store.record_ideate_pass(&ideate_pass()).unwrap();
         store.record_ideate_pass(&none).unwrap();
         assert_eq!(store.ideate_passes(), vec![ideate_pass(), none]);
-        assert_eq!(store.last_ideate_pass_end().unwrap(), Some(30));
+        assert_eq!(store.last_ideate_pass_end(&ideate_pass().product).unwrap(), Some(30));
     }
 
     #[test]
@@ -1066,7 +1066,18 @@ mod tests {
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         store.record_ideate_pass(&IdeatePass { ended_at: 50, ..ideate_pass() }).unwrap();
         store.record_ideate_pass(&IdeatePass { ended_at: 40, ..ideate_pass() }).unwrap();
-        assert_eq!(store.last_ideate_pass_end().unwrap(), Some(50));
+        assert_eq!(store.last_ideate_pass_end(&ideate_pass().product).unwrap(), Some(50));
+    }
+
+    #[test]
+    fn the_last_ideate_pass_end_is_that_of_the_named_product() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        store.record_ideate_pass(&IdeatePass { product: "a".into(), ended_at: 40, ..ideate_pass() }).unwrap();
+        store.record_ideate_pass(&IdeatePass { product: "b".into(), ended_at: 50, ..ideate_pass() }).unwrap();
+        assert_eq!(store.last_ideate_pass_end("a").unwrap(), Some(40));
+        assert_eq!(store.last_ideate_pass_end("b").unwrap(), Some(50));
+        assert_eq!(store.last_ideate_pass_end("c").unwrap(), None);
     }
 
     #[test]
