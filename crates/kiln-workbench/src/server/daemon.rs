@@ -87,9 +87,13 @@ impl Reader {
     pub fn pending_wakeups(&self, limit: usize) -> Result<Vec<WakeRow>, ReadError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.read(|db| {
-            let mut stmt = db.prepare(
-                "SELECT kind, project, product, issue, reason, not_before, taken_at FROM wakeups WHERE done_at IS NULL ORDER BY not_before, id LIMIT ?1",
-            )?;
+            // A database from before `product` existed reads it as NULL, until the daemon next opens it and adds the column.
+            let has_product: bool =
+                db.query_row("SELECT COUNT(*) FROM pragma_table_info('wakeups') WHERE name = 'product'", [], |r| Ok(r.get::<_, i64>(0)? > 0))?;
+            let product = if has_product { "product" } else { "NULL AS product" };
+            let mut stmt = db.prepare(&format!(
+                "SELECT kind, project, {product}, issue, reason, not_before, taken_at FROM wakeups WHERE done_at IS NULL ORDER BY not_before, id LIMIT ?1"
+            ))?;
             let rows = stmt.query_map(params![limit], |r| {
                 Ok(WakeRow {
                     kind: r.get(0)?,
@@ -115,7 +119,7 @@ impl Reader {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::server::testdb::{self, TempDir};
 
@@ -142,6 +146,45 @@ mod tests {
         .unwrap();
         let got: Vec<_> = Reader::open(&dir.db()).pending_wakeups(10).unwrap().into_iter().map(|w| w.product).collect();
         assert_eq!(got, [Some("alpha".to_string()), None], "a row written before the column existed has no product");
+    }
+
+    /// `wakeups` as it was before the `product` column.
+    pub(crate) const OLD_WAKEUPS: &str = "DROP TABLE wakeups;
+        CREATE TABLE wakeups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            project TEXT,
+            issue TEXT,
+            reason TEXT NOT NULL,
+            queued_at INTEGER NOT NULL,
+            not_before INTEGER NOT NULL,
+            taken_at INTEGER,
+            done_at INTEGER,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            restarts INTEGER NOT NULL DEFAULT 0
+        );";
+
+    #[test]
+    fn a_wakeups_table_from_before_the_product_column_reads_with_no_product() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        db.execute_batch(OLD_WAKEUPS).unwrap();
+        db.execute("INSERT INTO wakeups (kind, reason, queued_at, not_before) VALUES ('merge', 'sweep', 1, 5)", []).unwrap();
+        let got = Reader::open(&dir.db()).pending_wakeups(10).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].product, None);
+    }
+
+    #[test]
+    fn the_old_daemon_loops_table_alone_reads_as_no_loops() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        db.execute_batch(
+            "DROP TABLE daemon_unit_loops;
+             INSERT INTO daemon_loops (kind, last_sweep) VALUES ('merge', 9);",
+        )
+        .unwrap();
+        assert!(Reader::open(&dir.db()).daemon_loops().unwrap().is_empty());
     }
 
     #[test]

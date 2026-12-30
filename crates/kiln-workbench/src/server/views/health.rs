@@ -241,6 +241,20 @@ mod tests {
     }
 
     #[test]
+    fn health_reads_a_database_whose_wakeups_lack_the_product_column() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        db.execute_batch(crate::server::daemon::tests::OLD_WAKEUPS).unwrap();
+        db.execute_batch(
+            "INSERT INTO daemon_meta (k, v) VALUES ('started_at', '9000');
+             INSERT INTO wakeups (kind, reason, queued_at, not_before) VALUES ('merge', 'sweep', 9700, 9703);",
+        )
+        .unwrap();
+        let h = body(&app(&dir));
+        assert_eq!(h.queue[0].next_step, "run the merge loop");
+    }
+
+    #[test]
     fn a_silent_source_says_so() {
         let dir = TempDir::new();
         let db = db(&dir);
