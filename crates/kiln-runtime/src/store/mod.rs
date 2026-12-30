@@ -297,6 +297,9 @@ impl Store {
         db.execute_batch("CREATE TABLE IF NOT EXISTS merge_bisects (repo TEXT PRIMARY KEY, state TEXT NOT NULL)")?;
         // The integration pull requests a bisect closed on purpose: the recovery of a lost red report leaves them alone.
         db.execute_batch("CREATE TABLE IF NOT EXISTS merge_bisected (repo TEXT NOT NULL, pr INTEGER NOT NULL, PRIMARY KEY (repo, pr))")?;
+        // The integration pull requests merged over a red `main` as the fix of its failed deploy, noted before the merge: the
+        // merge commit is filled in once it is known.
+        db.execute_batch("CREATE TABLE IF NOT EXISTS merge_over_red (repo TEXT NOT NULL, pr INTEGER NOT NULL, merge_sha TEXT, PRIMARY KEY (repo, pr))")?;
         db.execute_batch(&MERGE_BATCHES_TABLE.replacen("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1))?;
         // Additive: a database made before `rerun_at` existed gets the column; one that has it is left alone.
         let has_rerun_at = db.prepare("SELECT 1 FROM pragma_table_info('merge_batches') WHERE name = 'rerun_at'")?.exists([])?;
@@ -582,6 +585,31 @@ impl Store {
     /// Whether a search closed the integration PR `pr` on purpose.
     pub fn was_bisected(&self, pr: u64) -> Result<bool, StoreError> {
         Ok(self.db.prepare("SELECT 1 FROM merge_bisected WHERE repo = ?1 AND pr = ?2")?.exists(params![self.repo, pr_to_sql(pr)?])?)
+    }
+
+    /// Notes that the integration PR `pr` is about to be merged over a red `main`. One noted before is left as it is.
+    pub fn note_over_red(&self, pr: u64) -> Result<(), StoreError> {
+        self.db.execute("INSERT OR IGNORE INTO merge_over_red (repo, pr) VALUES (?1, ?2)", params![self.repo, pr_to_sql(pr)?])?;
+        Ok(())
+    }
+
+    /// The merge commit of the noted `pr`; nothing when it was not noted.
+    pub fn note_over_red_merged(&self, pr: u64, merge_sha: &str) -> Result<(), StoreError> {
+        self.db.execute("UPDATE merge_over_red SET merge_sha = ?3 WHERE repo = ?1 AND pr = ?2", params![self.repo, pr_to_sql(pr)?, merge_sha])?;
+        Ok(())
+    }
+
+    /// Takes back the note of a `pr` that was not merged over the red `main` after all. One with a merge commit stays.
+    pub fn forget_over_red(&self, pr: u64) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM merge_over_red WHERE repo = ?1 AND pr = ?2 AND merge_sha IS NULL", params![self.repo, pr_to_sql(pr)?])?;
+        Ok(())
+    }
+
+    /// Every integration PR noted, with its merge commit where that is known.
+    pub fn over_red(&self) -> Result<Vec<(u64, Option<String>)>, StoreError> {
+        let mut stmt = self.db.prepare("SELECT pr, merge_sha FROM merge_over_red WHERE repo = ?1 ORDER BY pr")?;
+        let rows = stmt.query_map(params![self.repo], |r| Ok((r.get::<_, i64>(0)?.unsigned_abs(), r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Ends the search; nothing when there is none.
@@ -1425,6 +1453,29 @@ mod tests {
         a.note_bisected(50).unwrap();
         assert!(a.was_bisected(50).unwrap());
         assert!(!a.was_bisected(51).unwrap() && !b.was_bisected(50).unwrap());
+    }
+
+    #[test]
+    fn a_merge_over_a_red_main_is_remembered_per_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let open = |repo: &str| Store::open(&path).unwrap().scoped(repo).unwrap();
+        let (a, b) = (open("o/a"), open("o/b"));
+        assert_eq!(a.over_red().unwrap(), []);
+        a.note_over_red(50).unwrap();
+        a.note_over_red(51).unwrap();
+        a.note_over_red_merged(50, "abc").unwrap();
+        a.note_over_red_merged(52, "def").unwrap();
+        // Noted again, and by a database opened again: the commit stays.
+        a.note_over_red(50).unwrap();
+        assert_eq!(open("o/a").over_red().unwrap(), [(50, Some("abc".to_string())), (51, None)]);
+        assert_eq!(b.over_red().unwrap(), []);
+        // Only what never merged is taken back, and only in its own repository.
+        b.forget_over_red(51).unwrap();
+        a.forget_over_red(50).unwrap();
+        assert_eq!(a.over_red().unwrap().len(), 2);
+        a.forget_over_red(51).unwrap();
+        assert_eq!(a.over_red().unwrap(), [(50, Some("abc".to_string()))]);
     }
 
     #[test]

@@ -57,6 +57,19 @@ pub trait RerunLog {
     fn note(&self, pr: u64) -> Result<(), String>;
 }
 
+/// Where a merge over a red `main` is remembered (the store, in the real run), so that a red run of its merge commit is known
+/// for the second in a row.
+pub trait OverRedLog {
+    /// `pr` is about to be merged over a red `main`. Called before the merge: a run killed after it leaves the note, and a
+    /// later pass asks GitHub for the merge commit. An `Err` means nothing is merged (fail closed).
+    fn begin(&self, pr: u64) -> Result<(), String>;
+    /// `pr` is about to be merged over a green `main`: a note left by a merge that was refused no longer holds. A failure
+    /// changes nothing in the run: a note too many only blocks.
+    fn forget(&self, pr: u64);
+    /// The merge commit of `pr`. A failure changes nothing in the run: the note is there.
+    fn merged(&self, pr: u64, merge_sha: &str);
+}
+
 /// Where the run's long commands are listed while they run, for the workbench. A note that fails changes nothing in the run.
 pub trait RunNotes {
     /// `command` of `label` started; it runs for at most `timeout`.
@@ -107,6 +120,7 @@ pub struct Env<'a> {
     /// The merges and the open fixes of failed deploys, as the pass that dispatched this run read them (step 7.1).
     pub failed: &'a FailedDeploys,
     pub rerun: &'a dyn RerunLog,
+    pub over_red: &'a dyn OverRedLog,
     pub runs: &'a dyn RunNotes,
     /// The configured limit of each test recipe and of the format check (`test_timeout_minutes`).
     pub test_timeout: Duration,
@@ -699,6 +713,27 @@ impl RerunLog for StoreRerun<'_> {
     }
 }
 
+/// The merges over a red `main` kept in the store's `merge_over_red`.
+pub struct StoreOverRed<'a> {
+    pub store: &'a crate::store::Store,
+}
+
+impl OverRedLog for StoreOverRed<'_> {
+    fn begin(&self, pr: u64) -> Result<(), String> {
+        self.store.note_over_red(pr).map_err(|e| format!("that #{pr} merges over a red main cannot be recorded: {e}"))
+    }
+    fn forget(&self, pr: u64) {
+        if let Err(e) = self.store.forget_over_red(pr) {
+            eprintln!("cannot take back the note that #{pr} merges over a red main: {e}");
+        }
+    }
+    fn merged(&self, pr: u64, merge_sha: &str) {
+        if let Err(e) = self.store.note_over_red_merged(pr, merge_sha) {
+            eprintln!("cannot record the merge commit of #{pr}, merged over a red main (a later pass asks GitHub for it): {e}");
+        }
+    }
+}
+
 /// The run notes kept in the store's `station_runs`, which only the workbench reads: the issue is the label, the station the
 /// command. The note is written waiting only briefly for the lock, and cleared with the usual wait: the command is over by
 /// then, and a note left behind lists it as running until its lease has passed. A failure is only printed.
@@ -1255,14 +1290,16 @@ pub fn merge_now(env: &Env, b: &Batch, pr: u64, tip: &str) -> Progress {
         // pass paired it with, not the one the integration PR's body names.
         let paired = |i: &Included| env.approved.iter().find(|a| a.number == i.pr).and_then(|a| a.issue.as_deref());
         let own_fix = || {
-            let prs = env.failed.with_dispatch(b.included.iter().map(paired).collect());
-            run.head_sha == b.start && red_main_is_its_own_fix(&PostsubmitRun::from(&run), &env.failed.merged, &prs)
+            let prs = env.failed.with_dispatch(Some(&b.start), b.included.iter().map(paired).collect());
+            red_main_is_its_own_fix(&PostsubmitRun::from(&run), &env.failed.merged, &prs)
         };
-        if run.conclusion.as_deref() != Some("success") && !own_fix() {
-            return stop(
-                "step 7.1",
-                format!("main is red: its last Postsubmit run ended {} ({})", run.conclusion.as_deref().unwrap_or("without a conclusion"), run.url),
-            );
+        let over_red = run.conclusion.as_deref() != Some("success");
+        if over_red && !own_fix() {
+            let mut why = format!("main is red: its last Postsubmit run ended {} ({})", run.conclusion.as_deref().unwrap_or("without a conclusion"), run.url);
+            if run.head_sha != b.start {
+                why.push_str(&format!("; the red run is of another commit, {}: the batch was built on {}, which has no newer run", run.head_sha, b.start));
+            }
+            return stop("step 7.1", why);
         }
         // 7.2 `main` has not moved.
         if let Err(e) = env.fetch_origin() {
@@ -1355,13 +1392,13 @@ pub fn merge_now(env: &Env, b: &Batch, pr: u64, tip: &str) -> Progress {
         if !dropped.is_empty() {
             return Progress::Rebuild { drop: dropped };
         }
-        return merge_and_close(&c, pr, tip);
+        return merge_and_close(&c, pr, tip, over_red);
     }
     stop("step 7.3", "the integration PR still reads UNKNOWN after five re-reads".to_string())
 }
 
-/// Step 8, at once after 7.4, then step 9.
-fn merge_and_close(c: &Ctx, pr: u64, tip: &str) -> Progress {
+/// Step 8, at once after 7.4, then step 9. `over_red`: `main` is red, and this batch is the fix that may merge over it.
+fn merge_and_close(c: &Ctx, pr: u64, tip: &str, over_red: bool) -> Progress {
     let env = c.env;
     let (repo, m) = (env.repo, &env.main_dir);
     let stop = |step: &str, why: String| Progress::Stopped(c.stop(step, why, c.open_state(pr, tip)));
@@ -1379,6 +1416,15 @@ fn merge_and_close(c: &Ctx, pr: u64, tip: &str) -> Progress {
     // A signal ends the pass here with the PR open: the next pass resumes it and merges it if it still may.
     if env.signalled() {
         return Progress::Waiting { pr, tip: tip.to_string() };
+    }
+    // Noted before the merge, never after it alone: a pass killed in between would forget that this merge went over a red
+    // `main`, and a second red run would look like a first.
+    if over_red {
+        if let Err(e) = env.over_red.begin(pr) {
+            return stop("step 8", e);
+        }
+    } else {
+        env.over_red.forget(pr);
     }
     let mut merge = c.gh_cmd(&["pr", "merge", &pr.to_string(), "--repo", repo, "--merge", "--match-head-commit", tip, "--delete-branch"], GH_TIMEOUT);
     merge.env_remove = vec!["GH_TOKEN".to_string(), "GITHUB_TOKEN".to_string()];
@@ -1408,6 +1454,9 @@ fn merge_and_close(c: &Ctx, pr: u64, tip: &str) -> Progress {
             ));
         }
     };
+    if over_red {
+        env.over_red.merged(pr, &merge_sha);
+    }
     close_included(c, pr, merge_sha)
 }
 
@@ -2252,6 +2301,26 @@ mod tests {
         }
     }
 
+    /// Notes each call in `events`, among the commands; `down` makes the note before the merge fail.
+    #[derive(Default)]
+    struct FakeOverRed {
+        events: Rc<RefCell<Vec<String>>>,
+        down: bool,
+    }
+
+    impl OverRedLog for FakeOverRed {
+        fn begin(&self, pr: u64) -> Result<(), String> {
+            self.events.borrow_mut().push(format!("over red: begin #{pr}"));
+            if self.down { Err("the database is locked".into()) } else { Ok(()) }
+        }
+        fn forget(&self, pr: u64) {
+            self.events.borrow_mut().push(format!("over red: forget #{pr}"));
+        }
+        fn merged(&self, pr: u64, merge_sha: &str) {
+            self.events.borrow_mut().push(format!("over red: #{pr} is {merge_sha}"));
+        }
+    }
+
     struct FakeRerun {
         used: RefCell<bool>,
         at: Option<i64>,
@@ -2327,6 +2396,7 @@ mod tests {
             approved: prs,
             failed: &FailedDeploys::default(),
             rerun: &rerun,
+            over_red: &FakeOverRed::default(),
             runs: &FakeRuns::default(),
             test_timeout: Duration::from_secs(180 * 60),
             pr_analysis: true,
@@ -2958,6 +3028,8 @@ mod tests {
         pr_analysis: bool,
         approved: Vec<ApprovedPr>,
         failed: FailedDeploys,
+        /// The note of a merge over a red `main` cannot be written.
+        over_red_down: bool,
         over: Over,
         /// The clock of the run: a test advances it from `over`, as time passes during a long step.
         clock: Rc<Cell<i64>>,
@@ -2985,6 +3057,7 @@ mod tests {
             pr_analysis: true,
             approved,
             failed: FailedDeploys::default(),
+            over_red_down: false,
             over: Box::new(|_| None),
             clock: Rc::new(Cell::new(NOW)),
             signalled: Rc::new(Cell::new(false)),
@@ -2999,7 +3072,7 @@ mod tests {
         }
 
         fn go<T>(self, f: impl FnOnce(&Env, &Batch) -> T) -> Out<T> {
-            let Setup { b, gh, rerun_used, rerun_at, pr_analysis, approved, failed, over, clock, signalled, events } = self;
+            let Setup { b, gh, rerun_used, rerun_at, pr_analysis, approved, failed, over_red_down, over, clock, signalled, events } = self;
             let clock_now = move || clock.get();
             let asked = signalled.clone();
             let interrupted = move || asked.get();
@@ -3009,6 +3082,7 @@ mod tests {
                 ran.borrow_mut().push(format!("run {l}"));
                 over(l).or_else(|| flow_defaults(l, &batch_for_defaults))
             });
+            let over_red = FakeOverRed { events: events.clone(), down: over_red_down };
             let runs = FakeRuns { events };
             let dir = tempfile::tempdir().unwrap();
             let scratch = private_scratch(dir.path()).unwrap();
@@ -3030,6 +3104,7 @@ mod tests {
                 approved: &approved,
                 failed: &failed,
                 rerun: &rerun,
+                over_red: &over_red,
                 runs: &runs,
                 test_timeout: Duration::from_secs(180 * 60),
                 pr_analysis,
@@ -3703,7 +3778,8 @@ mod tests {
     }
 
     /// The approved PRs #101, #102, ... of a dispatch, each with the work item the pass paired it with, and what 7.1 did.
-    fn at_7_1(run: &PostsubmitRun, failed: &FailedDeploys, dispatch: &[Option<&str>]) -> Out<Progress> {
+    fn at_7_1(case: &red_main_cases::Case) -> Out<Progress> {
+        let (run, failed, dispatch) = (&case.run, &case.failed, &case.dispatch);
         let included = |(i, issue): (usize, &Option<&str>)| Included {
             pr: 101 + i as u64,
             head: head('a'),
@@ -3711,7 +3787,8 @@ mod tests {
             issue: Some(issue.unwrap_or("CLM-7").to_string()),
             level: Level::Patch,
         };
-        let mut s = setup(Batch { included: dispatch.iter().enumerate().map(included).collect(), ..batch(Some("0.38.0")) });
+        let included = dispatch.iter().enumerate().map(included).collect();
+        let mut s = setup(Batch { included, start: case.onto.clone(), ..batch(Some("0.38.0")) });
         // The pass's own pairing. One it does not know is not on the approved list.
         s.approved.retain(|a| dispatch[(a.number - 101) as usize].is_some());
         s.failed = failed.clone();
@@ -3723,14 +3800,18 @@ mod tests {
     #[test]
     fn step_7_1_applies_the_same_rule_as_deploy_clear() {
         for case in red_main_cases::all(START) {
-            let dispatch: Vec<Option<&str>> = case.dispatch.clone();
-            let clear = deploy_clear(true, &case.failed.merged, Some(&case.run), &case.failed.with_dispatch(dispatch.clone()));
+            let clear = deploy_clear(true, &case.failed.merged, Some(&case.run), &case.failed.with_dispatch(Some(&case.onto), case.dispatch.clone()));
             assert_eq!(clear.is_ok(), case.merges, "deploy_clear: {}: {clear:?}", case.name);
-            let r = at_7_1(&case.run, &case.failed, &dispatch);
+            let r = at_7_1(&case);
             assert_eq!(r.merges(), usize::from(case.merges), "step 7.1: {}: {:?}", case.name, r.result);
             if case.merges {
                 assert!(matches!(r.result, Progress::Merged(_)), "{}: {:?}", case.name, r.result);
-            } else if case.run.status == "completed" && !dispatch.is_empty() {
+            } else if case.dispatch.is_empty() {
+                let stop = stopped(&r.result);
+                assert_eq!((stop.step.as_str(), stop.why.as_str()), ("step 7", "the batch includes no PR"), "{}", case.name);
+            } else if case.run.status != "completed" {
+                assert!(matches!(r.result, Progress::Waiting { .. }), "{}: {:?}", case.name, r.result);
+            } else {
                 let stop = stopped(&r.result);
                 assert_eq!(stop.step, "step 7.1", "{}", case.name);
                 assert!(stop.why.contains("main is red"), "{}: {}", case.name, stop.why);
@@ -3741,27 +3822,85 @@ mod tests {
     #[test]
     fn a_red_run_of_a_commit_the_batch_was_not_built_on_stops_at_7_1() {
         // `main` moved on from the failed batch's merge and no run of the new commit is listed yet: nothing has judged it.
-        let case = red_main_cases::all(OTHER).into_iter().find(|c| c.merges).unwrap();
-        let r = at_7_1(&case.run, &case.failed, &case.dispatch);
-        assert_eq!(stopped(&r.result).step, "step 7.1");
+        let at = |name: &str| at_7_1(red_main_cases::all(START).iter().find(|c| c.name == name).unwrap());
+        let r = at("main has moved past the red run's commit");
+        let stop = stopped(&r.result);
+        assert_eq!(stop.step, "step 7.1");
+        assert!(stop.why.contains("main is red") && stop.why.contains(&format!("the red run is of another commit, {START}")), "{}", stop.why);
+        assert_eq!(r.merges(), 0);
+        // A red run of the very commit is only red.
+        assert!(!stopped(&at("file_fix is off").result).why.contains("another commit"));
+    }
+
+    /// The batch's open fix, about to merge over the red `main` of its failed deploy.
+    fn own_fix() -> Setup {
+        let case = red_main_cases::all(START).into_iter().find(|c| c.merges).unwrap();
+        let mut s = setup(batch(Some("0.38.0")));
+        s.b.included.truncate(1);
+        s.approved = vec![approved(5, 'a', case.dispatch[0])];
+        s.failed = case.failed;
+        s.gh.postsubmit = Seq::new(vec![Ok(RunSummary { conclusion: Some("failure".into()), ..deploy_ok() })]);
+        s
+    }
+
+    /// The merge command and the notes of merges over a red `main`, in order.
+    fn merge_events(s: Setup) -> (Out<Progress>, Vec<String>) {
+        let events = s.events.clone();
+        let r = s.go(|env, b| merge_now(env, b, B, TIP));
+        let events = events.borrow();
+        let kept = events.iter().filter_map(|e| if e.starts_with("run gh pr merge") { Some("merge") } else { e.strip_prefix("over red: ") });
+        (r, kept.map(str::to_string).collect())
+    }
+
+    #[test]
+    fn a_merge_over_a_red_main_is_noted_before_it_and_its_commit_after() {
+        let (r, events) = merge_events(own_fix());
+        assert!(matches!(r.result, Progress::Merged(_)), "{:?}", r.result);
+        assert_eq!(events, [format!("begin #{B}"), "merge".to_string(), format!("#{B} is {MSHA}")]);
+        // Over a green `main` nothing is noted, and a note left by an earlier try is taken back.
+        let (_, events) = merge_events(setup(batch(Some("0.38.0"))));
+        assert_eq!(events, [format!("forget #{B}"), "merge".to_string()]);
+        // A merge that was refused, or cannot be read, has no commit to note.
+        for read in [Ok(MergeRead { state: "OPEN".into(), merge_commit: None }), Err("gh: down".to_string())] {
+            let mut s = own_fix();
+            s.gh.merge_read = Seq::new(vec![read]);
+            assert_eq!(merge_events(s).1, [format!("begin #{B}"), "merge".to_string()]);
+        }
+        // One that stops before the merge notes nothing.
+        let s = own_fix();
+        s.signalled.set(true);
+        assert_eq!(merge_events(s).1, [""; 0]);
+    }
+
+    #[test]
+    fn a_merge_over_a_red_main_that_cannot_be_noted_does_not_happen() {
+        let mut s = own_fix();
+        s.over_red_down = true;
+        let (r, _) = merge_events(s);
+        let stop = stopped(&r.result);
+        assert_eq!((stop.step.as_str(), stop.why.as_str()), ("step 8", "the database is locked"));
         assert_eq!(r.merges(), 0);
     }
 
     #[test]
+    fn the_store_remembers_a_merge_over_a_red_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&dir.path().join("t.db")).unwrap();
+        let log = StoreOverRed { store: &store };
+        log.begin(B).unwrap();
+        log.begin(B + 1).unwrap();
+        log.merged(B, MSHA);
+        assert_eq!(store.over_red().unwrap(), [(B, Some(MSHA.to_string())), (B + 1, None)]);
+        log.forget(B + 1);
+        assert_eq!(store.over_red().unwrap(), [(B, Some(MSHA.to_string()))]);
+    }
+
+    #[test]
     fn a_red_main_merged_over_still_needs_every_other_check() {
-        let case = red_main_cases::all(START).into_iter().find(|c| c.merges).unwrap();
-        let build = || {
-            let mut s = setup(batch(Some("0.38.0")));
-            s.b.included.truncate(1);
-            s.approved = vec![approved(5, 'a', case.dispatch[0])];
-            s.failed = case.failed.clone();
-            s.gh.postsubmit = Seq::new(vec![Ok(RunSummary { conclusion: Some("failure".into()), ..deploy_ok() })]);
-            s
-        };
-        let r = build().go(|env, b| merge_now(env, b, B, TIP));
+        let r = own_fix().go(|env, b| merge_now(env, b, B, TIP));
         assert_eq!(r.merges(), 1, "{:?}", r.result);
         // The approval of the fix is read again.
-        let mut s = build();
+        let mut s = own_fix();
         s.gh.reviews.insert(5, Ok(vec![]));
         let r = s.go(|env, b| merge_now(env, b, B, TIP));
         assert!(matches!(r.result, Progress::Rebuild { .. }) && r.merges() == 0, "{:?}", r.result);

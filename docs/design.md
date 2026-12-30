@@ -212,7 +212,7 @@ run as passes with named steps, and they move onto the runner one at a time (see
 | Intake | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage station and posts its record, labels and state move; a feasible work item waits in the working state for the plan loop. A triage finding is a hand-back with the reason `triage`, and with `Handed Back` configured the work item moves there. |
 | Plan | Plans the work items intake left feasible: runs the planner station, checks the plan and posts it (the tests flow is off), or hands the work item back. A plan posted at or after `[plan] require_approval_from` moves the work item to `Plan Review` and tells the person. Its sweep also releases the wait labels of a work item a person moved out of `Handed Back`, and sends the reminders. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
 | Build (implement) | Runs the docs and code flows (the tests flow is off): checks a new plan's approval before the worktree is made, then worktree, test-writer or writer, gates, implementer, review, evidence, the walkthrough, PR, merge station, product owner; moves the work item to `In Review` only with a walkthrough at the PR's head, and tells the person. A hand-back moves the work item to `Handed Back`. |
-| Merge | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. A red batch is bisected into smaller batches within `[merge] bisect_max_runs`: only the culprit is handed back, and no stop is recorded when one is found. It merges nothing over a red `main`, but for one case: `main` is red from a batch's failed deploy, and the dispatch is that batch's own open fix and nothing else (`merge::plan::red_main_is_its_own_fix`, asked by the pass and again by step 7.1 just before the merge). No model is involved. |
+| Merge | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. A red batch is bisected into smaller batches within `[merge] bisect_max_runs`: only the culprit is handed back, and no stop is recorded when one is found. It merges nothing over a red `main`, but for one case: `main` is red from a batch's failed deploy, and the dispatch is that batch's own open fix and nothing else (`merge::plan::red_main_is_its_own_fix`, asked by the pass and again by step 7.1 just before the merge), and the red commit was not itself merged that way (`merge_over_red`): a second red commit in a row waits for a person, while a red re-run of the same commit is the same failure. No model is involved. |
 | Deploy | Waits for each batch's deploy (`[deploy] timeout_minutes`), probes the repository's `site`, posts `deployed` and closes the work items. When the deploy failed it hands them back and files one Urgent fix work item in the intake state, related to the batch and named in a `deploy-fix` record on each; when the fix is Done it closes the batch (`[deploy] file_fix`). |
 | Ideate | A read-only station proposes new work items, which Kiln files in the tracker's proposal state. No other loop reads that state. |
 
@@ -262,7 +262,7 @@ Kiln stores everything in one SQLite file at `db_path`. The tables are:
 | --- | --- |
 | Decisions and placement | `decisions`, `steps`, `ports` |
 | Passes | `intake_passes`, `plan_passes`, `implement_passes`, `merge_passes`, `ideate_passes` |
-| Loop state | `merge_batches`, `merge_stops`, `merge_bisects`, `merge_bisected`, `deploy_actions`, `implement_marks`, `implement_rounds` |
+| Loop state | `merge_batches`, `merge_stops`, `merge_bisects`, `merge_bisected`, `merge_over_red`, `deploy_actions`, `implement_marks`, `implement_rounds` |
 | Measures | `metrics_months` |
 | Stations | `station_runs`, `station_attempts` |
 | Runs | `loop_runs`, `task_runs`, `task_rounds`, `gate_runs`, `guard_runs` |
@@ -274,6 +274,10 @@ A missing table reads as empty, so the workbench works on an older database.
   halves, the runs spent). `merge_bisected` lists the integration PRs a search closed on purpose, so that the recovery of a lost
   red report leaves them alone. Unlike the other batch rows, a search is **not** rebuilt from the records if the database is
   lost: it is dropped, and a red batch is handed back whole.
+- `merge_over_red` lists the integration PRs merged over a red `main`, each with its merge commit. A row is written before the
+  merge, without the commit, so that a pass killed in between leaves a trace; the commit is filled in after the merge, or read
+  from GitHub by the next pass that finds `main` red. A red run of a listed commit lets nothing merge. It is **not** rebuilt if
+  the database is lost: then only the `deploy-fix` records say that a batch was itself a fix.
 - `metrics_months` holds one row per repository and month: the figures of the last `kiln-runtime metrics` run as JSON.
   The workbench opens the database read-only and never reaches the tracker, so its card reads this table.
 - The credential proxy keeps a **cumulative token total per work item** in its usage file (not in the database), and answers

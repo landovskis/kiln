@@ -1269,8 +1269,9 @@ mod tests {
         let newest = crate::merge::plan::PostsubmitRun { status: "completed".into(), conclusion: Some(conclusion.into()), head_sha: SHA.into() };
         let fixes: Vec<String> = merged.iter().filter_map(|m| m.deploy_fix.clone()).collect();
         let open_fixes = fixes.into_iter().filter(|f| fix_state(&w.cfg, &trust, &w.reader, f) == FixState::Open).collect();
-        let failed = crate::merge::plan::FailedDeploys { file_fix: files_fixes(&w.cfg), merged, open_fixes };
-        let prs = failed.with_dispatch(dispatch.iter().map(|id| Some(*id)).collect());
+        let failed =
+            crate::merge::plan::FailedDeploys { deploy_enabled: true, file_fix: files_fixes(&w.cfg), merged, open_fixes, merged_over_red: Some(Vec::new()) };
+        let prs = failed.with_dispatch(Some(SHA), dispatch.iter().map(|id| Some(*id)).collect());
         crate::merge::plan::deploy_clear(true, &failed.merged, Some(&newest), &prs)
     }
 

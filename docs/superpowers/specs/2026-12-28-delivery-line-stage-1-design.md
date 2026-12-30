@@ -319,9 +319,10 @@ These were settled without the owner, after a reader's questions; each is marked
 - **A fix work item moved to another team is not detected**; one that is Cancelled, closed by hand or deleted leaves its
   batch for a person.
 - **After a failed Deploy job, `main`'s newest Postsubmit run is red**, and the merge loop and the integrate runbook refuse to
-  merge on a red `main`, so the fix cannot merge without a hand step (merge it by hand, or re-run the workflow if the failure
-  was transient). Not built: accept a red newest run only if its head sha is the failed batch's merge sha, every merged
-  undeployed work item has a `deploy-fix` record naming an open fix, and the dispatch holds only that fix's pull request.
+  merge on a red `main`, so in stage 1 the fix cannot merge without a hand step (merge it by hand, or re-run the workflow if the
+  failure was transient). Built since, in stage 2 (Task 8): a red newest run is accepted only if its head sha is the failed
+  batch's merge sha, every merged undeployed work item has a `deploy-fix` record naming an open fix, and the dispatch holds
+  only that fix's pull request. `docs/coordinator.md`, "A failed deploy", has the whole rule.
 - **Stage 1 has no re-plan path.** A person who moves a work item from `Plan Review` to the intake state gets the same plan
   back in `Plan Review` with a new notification; to change a plan they edit the issue or hand the work item back. Kiln's own
   user never approves a plan, so the Linear key must belong to a dedicated Kiln user.

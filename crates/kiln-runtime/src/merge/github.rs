@@ -185,6 +185,17 @@ impl<R: GhRunner> MergeReads<R> {
         Ok(branches)
     }
 
+    /// The commit the base branch is at on `origin`, asked of the remote.
+    pub fn base_head(&self) -> Result<String, SourceError> {
+        let name = format!("refs/heads/{}", self.base);
+        let out = self.git(&strings(&["ls-remote", "--heads", "origin", "--", &name]))?;
+        // The pattern also matches a longer name that ends in it (`refs/heads/x/refs/heads/main`).
+        let head = out.lines().filter_map(|l| l.split_once('\t')).find(|(_, n)| *n == name).map(|(sha, _)| sha.to_string());
+        let head = head.ok_or_else(|| SourceError::Malformed(format!("origin has no branch {}", self.base)))?;
+        check_sha(&head)?;
+        Ok(head)
+    }
+
     /// The PRs of the same repository that were closed unmerged with `branch` as head, selected
     /// from the whole closed list by `head.ref` (a `head=<owner>:<branch>` filter would list
     /// nothing under a wrong owner string, and nothing could tell). A PR that is not the App's
@@ -972,6 +983,26 @@ mod tests {
     }
 
     #[test]
+    fn base_head_is_the_remotes_and_not_the_last_fetch() {
+        let root = tempfile::tempdir().unwrap();
+        let clone = clone_with_main(root.path());
+        let r = reads_in(Rec::new(|_| unreachable!()), &clone);
+        let old = git(&clone, &["rev-parse", "origin/main"]);
+        assert_eq!(r.base_head().unwrap(), old);
+        git(&clone, &["push", "-q", "origin", "HEAD:refs/heads/a/refs/heads/main"]);
+        git(&clone, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+        git(&clone, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        git(&clone, &["update-ref", "refs/remotes/origin/main", &old]);
+        assert_eq!(r.base_head().unwrap(), git(&clone, &["rev-parse", "HEAD"]));
+        // No such branch, and a remote that cannot be read.
+        git(&clone, &["push", "-q", "origin", "HEAD:refs/heads/other"]);
+        git(&root.path().join("bare.git"), &["update-ref", "-d", "refs/heads/main"]);
+        assert!(r.base_head().unwrap_err().to_string().contains("no branch main"));
+        git(&clone, &["remote", "set-url", "origin", root.path().join("gone.git").to_str().unwrap()]);
+        assert!(r.base_head().is_err());
+    }
+
+    #[test]
     fn ls_remote_puts_double_dash_before_the_pattern() {
         assert_eq!(ls_remote_args(), ["ls-remote", "--heads", "origin", "--", "refs/heads/integration/*"]);
     }
@@ -1300,7 +1331,7 @@ mod tests {
 
     /// Every public method of `MergeReads`, as the test below exercises it. A method added
     /// without an entry here, and a call in the test, fails `every_public_method_is_exercised`.
-    const EXERCISED: [&str; 19] = [
+    const EXERCISED: [&str; 20] = [
         "new",
         "merged_batches",
         "kept_integration_branches",
@@ -1316,6 +1347,7 @@ mod tests {
         "postsubmit_latest",
         "fetch_base",
         "base",
+        "base_head",
         "pr_author",
         "pr_url",
         "head_in_main_said",
@@ -1392,6 +1424,7 @@ mod tests {
         let r = reads_in(runner, &clone);
         assert_eq!(r.merged_batches().unwrap().len(), 1);
         assert_eq!(r.kept_integration_branches().unwrap(), ["integration/20261201-1000"]);
+        assert_eq!(r.base_head().unwrap(), head);
         assert_eq!(r.closed_unmerged_for("integration/20261202-0900").unwrap().len(), 1);
         assert_eq!(r.open_integration(), OpenIntegration::One(21));
         assert_eq!(r.pr_view(7).unwrap().head, head);

@@ -31,7 +31,7 @@ use crate::linear::write::IssueWriter;
 use crate::merge::batch_cmd::BatchPy;
 use crate::merge::bisect::{self, BisectStep};
 use crate::merge::github::{MergeReads, PrState, ReviewsError, RunSummary};
-use crate::merge::integrate::{Env, IGh, LeftReason, Progress, Red, Stop, StoreRerun, StoreRuns, note_stop, run_dispatch, write_private};
+use crate::merge::integrate::{Env, IGh, LeftReason, Progress, Red, Stop, StoreOverRed, StoreRerun, StoreRuns, note_stop, run_dispatch, write_private};
 use crate::shared::handback::enter_handed_back;
 use crate::shared::shell::Shell;
 use crate::shared::source::{IssueReader, IssueSource, PrSource};
@@ -85,6 +85,10 @@ pub trait MergeSources {
     /// `batch.py level`, and the first line it printed.
     fn level(&self, pr: u64, head: &str) -> (LevelOutcome, String);
     fn postsubmit_latest(&self) -> Result<RunSummary, String>;
+    /// The commit the base branch is at now, asked of the remote.
+    fn base_head(&self) -> Result<String, String>;
+    /// The merge commit of an integration PR; `None` when it is not merged.
+    fn merge_commit(&self, pr: u64) -> Result<Option<String>, String>;
     /// How the tracker has the fix of a failed deploy.
     fn fix_state(&self, fix: &str) -> FixState;
 }
@@ -170,6 +174,7 @@ fn merge_once_run(env: &MergeEnv) -> MergeReport {
         records_ok: true,
         run: None,
         failed: FailedDeploys::default(),
+        main_head: None,
         fix_only: false,
         all_approved: Vec::new(),
         bisecting: false,
@@ -230,6 +235,8 @@ struct Pass<'e, 'a> {
     run: Option<PostsubmitRun>,
     /// The merges and the open fixes of failed deploys.
     failed: FailedDeploys,
+    /// The commit `main` is at, read when the fix of a failed deploy may be dispatched.
+    main_head: Option<String>,
     /// `main` is red from a failed deploy, and this pass dispatches its fix and nothing else.
     fix_only: bool,
     /// Every PR the gates approved, before a search for the work item that breaks CI narrowed the list to one group.
@@ -481,8 +488,17 @@ impl Pass<'_, '_> {
                 None
             }
         };
-        self.failed = FailedDeploys { file_fix: cfg.deploy().is_ok_and(|d| d.file_fix), merged, open_fixes: Vec::new() };
-        self.read_fixes();
+        self.failed = FailedDeploys {
+            deploy_enabled: cfg.deploy().is_ok_and(|d| d.enabled),
+            file_fix: cfg.deploy().is_ok_and(|d| d.file_fix),
+            merged,
+            open_fixes: Vec::new(),
+            merged_over_red: None,
+        };
+        if self.may_be_its_own_fix() {
+            self.read_fixes();
+            self.failed.merged_over_red = self.merged_over_red();
+        }
         let verdict = self.clear_for(&[]);
         self.r.deploy_clear = Some(match &verdict {
             Ok(()) => "clear".to_string(),
@@ -493,17 +509,52 @@ impl Pass<'_, '_> {
 
     /// Section 2 for a dispatch of `list`.
     fn clear_for(&self, list: &[ApprovedPr]) -> Result<(), String> {
-        let prs = self.failed.with_dispatch(list.iter().map(|p| p.issue.as_deref()).collect());
+        let prs = self.failed.with_dispatch(self.main_head.as_deref(), list.iter().map(|p| p.issue.as_deref()).collect());
         deploy_clear(self.records_ok, &self.failed.merged, self.run.as_ref(), &prs)
     }
 
-    /// Asks the tracker which of the recorded fixes are open, when `main` is red and they may matter. One that cannot be read
-    /// is reported and is not open.
-    fn read_fixes(&mut self) {
-        let red = self.run.as_ref().is_some_and(|r| r.conclusion.as_deref() == Some("failure"));
-        if !self.failed.file_fix || !red {
-            return;
+    /// Whether `main` is red and failed deploys get fixes: only then is anything read for `red_main_is_its_own_fix`.
+    fn may_be_its_own_fix(&self) -> bool {
+        self.failed.deploy_enabled && self.failed.file_fix && self.run.as_ref().is_some_and(|r| r.conclusion.as_deref() == Some("failure"))
+    }
+
+    /// The merge commits that were themselves merged over a red `main`, from the database. A merge noted there without its
+    /// commit (the pass was killed in between, or could not read it) is asked of GitHub. `None`, with an error, when any of it
+    /// cannot be read. A dry run opens no database, dispatches nothing, and says that this was not checked.
+    fn merged_over_red(&mut self) -> Option<Vec<String>> {
+        let Some(store) = self.env.store else {
+            if self.env.dry_run {
+                self.r
+                    .notes
+                    .push("dry run: no database is opened, so it was not checked whether main's red commit was itself merged over a red main".to_string());
+            }
+            return self.env.dry_run.then(Vec::new);
+        };
+        let read = || -> Result<Vec<String>, String> {
+            let mut shas = Vec::new();
+            for (pr, sha) in store.over_red().map_err(|e| e.to_string())? {
+                if let Some(sha) = sha {
+                    shas.push(sha);
+                } else if let Some(sha) = self.env.reads.merge_commit(pr)? {
+                    if !self.env.dry_run {
+                        store.note_over_red_merged(pr, &sha).map_err(|e| e.to_string())?;
+                    }
+                    shas.push(sha);
+                }
+            }
+            Ok(shas)
+        };
+        match read() {
+            Ok(shas) => Some(shas),
+            Err(e) => {
+                self.r.errors.push(format!("the merges over a red main could not be read, so nothing merges over this one: {e}"));
+                None
+            }
         }
+    }
+
+    /// Asks the tracker which of the recorded fixes are open. One that cannot be read is reported and is not open.
+    fn read_fixes(&mut self) {
         let mut fixes: Vec<String> = self.failed.merged.iter().filter(|m| !m.deployed).filter_map(|m| m.deploy_fix.clone()).collect();
         fixes.sort_unstable();
         fixes.dedup();
@@ -519,7 +570,31 @@ impl Pass<'_, '_> {
     /// When `main` is red from a failed deploy and its open fix is approved, the fix alone is what this pass may dispatch: every
     /// other PR waits. `None` when that is not so.
     fn only_the_fix(&mut self, approved: &[ApprovedPr]) -> Option<Vec<ApprovedPr>> {
-        let fixes = fix_prs(self.run.as_ref()?, &self.failed.merged, approved);
+        if !self.may_be_its_own_fix() {
+            return None;
+        }
+        let run = self.run.as_ref()?;
+        let fixes = fix_prs(run, &self.failed.merged, approved);
+        if fixes.is_empty() {
+            return None;
+        }
+        // No run has judged a commit after the red one: nothing is built on it, and the next pass finds its run.
+        let why = match self.env.reads.base_head() {
+            Ok(head) if head == run.head_sha => {
+                self.main_head = Some(head);
+                None
+            }
+            Ok(head) => Some(format!("main has moved from the red run's commit {} to {head}, which has no newer run", run.head_sha)),
+            Err(e) => {
+                let why = format!("where main is could not be read: {e}");
+                self.r.errors.push(why.clone());
+                Some(why)
+            }
+        };
+        if let Some(why) = why {
+            self.r.deploy_clear.get_or_insert_default().push_str(&format!("; {why}"));
+            return None;
+        }
         self.clear_for(&fixes).ok()?;
         let named = fixes.iter().map(|p| format!("#{}", p.number)).collect::<Vec<_>>().join(", ");
         self.r.deploy_clear = Some(format!("clear for {named} alone: main is red from the failed deploy it fixes"));
@@ -1455,6 +1530,17 @@ impl<R: GhRunner> MergeSources for LiveSources<'_, R> {
     fn postsubmit_latest(&self) -> Result<RunSummary, String> {
         self.reads.postsubmit_latest().map_err(text)
     }
+    fn base_head(&self) -> Result<String, String> {
+        self.reads.base_head().map_err(text)
+    }
+    fn merge_commit(&self, pr: u64) -> Result<Option<String>, String> {
+        let read = IGh::merge_read(&self.reads, pr)?;
+        match (read.state.as_str(), read.merge_commit) {
+            ("MERGED", Some(sha)) => Ok(Some(sha)),
+            ("OPEN" | "CLOSED", None) => Ok(None),
+            (state, commit) => Err(format!("#{pr} reads {state} with merge commit {commit:?}")),
+        }
+    }
     fn fix_state(&self, fix: &str) -> FixState {
         fix_state(self.cfg, &Trust::new(self.cfg.allowed_authors.clone()), self.reader, fix)
     }
@@ -1502,6 +1588,7 @@ impl IntegrateRunner for RealIntegrate<'_> {
             }
         };
         let rerun = StoreRerun { store: &log, clock: self.clock };
+        let over_red = StoreOverRed { store: &log };
         let runs = StoreRuns { store: &log, repo: self.repo, clock: self.clock };
         let env = Env {
             shell: self.shell,
@@ -1517,6 +1604,7 @@ impl IntegrateRunner for RealIntegrate<'_> {
             approved,
             failed,
             rerun: &rerun,
+            over_red: &over_red,
             runs: &runs,
             test_timeout: self.test_timeout,
             pr_analysis: self.pr_analysis,
@@ -1627,6 +1715,11 @@ mod tests {
         closed: RefCell<HashMap<String, Vec<ClosedBatch>>>,
         open: RefCell<OpenIntegration>,
         postsubmit: RefCell<Result<RunSummary, String>>,
+        /// Where `main` is; the default is the commit of `success()`.
+        main: RefCell<Result<String, String>>,
+        main_reads: Cell<u32>,
+        /// The merge commit of each integration PR; one not here cannot be read.
+        merge_commits: RefCell<HashMap<u64, Option<String>>>,
         in_merge: Option<bool>,
         writes: RefCell<Vec<String>>,
         fail_write: Cell<Option<usize>>,
@@ -1657,6 +1750,9 @@ mod tests {
                 closed: RefCell::new(HashMap::new()),
                 open: RefCell::new(OpenIntegration::None),
                 postsubmit: RefCell::new(Ok(success())),
+                main: RefCell::new(Ok(MERGE.into())),
+                main_reads: Cell::new(0),
+                merge_commits: RefCell::new(HashMap::new()),
                 in_merge: Some(true),
                 writes: RefCell::new(vec![]),
                 fail_write: Cell::new(None),
@@ -1811,6 +1907,13 @@ mod tests {
         fn postsubmit_latest(&self) -> Result<RunSummary, String> {
             self.postsubmit.borrow().clone()
         }
+        fn base_head(&self) -> Result<String, String> {
+            self.main_reads.set(self.main_reads.get() + 1);
+            self.main.borrow().clone()
+        }
+        fn merge_commit(&self, pr: u64) -> Result<Option<String>, String> {
+            self.merge_commits.borrow().get(&pr).cloned().ok_or_else(|| "gh is down".to_string())
+        }
         fn fix_state(&self, fix: &str) -> FixState {
             self.fix_reads.borrow_mut().push(fix.to_string());
             self.fixes.borrow().get(fix).cloned().unwrap_or(FixState::Missing("no such work item".into()))
@@ -1944,6 +2047,123 @@ mod tests {
         c
     }
 
+    /// The pass of `w` dispatches nothing and says the deploy is not clear.
+    fn assert_blocked(w: &World, r: &MergeReport, name: &str) {
+        assert!(w.calls.borrow().is_empty(), "{name}: {:?}", w.calls.borrow());
+        assert!(r.deploy_clear.as_deref().unwrap().starts_with("not clear"), "{name}: {r:?}");
+        assert!(r.dispatch.contains("the deploy is not clear"), "{name}: {}", r.dispatch);
+    }
+
+    /// The red `main` with its fix, but the tracker has the fix as `state`: nothing is dispatched.
+    fn with_the_fix(state: FixState) -> MergeReport {
+        let w = red_main_with_its_fix();
+        w.fixes.borrow_mut().insert("CLM-1".into(), state);
+        let r = run_red(&w, deploy_cfg(true));
+        assert_blocked(&w, &r, "the fix");
+        r
+    }
+
+    #[test]
+    fn a_done_fix_does_not_open_the_gate() {
+        assert_eq!(with_the_fix(FixState::Done(None)).errors, [""; 0]);
+    }
+
+    #[test]
+    fn a_canceled_fix_does_not_open_the_gate() {
+        assert_eq!(with_the_fix(FixState::Closed("Canceled".into())).errors, [""; 0]);
+    }
+
+    #[test]
+    fn a_missing_fix_does_not_open_the_gate() {
+        assert_eq!(with_the_fix(FixState::Missing("gone".into())).errors, [""; 0]);
+    }
+
+    #[test]
+    fn an_unreadable_fix_does_not_open_the_gate_and_is_reported() {
+        let r = with_the_fix(FixState::Unreadable("linear is down".into()));
+        assert_eq!(r.errors, ["the fix CLM-1 could not be read, so it is not merged over a red main: linear is down"]);
+    }
+
+    #[test]
+    fn a_red_commit_that_was_itself_merged_over_a_red_main_blocks() {
+        // CLM-3 is all that is read: the batch it fixed was Canceled, or Done more than seven days ago.
+        type Setup = fn(&World, &Store);
+        let cases: [(&str, Setup, bool); 5] = [
+            ("the commit is known", |_, s| s.note_over_red(40).and_then(|()| s.note_over_red_merged(40, MERGE)).unwrap(), false),
+            (
+                "the pass was killed between the merge and the note of its commit",
+                |w, s| {
+                    s.note_over_red(40).unwrap();
+                    w.merge_commits.borrow_mut().insert(40, Some(MERGE.into()));
+                },
+                false,
+            ),
+            ("GitHub cannot say whether it merged", |_, s| s.note_over_red(40).unwrap(), false),
+            (
+                "it never merged",
+                |w, s| {
+                    s.note_over_red(40).unwrap();
+                    w.merge_commits.borrow_mut().insert(40, None);
+                },
+                true,
+            ),
+            ("another commit", |_, s| s.note_over_red(40).and_then(|()| s.note_over_red_merged(40, H1)).unwrap(), true),
+        ];
+        for (name, setup, merges) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_that_opened(&dir, &[50]);
+            let w = red_main_with_its_fix();
+            setup(&w, &store);
+            let r = run_with_cfg(deploy_cfg(true), &w, Some(&store), false);
+            if merges {
+                assert_eq!(dispatched(&w), [vec![10]], "{name}: {r:?}");
+                continue;
+            }
+            assert_blocked(&w, &r, name);
+            let unread = name.starts_with("GitHub");
+            assert_eq!(r.errors.iter().any(|e| e.contains("the merges over a red main could not be read") && e.contains("gh is down")), unread, "{name}");
+            // What GitHub said is kept: the next pass does not ask again.
+            assert_eq!(store.over_red().unwrap(), [(40, (!unread).then(|| MERGE.to_string()))], "{name}");
+        }
+        // A database that cannot be read.
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_that_opened(&dir, &[50]);
+        store.db.execute("DROP TABLE merge_over_red", []).unwrap();
+        let w = red_main_with_its_fix();
+        let r = run_with_cfg(deploy_cfg(true), &w, Some(&store), false);
+        assert_blocked(&w, &r, "no table");
+        // A live pass without a database knows nothing; a dry run says so, and what it would do.
+        let w = red_main_with_its_fix();
+        assert_blocked(&w, &run_with_cfg(deploy_cfg(true), &w, None, false), "no database");
+        let w = red_main_with_its_fix();
+        let r = run_with_cfg(deploy_cfg(true), &w, None, true);
+        assert!(r.dispatch.contains("a new batch: #10") && r.notes.iter().any(|n| n.contains("was itself merged over a red main")), "{r:?}");
+    }
+
+    #[test]
+    fn a_red_main_that_has_moved_on_dispatches_nothing_and_records_no_stop() {
+        for (main, says) in [(Ok(H1.to_string()), H1), (Err("origin is down".to_string()), "origin is down")] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_that_opened(&dir, &[50]);
+            let w = red_main_with_its_fix();
+            *w.main.borrow_mut() = main.clone();
+            let r = run_with_cfg(deploy_cfg(true), &w, Some(&store), false);
+            assert_blocked(&w, &r, says);
+            let clear = r.deploy_clear.clone().unwrap();
+            assert!(clear.contains("main is red") && clear.contains(says), "{clear}");
+            assert_eq!(r.errors.is_empty(), main.is_ok(), "{:?}", r.errors);
+            assert!(store.open_stop().unwrap().is_none() && r.stopped.is_none());
+        }
+        // Where `main` is matters only for a red one with its fix approved.
+        let w = red_main_with_its_fix();
+        *w.postsubmit.borrow_mut() = Ok(success());
+        run_red(&w, deploy_cfg(true));
+        let mut unapproved = red_main_with_its_fix();
+        unapproved.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Ok(vec![])]);
+        run_red(&unapproved, deploy_cfg(true));
+        assert_eq!((w.main_reads.get(), unapproved.main_reads.get()), (0, 0));
+    }
+
     fn fails(sha: &str) -> RunSummary {
         RunSummary { conclusion: Some("failure".into()), head_sha: sha.into(), ..success() }
     }
@@ -2001,7 +2221,6 @@ mod tests {
 
     #[test]
     fn a_red_main_with_no_open_fix_of_its_own_dispatches_nothing() {
-        let state = |s: FixState| move |w: &World| drop(w.fixes.borrow_mut().insert("CLM-1".into(), s.clone()));
         let forged = |w: &World| {
             w.edit_issue(3, |v| {
                 v.records.retain(|r| !matches!(r.kind, RecordKind::DeployFix { .. }));
@@ -2010,10 +2229,6 @@ mod tests {
             })
         };
         let cases: Vec<(&str, Hook)> = vec![
-            ("done", Box::new(state(FixState::Done(None)))),
-            ("canceled", Box::new(state(FixState::Closed("Canceled".into())))),
-            ("missing", Box::new(state(FixState::Missing("gone".into())))),
-            ("unreadable", Box::new(state(FixState::Unreadable("linear is down".into())))),
             ("forged", Box::new(forged)),
             ("the label is on", Box::new(|w| w.edit_issue(3, |v| v.labels.push("S-deploy-failed".into())))),
             ("another commit", Box::new(|w| *w.postsubmit.borrow_mut() = Ok(fails(H1)))),
@@ -2032,17 +2247,18 @@ mod tests {
             let w = red_main_with_its_fix();
             change(&w);
             let r = run_red(&w, deploy_cfg(true));
-            assert!(w.calls.borrow().is_empty(), "{name}: {:?}", w.calls.borrow());
-            assert!(r.deploy_clear.as_deref().unwrap().starts_with("not clear"), "{name}: {r:?}");
-            assert_eq!(r.errors.iter().any(|e| e.contains("the fix CLM-1 could not be read")), name == "unreadable", "{name}: {:?}", r.errors);
+            assert_blocked(&w, &r, name);
         }
-        // The off switch, and a `[deploy]` section that cannot be used.
+        // The off switches, and a `[deploy]` section that cannot be used.
         let mut unusable = cfg();
         unusable.deploy = Err(vec!["deploy.x is not a setting of the deploy loop".into()]);
-        for cfg in [deploy_cfg(false), unusable] {
+        let mut disabled = deploy_cfg(true);
+        disabled.deploy.as_mut().unwrap().enabled = false;
+        for (name, cfg) in [("file_fix", deploy_cfg(false)), ("unusable", unusable), ("disabled", disabled)] {
             let w = red_main_with_its_fix();
-            run_red(&w, cfg);
-            assert!(w.calls.borrow().is_empty() && w.fix_reads.borrow().is_empty());
+            let r = run_red(&w, cfg);
+            assert_blocked(&w, &r, name);
+            assert!(w.fix_reads.borrow().is_empty(), "{name}");
         }
     }
 
@@ -2067,7 +2283,10 @@ mod tests {
         w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Ok(vec![])]);
         *w.open.borrow_mut() = OpenIntegration::One(50);
         let r = run_red(&w, deploy_cfg(true));
-        assert!(w.calls.borrow().is_empty(), "{r:?}");
+        assert_blocked(&w, &r, "the fix waits");
+        let of = |n: u64| r.prs.iter().find(|p| p.number == n).unwrap().what.clone();
+        assert!(of(10).starts_with("waits") && of(11).starts_with("approved"), "{:?}", r.prs);
+        assert!(w.writes.borrow().is_empty() && r.errors.is_empty(), "{:?} {:?}", w.writes.borrow(), r.errors);
         // Nor when its approval goes between the gates and the dispatch.
         let mut w = red_main_with_its_fix();
         w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Ok(vec![approval_of(&World::head(1))]), Ok(vec![])]);
@@ -3193,6 +3412,28 @@ mod tests {
         assert_eq!(live.fix_state("CLM-7"), FixState::Open);
         assert!(matches!(live.fix_state("CLM-8"), FixState::Unreadable(_)));
         assert!(matches!(live.fix_state("CLM-9"), FixState::Missing(_)));
+    }
+
+    #[test]
+    fn a_live_merge_commit_is_that_of_a_merged_pr_and_an_odd_answer_is_an_error() {
+        let cfg = cfg();
+        let issues = crate::shared::testutil::FakeIssues::default();
+        let shell = crate::shared::shell::Recorder::new(vec![]);
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
+        let prs = Prs(None);
+        let of = |state: &str, commit: &str| {
+            let json = format!(r#"{{"state":"{state}","mergeCommit":{commit}}}"#);
+            let gh = move |_: &[String]| -> Result<String, SourceError> { Ok(json.clone()) };
+            let reads = MergeReads::new("o/r".into(), "main".into(), gh, PathBuf::from("/nonexistent")).unwrap();
+            let main_dir = PathBuf::from("/m");
+            LiveSources { reads, batch: &batch, issues: &issues, reader: &OneFix, prs: &prs, cfg: &cfg, main_dir, scratch: PathBuf::from("/s"), now: 1 }
+                .merge_commit(50)
+        };
+        let commit = format!(r#"{{"oid":"{MERGE}"}}"#);
+        assert_eq!(of("MERGED", &commit), Ok(Some(MERGE.to_string())));
+        assert_eq!((of("OPEN", "null"), of("CLOSED", "null")), (Ok(None), Ok(None)));
+        assert!(of("MERGED", "null").unwrap_err().contains("#50 reads MERGED"), "it merged, and where is not known");
+        assert!(of("OPEN", &commit).is_err());
     }
 
     #[test]
