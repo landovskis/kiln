@@ -31,7 +31,7 @@ fn looks_secret(run: &str) -> bool {
 }
 
 /// Redacts secrets, then trims to the reason limit (see [`redact`]).
-pub fn sanitise(text: &str, secrets: &[String]) -> String {
+pub fn redact_reason(text: &str, secrets: &[String]) -> String {
     redact(text, secrets).chars().take(REASON_MAX_CHARS).collect()
 }
 
@@ -145,11 +145,11 @@ mod tests {
     }
 
     #[test]
-    fn redact_keeps_a_long_text_whole_and_sanitise_still_clips() {
+    fn redact_keeps_a_long_text_whole_and_redact_reason_still_clips() {
         let secret = vec!["hunter2-the-secret".to_string()];
         let long = format!("{} hunter2-the-secret", "word ".repeat(100));
         let redacted = redact(&long, &secret);
         assert!(redacted.len() > 400 && !redacted.contains("hunter2"));
-        assert_eq!(sanitise(&long, &secret).chars().count(), 200);
+        assert_eq!(redact_reason(&long, &secret).chars().count(), 200);
     }
 }

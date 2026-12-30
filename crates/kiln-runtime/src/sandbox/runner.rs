@@ -20,7 +20,7 @@ use crate::intake::triage;
 use kiln_core::claude::{StreamResult, classify_redacting, parse_stream};
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
-use kiln_core::redact::sanitise;
+use kiln_core::redact::redact_reason;
 use serde_json::Value;
 
 use crate::config::RunnerConfig;
@@ -366,7 +366,7 @@ pub(crate) fn describe(error: &SandboxError) -> String {
 }
 
 pub(crate) fn clip(text: &str, secrets: &[String]) -> String {
-    sanitise(text, secrets).chars().take(DETAIL_MAX_CHARS).collect()
+    redact_reason(text, secrets).chars().take(DETAIL_MAX_CHARS).collect()
 }
 
 /// Removes the sandbox when dropped, unless `remove` already did. This is the net under a panic that gets past

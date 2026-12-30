@@ -7,7 +7,7 @@
 //! the `rate_limit_event` carries `rate_limit_info.unifiedWindows.*.utilization`.
 
 use crate::provider::Outcome;
-use crate::redact::sanitise;
+use crate::redact::redact_reason;
 use serde_json::Value;
 
 /// Token counts reported by the result event.
@@ -182,7 +182,7 @@ fn first_line(output: &str) -> &str {
 }
 
 fn failed(reason: String, secrets: &[String]) -> Outcome {
-    Outcome::Failed { reason: sanitise(&reason, secrets) }
+    Outcome::Failed { reason: redact_reason(&reason, secrets) }
 }
 
 #[cfg(test)]
