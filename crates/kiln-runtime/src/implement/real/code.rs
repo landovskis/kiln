@@ -473,8 +473,9 @@ mod tests {
         let clock = || 100;
         let stations =
             ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, warm: &OneImage, store: &store, now: &clock, secrets: &[] };
-        let ran = stations.red(&brief, None);
-        assert!(!matches!(&ran, Reply::Failed(why) if why.contains("cannot be read")), "{ran:?}");
+        stations.red(&brief, None);
+        let sent = |c: &Call| matches!(c, Call::Exec { argv, .. } if argv.join(" ").contains("Write the red tests."));
+        assert!(fake.calls().iter().any(sent), "{:?}", fake.calls());
     }
 
     #[test]

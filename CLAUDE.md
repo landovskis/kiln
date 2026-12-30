@@ -7,8 +7,9 @@ not here.
 Layout: every crate is in `crates/` (`kiln-runtime`, the loops' command and daemon; `kiln-core`, what any loop is built from; `kiln-api`, the types
 the workbench's server and page share; `kiln-workbench`, the read-only view: its API, the `kiln-workbench` command and
 the Leptos front end). The root `Cargo.toml` is only the workspace.
-`crates/kiln-runtime/factory/cityloom/` is CityLoom's factory folder, which `kiln.toml`'s `factory_dir` names:
-`config.json`, the station prompts (`agents/`) and the merge scripts (`scripts/`, tested by `just test`).
+`crates/kiln-runtime/factory/agents/` holds the station prompts every product shares (`kiln.toml`'s `agents_dir`).
+`crates/kiln-runtime/factory/cityloom/` is CityLoom's factory folder, which `factory_dir` names: `config.json`, the merge scripts
+(`scripts/`, tested by `just test`) and, in an `agents/` of its own, any prompt it replaces.
 `scripts/factory/` holds the Python gates; they expect to sit in the served repository's
 `.claude/factory/`, do not run on their own here, and are still to be ported to Bazel.
 `deploy/` holds example configuration, `docs/` the documentation (the operator's

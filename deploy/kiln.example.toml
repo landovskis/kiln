@@ -12,6 +12,10 @@ allowed_authors = ["00000000-0000-0000-0000-000000000001"]
 # Without [workspace]: the factory folder of the repository. Absolute, and outside every checkout.
 # factory_dir = "/srv/kiln/factory/cityloom"
 
+# The station prompts every repository shares. A file of the same name in a factory folder's agents/ replaces one.
+# Absolute, and outside every checkout.
+# agents_dir = "/srv/kiln/factory/agents"
+
 # Where Kiln keeps its state. The workbench reads it too.
 db_path = "/var/lib/kiln/kiln.db"
 

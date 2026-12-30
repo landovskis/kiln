@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn the_committed_triage_prompt_names_nothing_that_was_removed() {
-        let text = std::fs::read_to_string(crate::shared::testutil::committed_factory().join("agents/triage.md")).unwrap();
+        let text = std::fs::read_to_string(crate::shared::testutil::committed_agents().join("triage.md")).unwrap();
         for gone in [".claude/factory", "gate.py"] {
             assert!(!text.contains(gone), "{gone}");
         }

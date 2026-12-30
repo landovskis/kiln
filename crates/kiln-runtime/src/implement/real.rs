@@ -768,7 +768,7 @@ mod tests {
 
     #[test]
     fn every_station_has_a_committed_prompt() {
-        let agents = crate::shared::testutil::committed_factory().join("agents");
+        let agents = crate::shared::testutil::committed_agents();
         // Capture runs no model, so it has no prompt.
         for station in [
             Station::Writer,

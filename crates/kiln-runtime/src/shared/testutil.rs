@@ -255,6 +255,11 @@ pub fn committed_factory() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("factory/cityloom")).unwrap()
 }
 
+/// The station prompts this repository commits for every product.
+pub fn committed_agents() -> PathBuf {
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("factory/agents")).unwrap()
+}
+
 /// A cityloom checkout (its `web/`, `website/` and `.claude/skills`), named by `CITYLOOM_ROOT`; `None` skips the tests that read
 /// the product's own files, which are not in this repository.
 pub fn cityloom_root() -> Option<PathBuf> {
