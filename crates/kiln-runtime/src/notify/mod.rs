@@ -803,24 +803,24 @@ mod tests {
     #[test]
     fn a_wait_nobody_was_told_of_is_told_once_without_waiting_a_period() {
         let owner = cfg(Some("ada@example.com"));
-        let grace = rules::UNTOLD_AFTER_MS;
+        let ten_minutes = 600_000;
         for (state, gate) in [("Needs answers", Gate::Answers), ("Spec review", Gate::Spec)] {
             // One told in an earlier stay, and words like it from a stranger, do not count.
             let before = said(H - 1, "bot", wait_text(gate));
             let fake = waiting(state, vec![before, said(H, "stranger", wait_text(gate))]);
-            assert!(run(&fake, &owner, H + grace - 1, remind_once).reminded.is_empty(), "the pass that moved it may still be about to tell");
-            assert_eq!(run(&fake, &owner, H + grace, remind_once).reminded, [format!("CLM-1 ({state})")]);
+            assert!(run(&fake, &owner, H + ten_minutes - 1, remind_once).reminded.is_empty(), "the pass that moved it may still be about to tell");
+            assert_eq!(run(&fake, &owner, H + ten_minutes, remind_once).reminded, [format!("CLM-1 ({state})")]);
             assert_eq!(fake.calls(), ["assign CLM-1 bo@example.com".to_string(), format!("mention CLM-1 bo@example.com {}", wait_text(gate))]);
             // Its own comment, or a reminder, is found by the next pass.
             for body in [format!("{}\n\n@[bo](u-bo)", wait_text(gate)), format!("**Factory \u{b7} reminder** ({state})")] {
-                let fake = waiting(state, vec![said(H + grace, "bot", &body)]);
-                assert!(run(&fake, &owner, H + grace + 1, remind_once).reminded.is_empty(), "{body}");
+                let fake = waiting(state, vec![said(H + ten_minutes, "bot", &body)]);
+                assert!(run(&fake, &owner, H + ten_minutes + 1, remind_once).reminded.is_empty(), "{body}");
                 assert!(fake.calls().is_empty());
             }
         }
         // The other statuses have only their reminders.
         for state in ["Plan Review", "In Review", "Handed Back", "Ideating", "Spec approved", "In delivery"] {
-            assert!(run(&waiting(state, vec![]), &owner, H + grace, remind_once).reminded.is_empty(), "{state}");
+            assert!(run(&waiting(state, vec![]), &owner, H + ten_minutes, remind_once).reminded.is_empty(), "{state}");
         }
     }
 
