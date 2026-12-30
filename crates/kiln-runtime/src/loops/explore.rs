@@ -11,13 +11,19 @@ use kiln_core::wake::LoopKind;
 
 use crate::config::{Config, ExploreConfig};
 use crate::explore::crawl::{Crawler, SandboxCrawler};
+use crate::explore::dedupe::{Deduper, SandboxDeduper};
+use crate::explore::linear_env::EvidencePublisher;
 use crate::explore::linear_env::LinearEnv;
 use crate::explore::pass::{PassOpts, PassOutcome};
+use crate::explore::replay::{Replayer, SandboxReplayer};
 use crate::explore::session::{Explorer, Limits, SandboxExplorer};
 use crate::gates::warm_image::MainWarm;
+use crate::git::host::GitHost;
+use crate::git::write::Pub;
 use crate::implement::evidence_app::SandboxRunner;
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
+use crate::merge::batch_cmd::BatchPy;
 use crate::shared::shell::RealShell;
 use crate::shared::source::SecretString;
 use crate::store::Store;
@@ -55,7 +61,6 @@ pub(crate) fn render(outcome: &PassOutcome) -> (String, LoopOutcome) {
         }
         PassOutcome::Started(id) => (format!("started the run {id}"), LoopOutcome::Ok { changed: true }),
         PassOutcome::Stepped(id, step) => (format!("{id}: {step:?} done"), LoopOutcome::Ok { changed: true }),
-        PassOutcome::NotBuiltYet(id, step) => (format!("{id}: {step:?} is not built yet; nothing was written"), LoopOutcome::Ok { changed: false }),
         PassOutcome::Would(what) => (format!("dry run: would {what}"), LoopOutcome::Ok { changed: false }),
         PassOutcome::Failed(why) => (format!("error: {why}"), LoopOutcome::Errors { changed: false }),
     };
@@ -94,6 +99,9 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
     let owner = cfg.notify.as_ref().ok().and_then(|n| n.owner.clone());
     let (Some(run_label), Some(bug_label)) = (cfg.exploratory_run_label.as_deref(), cfg.bug_label.as_deref()) else {
         return Err("the run and bug labels are not configured".to_string());
+    };
+    let Some(bug_state) = cfg.place.bug_review.as_deref() else {
+        return Err("linear.states.bugReview is not configured".to_string());
     };
     let shell = RealShell { interrupted: crate::sandbox::interrupted };
 
@@ -146,6 +154,39 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
         }),
         _ => None,
     };
+    let replayer = match (&sandbox_runner, gate_sandbox, &scratch, &runner_config) {
+        (Some(runner), Some(gate), Some(scratch), Some(runner_config)) => Some(SandboxReplayer {
+            runner,
+            port_of: &port_of,
+            root: &args.root,
+            factory: &cfg.factory_dir,
+            base: format!("origin/{}", cfg.github_base),
+            scratch,
+            // Two replays and the app's start come to one job: the app step's own limit bounds it.
+            timeout: Duration::from_secs(u64::from(gate.app_timeout_min) * 60),
+            restricted_uid: runner_config.restricted_uid,
+            secrets: &secrets,
+        }),
+        _ => None,
+    };
+    let dedupe_prompt = live.then(|| crate::config::prompts::read_prompt(&cfg.factory_dir, cfg.agents_dir.as_deref(), "dedupe")).transpose()?;
+    let deduper = match (&backends, &runner_config, &station_store, &dedupe_prompt) {
+        (Some((docker, _)), Some(runner), Some(station_store), Some(prompt)) => {
+            Some(SandboxDeduper { repo: &cfg.repo, runner, sandbox: docker, store: station_store, now: &now, agent_file: prompt, secrets: &secrets })
+        }
+        _ => None,
+    };
+    // The App's installation token is fetched afresh by every command that needs it, and is in that command's environment alone.
+    let batch = BatchPy { shell: &shell, scripts_dir: cfg.factory_dir.join("scripts"), checkout: args.root.clone() };
+    let app_token = || batch.app_token();
+    let publisher = live.then(|| Pub {
+        git: GitHost { shell: &shell, repo: args.root.clone() },
+        shell: &shell,
+        token: &app_token,
+        repo: &cfg.repo,
+        base: &cfg.github_base,
+        evidence_branch: &cfg.evidence_branch,
+    });
     let explorer = match (&backends, gate_sandbox, &warm, &runner_config, &sandbox_config, &station_store) {
         (Some((docker, _)), Some(gate), Some(warm), Some(runner), Some(sandbox_config), Some(station_store)) => Some(SandboxExplorer {
             runner: crate::explore::session::Runner { runner, sandbox: docker, store: station_store, now: &now },
@@ -153,6 +194,7 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
             root: &args.root,
             gate,
             factory: &cfg.factory_dir,
+            agents_dir: cfg.agents_dir.as_deref(),
             warm,
             api_key_file: &sandbox_config.api_key_file,
             port_of: &port_of,
@@ -169,6 +211,7 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
         trust: &trust,
         team: &cfg.linear_team,
         done_state: &cfg.done_state,
+        bug_state,
         run_label,
         bug_label,
         owner_email: owner.as_deref(),
@@ -176,6 +219,9 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
         max_failed_runs: explore.max_failed_runs,
         crawler: crawler.as_ref().map(|c| c as &dyn Crawler),
         explorer: explorer.as_ref().map(|e| e as &dyn Explorer),
+        replayer: replayer.as_ref().map(|r| r as &dyn Replayer),
+        deduper: deduper.as_ref().map(|d| d as &dyn Deduper),
+        pictures: publisher.as_ref().map(|p| p as &dyn EvidencePublisher),
         secrets: &secrets,
         interrupted: &crate::sandbox::interrupted,
     };
@@ -259,7 +305,6 @@ mod tests {
         assert_eq!(said(PassOutcome::NotDue), ("Explore: no run is due\n".to_string(), LoopOutcome::Ok { changed: false }));
         assert_eq!(said(PassOutcome::Started("CLM-5".into())), ("Explore: started the run CLM-5\n".to_string(), LoopOutcome::Ok { changed: true }));
         assert_eq!(said(PassOutcome::Stepped("CLM-5".into(), RunStep::Start)).1, LoopOutcome::Ok { changed: true });
-        assert_eq!(said(PassOutcome::NotBuiltYet("CLM-5".into(), RunStep::NeedCrawl)).1, LoopOutcome::Ok { changed: false });
         assert_eq!(said(PassOutcome::Would("x".into())).1, LoopOutcome::Ok { changed: false });
         let told = said(PassOutcome::Paused { failed: 3, told_now: true });
         assert!(told.0.contains("owner was told") && told.1 == LoopOutcome::Ok { changed: true });

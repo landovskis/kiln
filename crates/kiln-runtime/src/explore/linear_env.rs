@@ -4,11 +4,15 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiln_core::record::{RecordKind, parse_record};
-use kiln_core::tracker::{Notifier, ProposalWriter, TeamFactsLister, TeamLister, WorkItemReader, WorkItemWriter};
+use kiln_core::tracker::{Notifier, ProposalWriter, TeamFactsLister, TeamLister, WorkItemCreator, WorkItemReader, WorkItemRequest, WorkItemWriter};
 use kiln_core::trust::Trust;
 
+use crate::explore::answers::Candidate;
 use crate::explore::crawl::{CrawlError, Crawler};
+use crate::explore::dedupe::Deduper;
+use crate::explore::file::{BugToFile, description, has_record, item_record};
 use crate::explore::pass::{CrawlFailure, ExploreEnv, RunView};
+use crate::explore::replay::{ReplayError, Replayed, Replayer};
 use crate::explore::rules::{Known, reason_of};
 use crate::explore::session::Explorer;
 use crate::shared::shell::{Cmd, Shell};
@@ -20,9 +24,20 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const RUNS_READ_MIN: usize = 10;
 
 /// What the real pass needs of the tracker.
-pub trait Tracker: TeamFactsLister + TeamLister + WorkItemReader + ProposalWriter + WorkItemWriter + Notifier {}
-impl<T: TeamFactsLister + TeamLister + WorkItemReader + ProposalWriter + WorkItemWriter + Notifier> Tracker for T {}
+pub trait Tracker: TeamFactsLister + TeamLister + WorkItemReader + ProposalWriter + WorkItemWriter + WorkItemCreator + Notifier {}
+impl<T: TeamFactsLister + TeamLister + WorkItemReader + ProposalWriter + WorkItemWriter + WorkItemCreator + Notifier> Tracker for T {}
 
+/// Puts files where the tracker can show them: the evidence branch of the repository.
+pub trait EvidencePublisher {
+    /// Publishes the files `names` of `folder` under the key's folder at `head`; their links, in the order given.
+    fn publish_evidence(&self, key: &str, head: &str, folder: &Path, names: &[String]) -> Result<Vec<String>, String>;
+}
+
+impl EvidencePublisher for crate::git::write::Pub<'_> {
+    fn publish_evidence(&self, key: &str, head: &str, folder: &Path, names: &[String]) -> Result<Vec<String>, String> {
+        crate::git::write::Pub::publish_evidence(self, key, head, folder, names)
+    }
+}
 pub struct LinearEnv<'a> {
     pub tracker: &'a dyn Tracker,
     pub shell: &'a dyn Shell,
@@ -31,6 +46,8 @@ pub struct LinearEnv<'a> {
     pub trust: &'a Trust,
     pub team: &'a str,
     pub done_state: &'a str,
+    /// The state a bug is filed in.
+    pub bug_state: &'a str,
     pub run_label: &'a str,
     pub bug_label: &'a str,
     pub owner_email: Option<&'a str>,
@@ -40,6 +57,12 @@ pub struct LinearEnv<'a> {
     pub crawler: Option<&'a dyn Crawler>,
     /// Has the station explore the app; `None` in a dry run, which never reaches it.
     pub explorer: Option<&'a dyn Explorer>,
+    /// Replays a candidate; `None` in a dry run, which never reaches it.
+    pub replayer: Option<&'a dyn Replayer>,
+    /// Asks the dedupe station; `None` in a dry run.
+    pub deduper: Option<&'a dyn Deduper>,
+    /// Publishes the replays' pictures; `None` in a dry run.
+    pub pictures: Option<&'a dyn EvidencePublisher>,
     /// Values a candidate's text must not carry (the tracker's key): a candidate that does is dropped and counted.
     pub secrets: &'a [String],
     /// Whether Kiln was stopped.
@@ -170,6 +193,65 @@ impl ExploreEnv for LinearEnv<'_> {
         }
     }
 
+    fn replay(&mut self, run: &str, sha: &str, label: &str, candidate: &Candidate) -> Result<Replayed, ReplayError> {
+        let Some(replayer) = self.replayer else {
+            return Err(ReplayError::Failed("this pass has no sandbox to replay in".to_string()));
+        };
+        replayer.replay(run, sha, label, candidate)
+    }
+
+    fn publish(&mut self, run: &str, sha: &str, pictures: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
+        let Some(publisher) = self.pictures else {
+            return Err("this pass cannot publish pictures".to_string());
+        };
+        let dir = tempfile::tempdir().map_err(|e| format!("a folder for the pictures cannot be made: {e}"))?;
+        for (name, bytes) in pictures {
+            std::fs::write(dir.path().join(name), bytes).map_err(|e| format!("{name} cannot be written: {e}"))?;
+        }
+        let names: Vec<String> = pictures.iter().map(|(name, _)| name.clone()).collect();
+        publisher.publish_evidence(run, sha, dir.path(), &names)
+    }
+
+    fn dedupe(&mut self, run: &str, candidate: &Candidate, known: &str) -> Result<Option<String>, String> {
+        use kiln_core::station::Reply;
+        let Some(deduper) = self.deduper else {
+            return Err("this pass has no station to ask".to_string());
+        };
+        match deduper.dedupe(run, candidate, known) {
+            Reply::Done(answer) => Ok(answer.duplicate_of),
+            Reply::Failed(why) | Reply::Bad(why) | Reply::Wasted(why) => Err(why),
+            Reply::Stop(stop) => Err(format!("{}: {}", stop.phrase, stop.detail)),
+        }
+    }
+
+    fn file_bug(&mut self, bug: &BugToFile) -> Result<String, String> {
+        // One line, as the tracker keeps a title; the same text finds the bug again after a pass that was killed.
+        let title = bug.candidate.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let id = match self.tracker.find_filed(bug.run, &title).map_err(tracker_error)? {
+            Some(id) => id,
+            None => {
+                let related = [bug.run.to_string()];
+                let request = WorkItemRequest {
+                    team: self.team,
+                    project_id: "",
+                    state: self.bug_state,
+                    title: &title,
+                    description: &description(bug),
+                    related_to: &related,
+                    priority: 0,
+                };
+                // A relation that failed does not undo the bug: its description names the run.
+                self.tracker.create_work_item(&request).map_err(tracker_error)?.identifier
+            }
+        };
+        self.tracker.add_label(&id, self.bug_label).map_err(|e| format!("{id} was filed but could not be labelled {}: {e}", self.bug_label))?;
+        let item = self.tracker.work_item(&id).map_err(tracker_error)?;
+        if !has_record(&self.records(&item.comments), bug.fp) {
+            self.tracker.post_comment(&id, &item_record(bug)).map_err(|e| format!("{id} was filed but its bug record could not be posted: {e}"))?;
+        }
+        Ok(id)
+    }
+
     fn trusted(&self, author: &str) -> bool {
         self.trust.allows(author)
     }
@@ -189,6 +271,8 @@ mod tests {
         facts: Vec<TeamWorkItemFacts>,
         items: Vec<WorkItemText>,
         titles: Vec<TeamWorkItem>,
+        /// The bug `find_filed` knows for the run.
+        filed: Option<String>,
         log: RefCell<Vec<String>>,
     }
 
@@ -233,6 +317,28 @@ mod tests {
             Ok(())
         }
     }
+    impl WorkItemCreator for Team {
+        fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
+            unreachable!("the exploratory loop files in Bug review")
+        }
+        fn find_filed(&self, run: &str, title: &str) -> Result<Option<String>, SourceError> {
+            self.log.borrow_mut().push(format!("find {run} {title}"));
+            Ok(self.filed.clone())
+        }
+        fn looks_in(&self, _: &str) -> bool {
+            false
+        }
+        fn create_work_item(&self, req: &WorkItemRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+            self.log.borrow_mut().push(format!(
+                "file {} in {} of {} related to {:?} priority {} project {:?}: {}",
+                req.title, req.state, req.team, req.related_to, req.priority, req.project_id, req.description
+            ));
+            Ok(kiln_core::tracker::FixFiled { identifier: "CLM-600".into(), unrelated: vec![] })
+        }
+        fn relate_fix(&self, _: &str, _: &[String]) -> Result<Vec<(String, String)>, SourceError> {
+            unreachable!("the exploratory loop relates at the creation")
+        }
+    }
     impl Notifier for Team {
         fn assign_if_unassigned(&self, _: &str, _: &str) -> Result<Assignee, SourceError> {
             Ok(Assignee::Assigned)
@@ -266,6 +372,7 @@ mod tests {
             trust,
             team: "Cityloom",
             done_state: "Done",
+            bug_state: "Bug review",
             run_label: "exploratoryRun",
             bug_label: "bug",
             owner_email: owner,
@@ -273,6 +380,9 @@ mod tests {
             max_failed_runs: 3,
             crawler: None,
             explorer: None,
+            replayer: None,
+            deduper: None,
+            pictures: None,
             secrets: &[],
             interrupted: &|| false,
         }
@@ -418,6 +528,108 @@ mod tests {
         fn explore(&self, _: &str, _: &str, _: &str, _: &str) -> kiln_core::station::Reply<crate::explore::answers::Explored> {
             self.0.clone()
         }
+    }
+
+    fn bug_of(c: &Candidate) -> BugToFile<'_> {
+        BugToFile {
+            run: "CLM-500",
+            fp: "v1:0000000000000000000000000000000000000000000000000000000000000001",
+            candidate: c,
+            screenshot: "https://github.com/o/r/raw/ev/clm-500/abc/bug-0.png",
+        }
+    }
+
+    fn candidate_of(title: &str) -> Candidate {
+        use crate::explore::driver::Action;
+        use crate::explore::rules::{Lang, Observation};
+        Candidate {
+            title: title.into(),
+            page: "/maps.html".into(),
+            language: Lang::En,
+            expected: "it draws".into(),
+            actual: "an error".into(),
+            observation: Observation::ConsoleError("x".into()),
+            steps: vec![Action::Console],
+            severity_hint: None,
+        }
+    }
+
+    #[test]
+    fn a_filed_bug_is_in_bug_review_with_the_label_the_relation_and_the_bug_record() {
+        let c = candidate_of("Bus map\n throws");
+        let (team, shell, trust) = (Team { items: vec![text("CLM-600", "Bug review", vec![])], ..Team::default() }, Recorder::new(vec![]), trust());
+        let mut env = env(&team, &shell, &trust, None, 300);
+        assert_eq!(env.file_bug(&bug_of(&c)), Ok("CLM-600".to_string()));
+        let log = team.log.borrow();
+        assert_eq!(log[0], "find CLM-500 Bus map throws");
+        assert!(log[1].starts_with("file Bus map throws in Bug review of Cityloom related to [\"CLM-500\"] priority 0 project \"\": "), "{}", log[1]);
+        assert!(log[1].contains("![The bug as the replay saw it](https://github.com/o/r/raw/ev/clm-500/abc/bug-0.png)"));
+        assert_eq!(log[2], "label CLM-600 bug");
+        assert_eq!(log[3], "read CLM-600");
+        assert!(log[4].starts_with("comment CLM-600 **Factory \u{b7} bug** fp: v1:00"), "{}", log[4]);
+    }
+
+    #[test]
+    fn a_pass_killed_after_creating_a_bug_but_before_its_record_finds_it_by_title_and_relation_and_posts_the_record() {
+        let c = candidate_of("Bus map throws");
+        let team = Team { filed: Some("CLM-600".into()), items: vec![text("CLM-600", "Bug review", vec![])], ..Team::default() };
+        let (shell, trust) = (Recorder::new(vec![]), trust());
+        let mut env = env(&team, &shell, &trust, None, 300);
+        assert_eq!(env.file_bug(&bug_of(&c)), Ok("CLM-600".to_string()));
+        let log = team.log.borrow();
+        assert!(log.iter().all(|l| !l.starts_with("file ")), "no second bug: {log:?}");
+        assert!(log.iter().any(|l| l.starts_with("comment CLM-600 **Factory \u{b7} bug**")), "the record is posted: {log:?}");
+    }
+
+    #[test]
+    fn a_bug_that_already_has_its_record_gets_no_second_one() {
+        let c = candidate_of("Bus map throws");
+        let bug = bug_of(&c);
+        let record = item_record(&bug);
+        let team = Team { filed: Some("CLM-600".into()), items: vec![text("CLM-600", "Bug review", vec![("u-kiln", 1, &record)])], ..Team::default() };
+        let (shell, trust) = (Recorder::new(vec![]), trust());
+        let mut first = env(&team, &shell, &trust, None, 300);
+        assert_eq!(first.file_bug(&bug), Ok("CLM-600".to_string()));
+        assert!(team.log.borrow().iter().all(|l| !l.starts_with("comment ")), "{:?}", team.log.borrow());
+        // A record of the same words from someone the loop does not trust is no record.
+        let stranger = Team { filed: Some("CLM-600".into()), items: vec![text("CLM-600", "Bug review", vec![("u-eve", 1, &record)])], ..Team::default() };
+        let mut second = env(&stranger, &shell, &trust, None, 300);
+        second.file_bug(&bug).unwrap();
+        assert!(stranger.log.borrow().iter().any(|l| l.starts_with("comment ")));
+    }
+
+    #[test]
+    fn a_pass_without_the_sandboxes_replays_nothing_and_asks_no_one() {
+        use crate::explore::replay::ReplayError;
+        let c = candidate_of("A");
+        let (team, shell, trust) = (Team::default(), Recorder::new(vec![]), trust());
+        let mut env = env(&team, &shell, &trust, None, 300);
+        assert!(matches!(env.replay("CLM-500", "abc", "0", &c), Err(ReplayError::Failed(_))));
+        assert!(env.dedupe("CLM-500", &c, "(none)").is_err());
+        assert!(env.publish("CLM-500", "abc", &[("bug-0.png".into(), vec![1])]).is_err());
+    }
+
+    #[test]
+    fn the_pictures_are_published_as_files_of_a_folder_of_their_own_under_the_run() {
+        type Published = (String, String, Vec<(String, Vec<u8>)>);
+        struct Pictures(RefCell<Vec<Published>>);
+        impl EvidencePublisher for Pictures {
+            fn publish_evidence(&self, key: &str, head: &str, folder: &Path, names: &[String]) -> Result<Vec<String>, String> {
+                let files = names.iter().map(|n| (n.clone(), std::fs::read(folder.join(n)).unwrap())).collect();
+                self.0.borrow_mut().push((key.into(), head.into(), files));
+                Ok(names.iter().map(|n| format!("https://x.test/{n}")).collect())
+            }
+        }
+        let (team, shell, trust) = (Team::default(), Recorder::new(vec![]), trust());
+        let pictures = Pictures(RefCell::default());
+        let mut env = env(&team, &shell, &trust, None, 300);
+        env.pictures = Some(&pictures);
+        let links = env.publish("CLM-500", "abc", &[("bug-0.png".into(), vec![1, 2]), ("bug-3.png".into(), vec![3])]).unwrap();
+        assert_eq!(links, ["https://x.test/bug-0.png", "https://x.test/bug-3.png"]);
+        assert_eq!(
+            pictures.0.borrow()[0],
+            ("CLM-500".to_string(), "abc".to_string(), vec![("bug-0.png".to_string(), vec![1, 2]), ("bug-3.png".to_string(), vec![3])])
+        );
     }
 
     #[test]

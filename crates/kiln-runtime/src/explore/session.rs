@@ -181,6 +181,8 @@ pub struct SandboxExplorer<'a> {
     pub root: &'a Path,
     pub gate: &'a crate::config::GateSandboxConfig,
     pub factory: &'a Path,
+    /// The shared folder of station prompts, for one the factory folder has none of.
+    pub agents_dir: Option<&'a Path>,
     pub(crate) warm: &'a dyn crate::gates::warm_image::WarmImages,
     pub api_key_file: &'a Path,
     /// The port a run's app serves on.
@@ -190,20 +192,25 @@ pub struct SandboxExplorer<'a> {
     pub secrets: &'a [String],
 }
 
-impl SandboxExplorer<'_> {
-    fn read(&self, relative: &str) -> Result<String, String> {
-        let path = self.factory.join(relative);
+/// The prompt, the driver and the server script: the prompt as every station's is found (the factory folder's `agents/`, else the
+/// shared folder's), the scripts in the factory folder.
+fn load(factory: &Path, agents_dir: Option<&Path>) -> Result<(String, String, String), String> {
+    let read = |relative: &str| {
+        let path = factory.join(relative);
         std::fs::read_to_string(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()))
+    };
+    match (crate::config::prompts::read_prompt(factory, agents_dir, "explore"), read("scripts/explore-driver.cjs"), read("scripts/explore-serve.sh")) {
+        (Ok(a), Ok(d), Ok(s)) => Ok((a, d, s)),
+        (a, d, s) => Err([a.err(), d.err(), s.err()].into_iter().flatten().collect::<Vec<_>>().join("; ")),
     }
 }
 
 impl Explorer for SandboxExplorer<'_> {
     fn explore(&self, run: &str, sha: &str, map: &str, known: &str) -> Reply<Explored> {
-        let (agent_file, driver_js, serve_sh) =
-            match (self.read("agents/explore.md"), self.read("scripts/explore-driver.cjs"), self.read("scripts/explore-serve.sh")) {
-                (Ok(a), Ok(d), Ok(s)) => (a, d, s),
-                (a, d, s) => return Reply::Failed([a.err(), d.err(), s.err()].into_iter().flatten().collect::<Vec<_>>().join("; ")),
-            };
+        let (agent_file, driver_js, serve_sh) = match load(self.factory, self.agents_dir) {
+            Ok(loaded) => loaded,
+            Err(why) => return Reply::Failed(why),
+        };
         let port = match (self.port_of)(run) {
             Ok(port) => port,
             Err(e) => return Reply::Failed(format!("no port for the run's app: {e}")),
@@ -247,6 +254,27 @@ pub fn run_session(r: &Runner, s: &Session) -> Reply<Explored> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_prompt_is_found_as_every_stations_is_and_the_scripts_in_the_factory_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (factory, shared) = (tmp.path().join("factory"), tmp.path().join("shared"));
+        std::fs::create_dir_all(factory.join("scripts")).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("explore.md"), "shared prompt").unwrap();
+        std::fs::write(factory.join("scripts/explore-driver.cjs"), "driver").unwrap();
+        std::fs::write(factory.join("scripts/explore-serve.sh"), "serve").unwrap();
+        assert_eq!(load(&factory, Some(&shared)), Ok(("shared prompt".to_string(), "driver".to_string(), "serve".to_string())));
+        // The factory folder's own prompt wins.
+        std::fs::create_dir_all(factory.join("agents")).unwrap();
+        std::fs::write(factory.join("agents/explore.md"), "own prompt").unwrap();
+        assert_eq!(load(&factory, Some(&shared)).unwrap().0, "own prompt");
+        // Nothing found is every reason at once, none of them silent.
+        std::fs::remove_file(factory.join("agents/explore.md")).unwrap();
+        std::fs::remove_file(factory.join("scripts/explore-serve.sh")).unwrap();
+        let why = load(&factory, None).unwrap_err();
+        assert!(why.contains("explore.md") && why.contains("explore-serve.sh"), "{why}");
+    }
 
     const LIMITS: Limits = Limits { max_turns: 60, max_minutes: 30 };
 

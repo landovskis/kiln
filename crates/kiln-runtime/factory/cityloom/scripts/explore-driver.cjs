@@ -53,6 +53,51 @@ function stopReason(turns, elapsedSecs, maxTurns, maxMinutes) {
   return null;
 }
 
+// The script every page of the browser runs before its own: it keeps what the page logs as errors (the browser outlives the driver's
+// process, so the page itself holds them) and presents the language the session chose.
+function initScript(lang) {
+  const tag = JSON.stringify(lang);
+  return `if (!window.__kilnErrors) { window.__kilnErrors = []; const log = console.error; console.error = (...a) => { window.__kilnErrors.push(a.map(String).join(' ').slice(0, 300)); log.apply(console, a); }; window.addEventListener('error', (e) => window.__kilnErrors.push(String(e.message).slice(0, 300))); Object.defineProperty(navigator, 'language', { get: () => ${tag} }); Object.defineProperty(navigator, 'languages', { get: () => [${tag}] }); }`;
+}
+
+// Does one parsed action on the page and returns what the driver prints. Shared with explore-replay.cjs, which runs a recorded list
+// of actions in one process. `ctx`: origin (the app's, http://127.0.0.1:<port>), dir (where pictures go), onLanguage(lang).
+async function perform(page, parsed, ctx) {
+  switch (parsed.action) {
+    case 'goto': {
+      const response = await page.goto(`${ctx.origin}${parsed.path}`, { timeout: 15000 });
+      return { ok: true, status: response ? response.status() : null, url: page.url().replace(ctx.origin, '') };
+    }
+    case 'read_text':
+      return { ok: true, text: (await page.locator(parsed.selector).first().innerText({ timeout: 5000 })).slice(0, 4000) };
+    case 'screenshot':
+      await page.screenshot({ path: `${ctx.dir}/${parsed.name}.png` });
+      return { ok: true, picture: `${parsed.name}.png` };
+    case 'click':
+      await page.locator(parsed.selector).first().click({ timeout: 5000 });
+      return { ok: true, url: page.url().replace(ctx.origin, '') };
+    case 'type':
+      await page.locator(parsed.selector).first().fill(parsed.text, { timeout: 5000 });
+      return { ok: true };
+    case 'select':
+      await page.locator(parsed.selector).first().selectOption(parsed.value, { timeout: 5000 });
+      return { ok: true };
+    case 'press':
+      await page.keyboard.press(parsed.key);
+      return { ok: true };
+    case 'wait_for':
+      await page.locator(parsed.selector).first().waitFor({ state: 'visible', timeout: 10000 });
+      return { ok: true };
+    case 'console':
+      return { ok: true, errors: (await page.evaluate(() => window.__kilnErrors || [])).slice(-20) };
+    case 'set_language':
+      await ctx.onLanguage(parsed.lang);
+      return { ok: true, lang: parsed.lang };
+    default:
+      return { ok: false, error: 'not an action the driver knows' };
+  }
+}
+
 async function main() {
   const fs = require('fs');
   const env = process.env;
@@ -96,51 +141,10 @@ async function main() {
   // in the state file: both are set again on every call, harmlessly.
   const lang = state.lang || env.EXPLORE_LANG || 'en';
   await context.setExtraHTTPHeaders({ 'Accept-Language': lang });
-  await context.addInitScript(`if (!window.__kilnErrors) { window.__kilnErrors = []; const log = console.error; console.error = (...a) => { window.__kilnErrors.push(a.map(String).join(' ').slice(0, 300)); log.apply(console, a); }; window.addEventListener('error', (e) => window.__kilnErrors.push(String(e.message).slice(0, 300))); Object.defineProperty(navigator, 'language', { get: () => ${JSON.stringify(lang)} }); Object.defineProperty(navigator, 'languages', { get: () => [${JSON.stringify(lang)}] }); }`);
+  await context.addInitScript(initScript(lang));
   const origin = `http://127.0.0.1:${port}`;
   try {
-    switch (parsed.action) {
-      case 'goto': {
-        const response = await page.goto(`${origin}${parsed.path}`, { timeout: 15000 });
-        out({ ok: true, status: response ? response.status() : null, url: page.url().replace(origin, '') });
-        break;
-      }
-      case 'read_text':
-        out({ ok: true, text: (await page.locator(parsed.selector).first().innerText({ timeout: 5000 })).slice(0, 4000) });
-        break;
-      case 'screenshot':
-        await page.screenshot({ path: `${dir}/${parsed.name}.png` });
-        out({ ok: true, picture: `${parsed.name}.png` });
-        break;
-      case 'click':
-        await page.locator(parsed.selector).first().click({ timeout: 5000 });
-        out({ ok: true, url: page.url().replace(origin, '') });
-        break;
-      case 'type':
-        await page.locator(parsed.selector).first().fill(parsed.text, { timeout: 5000 });
-        out({ ok: true });
-        break;
-      case 'select':
-        await page.locator(parsed.selector).first().selectOption(parsed.value, { timeout: 5000 });
-        out({ ok: true });
-        break;
-      case 'press':
-        await page.keyboard.press(parsed.key);
-        out({ ok: true });
-        break;
-      case 'wait_for':
-        await page.locator(parsed.selector).first().waitFor({ state: 'visible', timeout: 10000 });
-        out({ ok: true });
-        break;
-      case 'console':
-        out({ ok: true, errors: (await page.evaluate(() => window.__kilnErrors || [])).slice(-20) });
-        break;
-      case 'set_language':
-        state.lang = parsed.lang;
-        fs.writeFileSync(stateFile, JSON.stringify(state));
-        out({ ok: true, lang: parsed.lang });
-        break;
-    }
+    out(await perform(page, parsed, { origin, dir, onLanguage: (lang) => { state.lang = lang; fs.writeFileSync(stateFile, JSON.stringify(state)); } }));
   } catch (e) {
     out({ ok: false, error: String(e.message ?? e).split('\n')[0].slice(0, 300) });
   } finally {
@@ -149,4 +153,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { parseAction, stopReason };
+module.exports = { parseAction, stopReason, perform, initScript };

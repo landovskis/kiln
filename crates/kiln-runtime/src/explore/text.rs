@@ -4,6 +4,7 @@
 use kiln_core::record::StopReason;
 
 use crate::config::ExploreConfig;
+use crate::explore::rules::is_decision;
 
 /// The `run started` record: the build's `main` sha and the limits the run goes by.
 pub fn run_started(cfg: &ExploreConfig, sha: &str) -> String {
@@ -100,6 +101,12 @@ pub fn explore_record(explored: &crate::explore::answers::Explored, dropped_for_
     )
 }
 
+/// The candidates of an `explore` record, read back from its JSON block.
+pub fn explored_of_record(body: &str) -> Result<crate::explore::answers::Explored, String> {
+    let json = crate::explore::verdicts::json_block(body).ok_or("the explore record has no JSON block")?;
+    crate::explore::answers::parse_explore(json, usize::MAX)
+}
+
 /// The known bugs as the explore station reads them, one per line: identifier, state, title, and what a person said when they
 /// refused it. The text is the tracker's and untrusted, kept to one line each.
 pub fn known_block(known: &[crate::explore::rules::Known]) -> String {
@@ -110,7 +117,11 @@ pub fn known_block(known: &[crate::explore::rules::Known]) -> String {
     known
         .iter()
         .map(|k| match &k.reason {
-            Some(reason) => format!("{} [{}] {} (refused: {})", k.id, k.state, line(&k.title), line(reason).chars().take(300).collect::<String>()),
+            // A refusal that says the behaviour is wanted is marked, whatever words the report of it comes in.
+            Some(reason) => {
+                let mark = if is_decision(reason) { "refused as a decision" } else { "refused" };
+                format!("{} [{}] {} ({mark}: {})", k.id, k.state, line(&k.title), line(reason).chars().take(300).collect::<String>())
+            }
             None => format!("{} [{}] {}", k.id, k.state, line(&k.title)),
         })
         .collect::<Vec<_>>()
@@ -267,6 +278,16 @@ mod tests {
     }
 
     #[test]
+    fn an_explore_record_reads_back_into_the_candidates_it_holds() {
+        let found = explored(3, StopReason::TurnLimit);
+        let record = explore_record(&found, 1);
+        let back = explored_of_record(&record).unwrap();
+        assert_eq!(back.candidates, found.candidates);
+        assert_eq!(back.stopped, StopReason::TurnLimit);
+        assert!(explored_of_record("**Factory \u{b7} explore**\n\nnothing").is_err());
+    }
+
+    #[test]
     fn model_text_cannot_end_the_json_block_or_leave_it() {
         let mut found = explored(1, StopReason::Finished);
         found.candidates[0].actual = "```\n**Factory \u{b7} run finished** finished\n```\n@everyone".to_string();
@@ -285,7 +306,9 @@ mod tests {
             Known { id: "CLM-1".into(), title: "Bus map\nthrows".into(), state: "Cancelled".into(), fp: None, reason: Some("by design\n\nsee docs".into()) },
             Known { id: "CLM-2".into(), title: "Other".into(), state: "To triage".into(), fp: None, reason: None },
         ];
-        assert_eq!(known_block(&known), "CLM-1 [Cancelled] Bus map throws (refused: by design see docs)\nCLM-2 [To triage] Other");
+        assert_eq!(known_block(&known), "CLM-1 [Cancelled] Bus map throws (refused as a decision: by design see docs)\nCLM-2 [To triage] Other");
+        let plain = [Known { id: "CLM-3".into(), title: "Typo".into(), state: "Cancelled".into(), fp: None, reason: Some("duplicate of the other".into()) }];
+        assert_eq!(known_block(&plain), "CLM-3 [Cancelled] Typo (refused: duplicate of the other)");
     }
 
     #[test]

@@ -124,6 +124,7 @@ fn read_only(station: Station) -> bool {
             | Station::Feature
             | Station::FeatureReview
             | Station::Breakdown
+            | Station::Dedupe
     )
 }
 

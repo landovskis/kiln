@@ -63,6 +63,8 @@ pub enum Station {
     Breakdown,
     /// Tries the running app through the browser driver and proposes candidate bugs; reads, and runs the app beside it.
     Explore,
+    /// Says whether a reproduced candidate bug repeats a known one; read-only.
+    Dedupe,
 }
 
 /// How a provider's run ended. A gate failure is the workflow's to judge, not
@@ -180,6 +182,7 @@ mod tests {
             Station::FeatureReview,
             Station::Breakdown,
             Station::Explore,
+            Station::Dedupe,
         ] {
             assert_eq!(qualifies(&p, s), Ok(()), "{s:?}");
         }
@@ -202,8 +205,8 @@ mod tests {
     }
 
     #[test]
-    fn the_feature_stations_and_the_explorer_only_read_so_they_need_no_guard() {
-        for station in [Station::Feature, Station::FeatureReview, Station::Breakdown, Station::Explore] {
+    fn the_feature_stations_and_the_explorers_only_read_so_they_need_no_guard() {
+        for station in [Station::Feature, Station::FeatureReview, Station::Breakdown, Station::Explore, Station::Dedupe] {
             assert_eq!(required_for(station), REQUIRED.to_vec(), "{station:?}");
             assert_eq!(qualifies(&FakeProvider::new(REQUIRED, "limit"), station), Ok(()), "{station:?}");
         }

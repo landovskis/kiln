@@ -519,7 +519,7 @@ impl RunnerConfig {
     }
 }
 
-const STATIONS: [Station; 16] = [
+const STATIONS: [Station; 17] = [
     Station::Triage,
     Station::Planner,
     Station::TestWriter,
@@ -536,6 +536,7 @@ const STATIONS: [Station; 16] = [
     Station::FeatureReview,
     Station::Breakdown,
     Station::Explore,
+    Station::Dedupe,
 ];
 
 /// The name a station goes by in `[runner.stations.<name>]`.
@@ -557,6 +558,7 @@ pub fn station_key(station: Station) -> &'static str {
         Station::FeatureReview => "feature_review",
         Station::Breakdown => "breakdown",
         Station::Explore => "explore",
+        Station::Dedupe => "dedupe",
     }
 }
 
@@ -3767,8 +3769,8 @@ mod tests {
         assert_eq!(runner.for_station(Station::Feature).memory, "4g");
         assert_eq!(runner.for_station(Station::Ideate), runner);
         assert_eq!(
-            [Station::Feature, Station::FeatureReview, Station::Breakdown, Station::Explore].map(station_key),
-            ["feature", "feature_review", "breakdown", "explore"]
+            [Station::Feature, Station::FeatureReview, Station::Breakdown, Station::Explore, Station::Dedupe].map(station_key),
+            ["feature", "feature_review", "breakdown", "explore", "dedupe"]
         );
         // Every station has its own key.
         let keys: std::collections::BTreeSet<_> = STATIONS.iter().map(|s| station_key(*s)).collect();

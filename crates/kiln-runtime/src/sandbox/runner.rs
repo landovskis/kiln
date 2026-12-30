@@ -333,6 +333,7 @@ fn validator(station: Station, mode: StationMode) -> Option<Validator> {
         Station::FeatureReview => Some(|v, raw| reply(v, raw, feature::parse_review)),
         Station::Breakdown => Some(|v, raw| reply(v, raw, feature::parse_breakdown)),
         Station::Explore => Some(|v, raw| reply(v, raw, crate::explore::answers::validate_explore)),
+        Station::Dedupe => Some(|v, raw| reply(v, raw, crate::explore::dedupe::validate_dedupe)),
         Station::Capture => None,
     }
 }
@@ -346,6 +347,7 @@ fn code_schema(station: Station, mode: StationMode) -> Option<&'static str> {
         (Station::ProductOwner, StationMode::Default | StationMode::Red) => Some(OWNER_SCHEMA),
         (Station::TestWriter, StationMode::Red) => Some(code_answers::RED_TEST_WRITER_SCHEMA),
         (Station::Explore, StationMode::Default | StationMode::Red) => Some(crate::explore::answers::EXPLORE_SCHEMA),
+        (Station::Dedupe, StationMode::Default | StationMode::Red) => Some(crate::explore::dedupe::DEDUPE_SCHEMA),
         (Station::TestWriter, StationMode::Default) => None,
         (
             Station::Triage

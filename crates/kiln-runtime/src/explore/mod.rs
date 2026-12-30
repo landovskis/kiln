@@ -3,14 +3,16 @@
 //! one work item, a bug is one work item, and every step ends in a `**Factory · …**` record, so a killed pass resumes and
 //! repeats nothing. `rules` holds the pure rules.
 
-// Nothing outside its tests calls the rules until the pass is built on them (the last task of the stage removes this).
-#[cfg_attr(not(test), allow(dead_code))]
 pub mod rules;
 
 pub mod answers;
 pub mod crawl;
+pub mod dedupe;
 pub mod driver;
+pub mod file;
 pub mod linear_env;
 pub mod pass;
+pub mod replay;
 pub mod session;
 pub mod text;
+pub mod verdicts;
