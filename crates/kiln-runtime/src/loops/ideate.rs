@@ -153,7 +153,7 @@ pub(crate) struct ProductEnd {
 
 /// Runs `pass` once per product, in the clone of its primary repository: the other repositories of a product, and every
 /// product after one that `stopped`, are left out. A repository that no product lists is the repository of its own pass.
-/// `load` reads one clone's configuration.
+/// `load` reads one clone's configuration. The feature loop runs so too.
 pub(crate) fn ideate_each_product(
     args: &LoopArgs,
     shell: &dyn Shell,

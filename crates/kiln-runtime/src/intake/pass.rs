@@ -815,7 +815,10 @@ pub fn plan_once(env: &IntakeEnv, queue: &dyn QueueSource, history: &dyn WorkIte
     // The sweep also reminds the people work items wait for. Best-effort and after the plan work: what it reports is a
     // line, never an error of the plan pass. A dry run, an interrupted pass and an unconfigured `[notify]` send nothing.
     if let Some(notify) = env.notify.filter(|_| !opts.dry_run && !(env.interrupted)()) {
-        report.lines.extend(crate::notify::remind_in_sweep(notify));
+        // The feature loop minds the waits of its own requests, unless it does not run.
+        let feature_loop = crate::feature::pass::settings(env.cfg).is_ok();
+        let minds = if feature_loop { |gate: crate::notify::config::Gate| !gate.is_the_requesters() } else { |_| true };
+        report.lines.extend(crate::notify::remind_in_sweep(notify, minds));
     }
     report
 }
@@ -2876,14 +2879,21 @@ mod tests {
     fn plan_pass_with_notify(notify: crate::notify::config::NotifyConfig, dry_run: bool) -> (IntakeReport, Vec<String>) {
         let mut cfg = config(vec![crate::shared::testutil::project_in("a", "Cityloom")]);
         cfg.notify = Ok(notify);
+        plan_sweep(&cfg, vec![("CLM-9", "In Review")], dry_run)
+    }
+
+    /// A plan pass over an empty queue and the calls it made to tell of `items`, each in its state since 0 and with a request
+    /// record.
+    fn plan_sweep(cfg: &Config, items: Vec<(&'static str, &'static str)>, dry_run: bool) -> (IntakeReport, Vec<String>) {
         let trust = Trust::new([TRUSTED.to_string()]);
-        let tracker = crate::notify::testkit::Scripted { items: vec![("CLM-9", "In Review")], entered: 0, fail_notify: false, calls: Default::default() };
+        let request = Comment { id: "c1".into(), author: TRUSTED.into(), created_at: 0, body: "**Factory \u{b7} request**\n\nA map.".into() };
+        let tracker = crate::notify::testkit::Scripted { items, entered: 0, comments: vec![request], fail_notify: false, calls: Default::default() };
         let clock = || 5 * 3_600_000;
-        let env_notify = crate::notify::testkit::scripted_env(&cfg, &trust, &tracker, &clock);
+        let env_notify = crate::notify::testkit::scripted_env(cfg, &trust, &tracker, &clock);
         let (reader, writer, stations) = (SeqReader::new(vec![]), FakeWriter::default(), FakeStations::planning(vec![]));
         let env = IntakeEnv {
             notify: Some(&env_notify),
-            cfg: &cfg,
+            cfg,
             trust: &trust,
             issues: &reader,
             writer: &writer,
@@ -2905,6 +2915,19 @@ mod tests {
         assert_eq!(calls, ["mention CLM-9 ada@example.com **Factory \u{b7} reminder** (In Review)"]);
         assert!(report.lines.contains(&"notify: reminded CLM-9 (In Review)".to_string()), "{:?}", report.lines);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn the_plan_pass_leaves_a_feature_requests_waits_to_the_feature_loop_while_that_is_on() {
+        for (on, reminded) in [(true, vec!["CLM-9"]), (false, vec!["CLM-8", "CLM-9"])] {
+            let mut cfg = config(vec![crate::shared::testutil::project_in("a", "Cityloom")]);
+            cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+            cfg.feature = Ok(crate::loops::feature::testkit::settings(on));
+            crate::loops::feature::testkit::statuses(&mut cfg);
+            let calls = plan_sweep(&cfg, vec![("CLM-8", "Needs answers"), ("CLM-9", "In Review")], false).1;
+            let mentioned: Vec<&str> = calls.iter().filter_map(|c| c.strip_prefix("mention ")).filter_map(|c| c.split(' ').next()).collect();
+            assert_eq!(mentioned, reminded, "{calls:?}");
+        }
     }
 
     #[test]

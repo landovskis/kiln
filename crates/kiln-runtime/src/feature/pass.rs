@@ -16,6 +16,9 @@
 //! In delivery: once every task is closed the item is moved to Done, or to Canceled when none was done; one with an open task
 //! is left alone and listed.
 //!
+//! Last, a live pass tells the people of its two waits (Needs answers, Spec review) that a killed pass told nobody of, and
+//! sends their reminders: no other loop need run for that.
+//!
 //! A step that fails is counted (`failures`); after [`MAX_FAILED_STEPS`](crate::feature::failures::MAX_FAILED_STEPS) in a row
 //! the item is handed back with the last cause, so none takes a turn of every pass for good. A comment after a breakdown's
 //! draft does not stop its tasks from being filed: a person stops that by moving the item.
@@ -85,14 +88,16 @@ pub(crate) struct FeatureReport {
     /// Work items left alone, and why: an untrusted or unreadable creator, an unreadable history, an untrusted move.
     pub skipped: Vec<String>,
     pub handed_back: u32,
+    /// What the pass did beside the steps: the people it reminded or told late, one line each.
+    pub notes: Vec<String>,
     /// What went wrong, one line each.
     pub errors: Vec<String>,
     /// Why the pass stopped on Claude, when it did.
     pub stop: Option<Stop>,
 }
 
-/// One pass. Refused, with nothing read, unless `[feature]` reads, is enabled, and the feature statuses and Handed Back are
-/// configured: the loop checks this itself, since the statuses are read even while the feature is off.
+/// One pass. Refused, with nothing read, unless `[feature]` reads, is enabled, and the feature statuses, Handed Back and
+/// `[notify]` are configured: the loop checks this itself, since the statuses are read even while the feature is off.
 pub(crate) fn feature_once(env: &FeatureEnv) -> FeatureReport {
     let mut report = FeatureReport::default();
     let (cfg, states) = match settings(env.cfg) {
@@ -138,6 +143,10 @@ pub(crate) fn feature_once(env: &FeatureEnv) -> FeatureReport {
         }
     }
     report.errors.extend(crate::notify::take_failures(env.notify));
+    // Its own two waits: those a killed pass told nobody of, and the reminders. They are no steps, and need no Claude.
+    if let Some(notify) = env.notify.filter(|_| !env.dry_run && !(env.interrupted)()) {
+        report.notes.extend(crate::notify::remind_in_sweep(notify, Gate::is_the_requesters));
+    }
     report
 }
 
@@ -150,6 +159,9 @@ pub(crate) fn settings(cfg: &Config) -> Result<(&FeatureConfig, &FeatureStates),
     let states = cfg.place.feature.as_ref().ok_or("the five feature statuses (linear.states.ideating and the four after it) are not configured")?;
     if cfg.place.handed_back.is_none() {
         return Err("linear.states.handedBack is not configured, and a feature item is handed back there".to_string());
+    }
+    if cfg.notify.as_ref().is_ok_and(|n| !n.configured) {
+        return Err("kiln.toml has no [notify] section, and every wait of the feature loop is a person's: nobody would be told of one".to_string());
     }
     Ok((feature, states))
 }
@@ -165,7 +177,9 @@ struct Read {
 fn read(env: &FeatureEnv, id: &str) -> Result<Read, String> {
     let item = env.reader.work_item(id).map_err(|e| format!("{id} could not be read: {e}"))?;
     let records = item.comments.iter().filter_map(parse_record).filter(|r| env.trust.counts(r)).collect();
-    let creator = env.reader.creator(id).ok();
+    // Who made it is asked only where a request may still be started or continued.
+    let in_delivery = env.cfg.place.feature.as_ref().is_some_and(|f| f.in_delivery == item.state);
+    let creator = if in_delivery { None } else { env.reader.creator(id).ok() };
     let history = env.history.history(id).ok();
     Ok(Read { item, records, creator, history })
 }
@@ -939,7 +953,8 @@ mod tests {
     use kiln_core::station::Reply;
     use kiln_core::task::Stop;
     use kiln_core::tracker::{
-        Assignee, Candidate, FixFiled, Notifier, QueueSource, SourceError, WorkItemHistory, WorkItemReader, WorkItemText, WorkItemWriter, WorkingItem,
+        Assignee, Candidate, FixFiled, Notifier, QueueSource, SourceError, TeamLister, TeamWorkItem, WorkItemHistory, WorkItemReader, WorkItemText,
+        WorkItemWriter, WorkingItem,
     };
     use kiln_core::trust::Trust;
 
@@ -990,6 +1005,10 @@ mod tests {
         refused_state: RefCell<String>,
         /// The filed work items are looked for in Triage only.
         looks_in_triage_only: Cell<bool>,
+        /// How often the creator of a work item was read.
+        creator_reads: Cell<usize>,
+        /// A mention is a comment of Kiln's, as the tracker keeps it.
+        keeps_mentions: Cell<bool>,
     }
 
     impl World {
@@ -1115,7 +1134,16 @@ mod tests {
             })
         }
         fn creator(&self, id: &str) -> Result<Actor, SourceError> {
+            self.creator_reads.set(self.creator_reads.get() + 1);
             self.items.borrow()[id].creator.clone().ok_or(SourceError::Status(500))
+        }
+    }
+
+    impl TeamLister for World {
+        fn list_team_work_items(&self, _: &str) -> Result<Vec<TeamWorkItem>, SourceError> {
+            let listed =
+                |(id, i): (&String, &ItemState)| TeamWorkItem { identifier: id.clone(), title: i.title.clone(), state: i.status.clone(), project: None };
+            Ok(self.items.borrow().iter().map(listed).collect())
         }
     }
 
@@ -1206,8 +1234,12 @@ mod tests {
             self.write(format!("assign {id} {email}"))?;
             Ok(Assignee::Assigned)
         }
-        fn mention(&self, id: &str, email: &str, _text: &str) -> Result<(), SourceError> {
-            self.write(format!("mention {id} {email}"))
+        fn mention(&self, id: &str, email: &str, text: &str) -> Result<(), SourceError> {
+            self.write(format!("mention {id} {email}"))?;
+            if self.keeps_mentions.get() {
+                self.comment_by(id, KILN, &format!("{text}\n\n@[owner](owner)"));
+            }
+            Ok(())
         }
     }
 
@@ -1238,6 +1270,8 @@ mod tests {
         failures: InMemory,
         secrets: Vec<String>,
         dry_run: bool,
+        /// How long after the world's last event the passes run, in milliseconds. `None` when no wait is to be found.
+        later: Option<i64>,
     }
 
     impl Rig {
@@ -1252,6 +1286,7 @@ mod tests {
                 failures: InMemory::default(),
                 secrets: vec![],
                 dry_run: false,
+                later: None,
             }
         }
         fn answer(&self, reply: Reply<FeatureAnswer>) {
@@ -1269,7 +1304,12 @@ mod tests {
             self.pass_until(w, stations, &|| false)
         }
         fn pass_until(&self, w: &World, stations: &dyn FeatureStations, interrupted: &dyn Fn() -> bool) -> FeatureReport {
-            let notify = crate::notify::testkit::env(&self.cfg, &self.trust, w);
+            let now = w.clock.get() + self.later.unwrap_or_default();
+            let clock = move || now;
+            let mut notify = crate::notify::testkit::env(&self.cfg, &self.trust, w);
+            if self.later.is_some() {
+                notify = notify.map(|n| NotifyEnv { reader: w, lister: w, history: w, identity: w, now_ms: &clock, ..n });
+            }
             let env = FeatureEnv {
                 cfg: &self.cfg,
                 trust: &self.trust,
@@ -1785,6 +1825,105 @@ mod tests {
         rig.pass(&w);
         assert!(w.take_writes().is_empty());
         assert_eq!((rig.asked().len(), w.status("CLM-1").as_str()), (1, "Needs answers"));
+    }
+
+    const HOUR: i64 = 3_600_000;
+
+    /// CLM-1, its questions just asked, in Needs answers. The person was told unless `lost`: then the pass was killed after the move.
+    fn asked_and_waiting(rig: &Rig, lost: bool) -> World {
+        let w = World::with("CLM-1", "Build a bus map.");
+        w.keeps_mentions.set(true);
+        requested(rig, &w);
+        rig.answer(questions(&["Who is it for?"]));
+        if lost {
+            w.kill_after(2);
+        }
+        rig.pass(&w);
+        w.revive();
+        assert_eq!((w.take_writes().len(), w.status("CLM-1").as_str()), (if lost { 2 } else { 4 }, "Needs answers"));
+        w
+    }
+
+    /// CLM-1, whose specification just passed its review, in Spec review; see [`asked_and_waiting`].
+    fn waiting_for_approval(rig: &Rig, lost: bool) -> World {
+        let w = with_prd(rig);
+        w.keeps_mentions.set(true);
+        rig.answer(document("THE-SPEC"));
+        rig.step(&w);
+        rig.review(passes());
+        if lost {
+            w.kill_after(2);
+        }
+        rig.pass(&w);
+        w.revive();
+        assert_eq!((w.take_writes().len(), w.status("CLM-1").as_str()), (if lost { 2 } else { 4 }, "Spec review"));
+        w
+    }
+
+    #[test]
+    fn a_later_pass_tells_the_person_a_killed_one_did_not_with_the_plan_loop_off() {
+        for (waiting, state) in [(asked_and_waiting as fn(&Rig, bool) -> World, "Needs answers"), (waiting_for_approval, "Spec review")] {
+            let mut rig = Rig::new();
+            assert!(!rig.cfg.plan().is_ok_and(|p| p.enabled));
+            let w = waiting(&rig, true);
+            // The pass that moved it may still be about to tell.
+            rig.later = Some(0);
+            assert!(rig.step(&w).is_empty(), "{state}");
+            rig.later = Some(crate::notify::rules::UNTOLD_AFTER_MS);
+            rig.dry_run = true;
+            assert!(rig.pass(&w).notes.is_empty() && w.take_writes().is_empty(), "a dry run tells nobody");
+            rig.dry_run = false;
+            assert!(rig.pass_until(&w, &rig.stations, &|| true).notes.is_empty() && w.take_writes().is_empty(), "nor does an interrupted pass");
+            let report = rig.pass(&w);
+            assert_eq!(w.take_writes(), [format!("assign CLM-1 {OWNER}"), format!("mention CLM-1 {OWNER}")], "{state}");
+            assert_eq!(report.notes, [format!("notify: reminded CLM-1 ({state})")]);
+            assert!(report.lines.is_empty() && report.errors.is_empty(), "it is no step: {report:?}");
+            assert!(rig.step(&w).is_empty(), "told once");
+        }
+    }
+
+    #[test]
+    fn a_pass_reminds_the_person_of_its_own_two_waits_only() {
+        for (waiting, state) in [(asked_and_waiting as fn(&Rig, bool) -> World, "Needs answers"), (waiting_for_approval, "Spec review")] {
+            let mut rig = Rig::new();
+            let w = waiting(&rig, false);
+            // One in review, and one handed back, are for the other loops' sweep.
+            for (id, status) in [("CLM-2", "In Review"), ("CLM-3", "Handed Back"), ("CLM-4", "Plan Review")] {
+                w.add(id, "Another.", Some(person(ADA)));
+                w.move_by(id, person(KILN), status);
+            }
+            rig.later = Some(4 * HOUR - 1_000);
+            assert!(rig.step(&w).is_empty(), "before the period");
+            rig.later = Some(4 * HOUR);
+            let report = rig.pass(&w);
+            assert_eq!(w.take_writes(), [format!("mention CLM-1 {OWNER}")], "{state}");
+            assert_eq!(report.notes, [format!("notify: reminded CLM-1 ({state})")]);
+        }
+    }
+
+    #[test]
+    fn a_pass_claude_stopped_still_reminds() {
+        let mut rig = Rig::new();
+        let w = asked_and_waiting(&rig, false);
+        w.add("CLM-2", "Another.", Some(person(ADA)));
+        rig.pass(&w);
+        rig.later = Some(4 * HOUR);
+        rig.answer(Reply::Stop(Stop { phrase: "Claude login failed", detail: "expired".into() }));
+        let report = rig.pass(&w);
+        assert!(report.stop.is_some() && report.notes.len() == 1, "{report:?}");
+    }
+
+    #[test]
+    fn an_item_kiln_or_an_app_filed_starts_nothing_when_a_trusted_person_moves_it_into_ideating() {
+        let app = Actor { id: ADA.into(), kind: ActorKind::App };
+        for creator in [person(KILN), Actor { id: KILN.into(), kind: ActorKind::App }, app] {
+            let (rig, w) = (Rig::new(), World::default());
+            w.add("CLM-1", "Do something.", Some(creator.clone()));
+            w.move_by("CLM-1", person(ADA), "Ideating");
+            let report = rig.pass(&w);
+            assert!(w.take_writes().is_empty(), "{creator:?}");
+            assert!(report.skipped.iter().any(|s| s.starts_with("CLM-1") && s.contains("creator")), "{report:?}");
+        }
     }
 
     #[test]
@@ -3166,6 +3305,13 @@ mod tests {
             rig.pass(&w);
             assert!(w.take_writes().is_empty());
         }
+    }
+
+    #[test]
+    fn nobody_asks_who_made_an_item_that_is_in_delivery() {
+        let (rig, w) = delivering(&["In Review"]);
+        rig.pass(&w);
+        assert_eq!(w.creator_reads.get(), 0);
     }
 
     #[test]

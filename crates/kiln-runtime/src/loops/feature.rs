@@ -15,6 +15,7 @@ use crate::feature::pass::{FeatureEnv, FeatureReport, feature_once, settings};
 use crate::feature::{ClaudeFeatureStations, FeatureMode, FeatureStations, ReviewMode};
 use crate::intake::station_host;
 use crate::linear::LINEAR_URL;
+use crate::loops::ideate::{ProductEnd, ideate_each_product};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::sandbox;
 use crate::shared::shell::RealShell;
@@ -34,16 +35,17 @@ pub(crate) fn feature_lock_path(db_path: &Path) -> PathBuf {
 /// One feature pass over every product against the real Linear, Docker sandboxes and clock, written to `out` and `err`.
 /// `Mode::DryRun` takes no lock, opens no database and runs no station.
 ///
+/// A pass that Claude stopped (the login or the usage limit) ends the run: the products after it are left out.
+///
 /// `changed` is true when a live pass took a step on a work item.
 pub fn run_feature_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    super::work::intake_in_primary(
+    ideate_each_product(
         args,
         &RealShell { interrupted: sandbox::interrupted },
         err,
         &|a| crate::linear::team_projects::load_resolved(&a.root, &a.config),
-        &mut |_, cfg, err| match feature_pass_once(&cfg, LINEAR_URL, mode, out, err) {
-            Ok(outcome) => outcome,
-            Err(message) => LoopOutcome::Refused(message),
+        &mut |_, cfg, err| {
+            feature_pass_once(&cfg, LINEAR_URL, mode, out, err).unwrap_or_else(|message| ProductEnd { outcome: LoopOutcome::Refused(message), stopped: false })
         },
     )
 }
@@ -89,6 +91,7 @@ fn render_report(report: &FeatureReport, dry_run: bool) -> (String, bool) {
         format!("Feature: {steps}, {} handed back, {} left alone\n", report.handed_back, report.skipped.len())
     };
     text.extend(report.lines.iter().map(|l| format!("  {l}\n")));
+    text.extend(report.notes.iter().map(|n| format!("  {n}\n")));
     text.extend(report.skipped.iter().map(|s| format!("  skipped {s}\n")));
     text.extend(report.errors.iter().map(|e| format!("  error: {e}\n")));
     if let Some(stop) = &report.stop {
@@ -98,7 +101,7 @@ fn render_report(report: &FeatureReport, dry_run: bool) -> (String, bool) {
 }
 
 /// One pass for one product's configuration. `Err` is a refusal.
-fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> Result<LoopOutcome, String> {
+fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> Result<ProductEnd, String> {
     let dry_run = mode == Mode::DryRun;
     feature_refusal(cfg)?;
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
@@ -111,7 +114,7 @@ fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn W
     if !dry_run {
         match crate::begin_live_pass_with(&feature_lock_path(&cfg.db_path), &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
-            None => return Ok(LoopOutcome::LockBusy),
+            None => return Ok(ProductEnd { outcome: LoopOutcome::LockBusy, stopped: false }),
         }
     }
     // Only a live pass makes sandboxes: a dry run needs no `[sandbox]` and touches no container.
@@ -128,7 +131,7 @@ fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn W
     }
 
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
-    crate::shared::states::refuse_missing_states(&linear, cfg)?;
+    crate::shared::states::refuse_missing_states(&linear, cfg, true)?;
     let notify = crate::notify::live_env(cfg, &trust, &linear)?;
     let env = FeatureEnv {
         cfg,
@@ -149,13 +152,13 @@ fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn W
     let report = feature_once(&env);
     let (text, ok) = render_report(&report, dry_run);
     let _ = write!(out, "{text}");
-    Ok(outcome(&report, dry_run, ok))
+    Ok(product_end(&report, dry_run, ok))
 }
 
 /// How a pass ended. Only a live one that took a step changed something.
-fn outcome(report: &FeatureReport, dry_run: bool, ok: bool) -> LoopOutcome {
+fn product_end(report: &FeatureReport, dry_run: bool, ok: bool) -> ProductEnd {
     let changed = !dry_run && !report.lines.is_empty();
-    if ok { LoopOutcome::Ok { changed } } else { LoopOutcome::Errors { changed } }
+    ProductEnd { outcome: if ok { LoopOutcome::Ok { changed } } else { LoopOutcome::Errors { changed } }, stopped: report.stop.is_some() }
 }
 
 /// A configuration with a feature loop, for the tests of what starts it.
@@ -183,6 +186,7 @@ pub(crate) mod testkit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::shell::Recorder;
     use crate::shared::testutil::serve;
     use kiln_core::task::Stop;
     use kiln_core::tracker::{OwnIdentity, WorkItemCreator};
@@ -194,6 +198,7 @@ mod tests {
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.feature = Ok(testkit::settings(enabled));
         testkit::statuses(&mut cfg);
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
         cfg.allowed_authors = vec!["u-kiln".into(), "u-ada".into()];
         cfg.db_path = dir.join("state/kiln.db");
         cfg.tracker_token_file = dir.join("token");
@@ -245,7 +250,7 @@ mod tests {
     fn run(cfg: &Config, url: &str, mode: Mode) -> (Result<LoopOutcome, String>, String) {
         let mut out = Vec::new();
         let ended = feature_pass_once(cfg, url, mode, &mut out, &mut Vec::new());
-        (ended, String::from_utf8(out).unwrap())
+        (ended.map(|end| end.outcome), String::from_utf8(out).unwrap())
     }
 
     #[test]
@@ -258,6 +263,22 @@ mod tests {
         }
         assert!(asked.lock().unwrap().is_empty(), "nothing is read");
         assert!(!dir.path().join("state").exists(), "no lock and no database");
+    }
+
+    #[test]
+    fn a_configuration_with_no_notify_section_refuses_the_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let (url, asked) = linear();
+        let mut cfg = cfg(dir.path(), true);
+        cfg.notify = Ok(Default::default());
+        for mode in [Mode::Live, Mode::DryRun] {
+            let why = run(&cfg, &url, mode).0.unwrap_err();
+            assert!(why.starts_with("the pass is refused: ") && why.contains("[notify]"), "{why}");
+        }
+        assert!(asked.lock().unwrap().is_empty(), "nothing is read");
+        // One that names nobody is enough: the person who made a request is told of it.
+        cfg.notify = Ok(crate::notify::config::NotifyConfig { owner: None, ..crate::notify::testkit::owner("") });
+        assert_eq!(run(&cfg, &url, Mode::DryRun).0, Ok(LoopOutcome::Ok { changed: false }));
     }
 
     #[test]
@@ -315,10 +336,37 @@ mod tests {
     fn only_a_live_pass_that_took_a_step_changed_something() {
         let idle = FeatureReport::default();
         let stepped = FeatureReport { lines: vec!["CLM-1: a step".into()], ..Default::default() };
-        assert_eq!(outcome(&stepped, false, true), LoopOutcome::Ok { changed: true });
-        assert_eq!(outcome(&stepped, false, false), LoopOutcome::Errors { changed: true });
-        assert_eq!(outcome(&stepped, true, true), LoopOutcome::Ok { changed: false });
-        assert_eq!(outcome(&idle, false, true), LoopOutcome::Ok { changed: false });
+        assert_eq!(product_end(&stepped, false, true).outcome, LoopOutcome::Ok { changed: true });
+        assert_eq!(product_end(&stepped, false, false).outcome, LoopOutcome::Errors { changed: true });
+        assert_eq!(product_end(&stepped, true, true).outcome, LoopOutcome::Ok { changed: false });
+        assert_eq!(product_end(&idle, false, true).outcome, LoopOutcome::Ok { changed: false });
+    }
+
+    #[test]
+    fn a_reminder_is_no_step_and_changes_nothing() {
+        let reminded = FeatureReport { notes: vec!["notify: reminded CLM-1 (Spec review)".into()], ..Default::default() };
+        assert_eq!(product_end(&reminded, false, true).outcome, LoopOutcome::Ok { changed: false });
+    }
+
+    #[test]
+    fn a_claude_stop_leaves_out_the_products_after_it_and_an_error_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("kiln.toml");
+        let product = |name: &str| format!("[[products]]\nname = \"{name}\"\nteam = \"{name}\"\n[[products.repos]]\nrepo = \"o/{name}\"\n");
+        std::fs::write(&config, format!("[workspace]\ndir = \"{}\"\n{}{}", dir.path().join("ws").display(), product("a"), product("b"))).unwrap();
+        let args = LoopArgs { config, root: dir.path().join("root") };
+        let stopped = FeatureReport { stop: Some(Stop { phrase: "Claude login failed", detail: "expired".into() }), ..Default::default() };
+        let failed = FeatureReport { errors: vec!["CLM-3: down".into()], ..Default::default() };
+        for (report, products) in [(stopped, 1), (failed, 2)] {
+            let shell = Recorder::new(vec![Recorder::ok(""), Recorder::ok("")]);
+            let mut ran = 0;
+            let load = |_: &LoopArgs| Ok(crate::shared::testutil::config(vec![]));
+            ideate_each_product(&args, &shell, &mut Vec::new(), &load, &mut |_, _, _| {
+                ran += 1;
+                product_end(&report, false, false)
+            });
+            assert_eq!(ran, products, "{report:?}");
+        }
     }
 
     #[test]
@@ -326,12 +374,16 @@ mod tests {
         let done = FeatureReport {
             lines: vec!["CLM-1: draft 1 of the PRD is posted".into()],
             skipped: vec!["CLM-2: waits".into()],
+            notes: vec!["notify: reminded CLM-3 (Spec review)".into()],
             handed_back: 1,
             ..Default::default()
         };
         let (text, ok) = render_report(&done, false);
         assert!(ok);
-        assert_eq!(text, "Feature: 1 step, 1 handed back, 1 left alone\n  CLM-1: draft 1 of the PRD is posted\n  skipped CLM-2: waits\n");
+        assert_eq!(
+            text,
+            "Feature: 1 step, 1 handed back, 1 left alone\n  CLM-1: draft 1 of the PRD is posted\n  notify: reminded CLM-3 (Spec review)\n  skipped CLM-2: waits\n"
+        );
         assert!(render_report(&done, true).0.starts_with("Feature dry run: 1 step would be taken, 1 left alone\n"));
         let failed = FeatureReport { errors: vec!["CLM-3: down".into()], ..Default::default() };
         assert_eq!(render_report(&failed, false), ("Feature: 0 steps, 0 handed back, 0 left alone\n  error: CLM-3: down\n".to_string(), false));

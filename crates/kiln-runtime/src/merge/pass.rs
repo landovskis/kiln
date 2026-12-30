@@ -54,6 +54,14 @@ pub struct OpenPr {
     pub head: String,
 }
 
+/// Where an integration PR is: merged as this commit, still open, or closed without a merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrEnd {
+    Merged(String),
+    Open,
+    Closed,
+}
+
 /// Every read the pass makes. A read that fails is an `Err` (or `None`, `Unreadable`), never an
 /// empty answer; each call reads again.
 pub trait MergeSources {
@@ -87,8 +95,8 @@ pub trait MergeSources {
     fn postsubmit_latest(&self) -> Result<RunSummary, String>;
     /// The commit the base branch is at now, asked of the remote.
     fn base_head(&self) -> Result<String, String>;
-    /// The merge commit of an integration PR; `None` when it is not merged.
-    fn merge_commit(&self, pr: u64) -> Result<Option<String>, String>;
+    /// Whether an integration PR merged, and as which commit.
+    fn pr_end(&self, pr: u64) -> Result<PrEnd, String>;
     /// How the tracker has the fix of a failed deploy.
     fn fix_state(&self, fix: &str) -> FixState;
 }
@@ -519,7 +527,8 @@ impl Pass<'_, '_> {
     }
 
     /// The merge commits that were themselves merged over a red `main`, from the database. A merge noted there without its
-    /// commit (the pass was killed in between, or could not read it) is asked of GitHub. `None`, with an error, when any of it
+    /// commit (the pass was killed in between, or could not read it) is asked of GitHub, and forgotten when GitHub has it closed
+    /// without a merge. `None`, with an error, when any of it
     /// cannot be read. A dry run opens no database, dispatches nothing, and says that this was not checked.
     fn merged_over_red(&mut self) -> Option<Vec<String>> {
         let Some(store) = self.env.store else {
@@ -535,11 +544,22 @@ impl Pass<'_, '_> {
             for (pr, sha) in store.over_red().map_err(|e| e.to_string())? {
                 if let Some(sha) = sha {
                     shas.push(sha);
-                } else if let Some(sha) = self.env.reads.merge_commit(pr)? {
-                    if !self.env.dry_run {
-                        store.note_over_red_merged(pr, &sha).map_err(|e| e.to_string())?;
+                    continue;
+                }
+                match self.env.reads.pr_end(pr)? {
+                    PrEnd::Merged(sha) => {
+                        if !self.env.dry_run {
+                            store.note_over_red_merged(pr, &sha).map_err(|e| e.to_string())?;
+                        }
+                        shas.push(sha);
                     }
-                    shas.push(sha);
+                    // It may still merge.
+                    PrEnd::Open => {}
+                    PrEnd::Closed => {
+                        if !self.env.dry_run {
+                            store.forget_over_red(pr).map_err(|e| e.to_string())?;
+                        }
+                    }
                 }
             }
             Ok(shas)
@@ -1533,11 +1553,12 @@ impl<R: GhRunner> MergeSources for LiveSources<'_, R> {
     fn base_head(&self) -> Result<String, String> {
         self.reads.base_head().map_err(text)
     }
-    fn merge_commit(&self, pr: u64) -> Result<Option<String>, String> {
+    fn pr_end(&self, pr: u64) -> Result<PrEnd, String> {
         let read = IGh::merge_read(&self.reads, pr)?;
         match (read.state.as_str(), read.merge_commit) {
-            ("MERGED", Some(sha)) => Ok(Some(sha)),
-            ("OPEN" | "CLOSED", None) => Ok(None),
+            ("MERGED", Some(sha)) => Ok(PrEnd::Merged(sha)),
+            ("OPEN", None) => Ok(PrEnd::Open),
+            ("CLOSED", None) => Ok(PrEnd::Closed),
             (state, commit) => Err(format!("#{pr} reads {state} with merge commit {commit:?}")),
         }
     }
@@ -1719,7 +1740,7 @@ mod tests {
         main: RefCell<Result<String, String>>,
         main_reads: Cell<u32>,
         /// The merge commit of each integration PR; one not here cannot be read.
-        merge_commits: RefCell<HashMap<u64, Option<String>>>,
+        ends: RefCell<HashMap<u64, PrEnd>>,
         in_merge: Option<bool>,
         writes: RefCell<Vec<String>>,
         fail_write: Cell<Option<usize>>,
@@ -1752,7 +1773,7 @@ mod tests {
                 postsubmit: RefCell::new(Ok(success())),
                 main: RefCell::new(Ok(MERGE.into())),
                 main_reads: Cell::new(0),
-                merge_commits: RefCell::new(HashMap::new()),
+                ends: RefCell::new(HashMap::new()),
                 in_merge: Some(true),
                 writes: RefCell::new(vec![]),
                 fail_write: Cell::new(None),
@@ -1911,8 +1932,8 @@ mod tests {
             self.main_reads.set(self.main_reads.get() + 1);
             self.main.borrow().clone()
         }
-        fn merge_commit(&self, pr: u64) -> Result<Option<String>, String> {
-            self.merge_commits.borrow().get(&pr).cloned().ok_or_else(|| "gh is down".to_string())
+        fn pr_end(&self, pr: u64) -> Result<PrEnd, String> {
+            self.ends.borrow().get(&pr).cloned().ok_or_else(|| "gh is down".to_string())
         }
         fn fix_state(&self, fix: &str) -> FixState {
             self.fix_reads.borrow_mut().push(fix.to_string());
@@ -2088,22 +2109,30 @@ mod tests {
     fn a_red_commit_that_was_itself_merged_over_a_red_main_blocks() {
         // CLM-3 is all that is read: the batch it fixed was Canceled, or Done more than seven days ago.
         type Setup = fn(&World, &Store);
-        let cases: [(&str, Setup, bool); 5] = [
+        let cases: [(&str, Setup, bool); 6] = [
             ("the commit is known", |_, s| s.note_over_red(40).and_then(|()| s.note_over_red_merged(40, MERGE)).unwrap(), false),
             (
                 "the pass was killed between the merge and the note of its commit",
                 |w, s| {
                     s.note_over_red(40).unwrap();
-                    w.merge_commits.borrow_mut().insert(40, Some(MERGE.into()));
+                    w.ends.borrow_mut().insert(40, PrEnd::Merged(MERGE.into()));
                 },
                 false,
             ),
             ("GitHub cannot say whether it merged", |_, s| s.note_over_red(40).unwrap(), false),
             (
-                "it never merged",
+                "it is still open",
                 |w, s| {
                     s.note_over_red(40).unwrap();
-                    w.merge_commits.borrow_mut().insert(40, None);
+                    w.ends.borrow_mut().insert(40, PrEnd::Open);
+                },
+                true,
+            ),
+            (
+                "it was closed and never merged",
+                |w, s| {
+                    s.note_over_red(40).unwrap();
+                    w.ends.borrow_mut().insert(40, PrEnd::Closed);
                 },
                 true,
             ),
@@ -2117,6 +2146,8 @@ mod tests {
             let r = run_with_cfg(deploy_cfg(true), &w, Some(&store), false);
             if merges {
                 assert_eq!(dispatched(&w), [vec![10]], "{name}: {r:?}");
+                // Closed, it is asked of GitHub no more; one that is open may still merge.
+                assert_eq!(store.over_red().unwrap().is_empty(), name.contains("closed"), "{name}");
                 continue;
             }
             assert_blocked(&w, &r, name);
@@ -3415,7 +3446,7 @@ mod tests {
     }
 
     #[test]
-    fn a_live_merge_commit_is_that_of_a_merged_pr_and_an_odd_answer_is_an_error() {
+    fn a_live_pr_is_merged_open_or_closed_and_an_odd_answer_is_an_error() {
         let cfg = cfg();
         let issues = crate::shared::testutil::FakeIssues::default();
         let shell = crate::shared::shell::Recorder::new(vec![]);
@@ -3427,11 +3458,11 @@ mod tests {
             let reads = MergeReads::new("o/r".into(), "main".into(), gh, PathBuf::from("/nonexistent")).unwrap();
             let main_dir = PathBuf::from("/m");
             LiveSources { reads, batch: &batch, issues: &issues, reader: &OneFix, prs: &prs, cfg: &cfg, main_dir, scratch: PathBuf::from("/s"), now: 1 }
-                .merge_commit(50)
+                .pr_end(50)
         };
         let commit = format!(r#"{{"oid":"{MERGE}"}}"#);
-        assert_eq!(of("MERGED", &commit), Ok(Some(MERGE.to_string())));
-        assert_eq!((of("OPEN", "null"), of("CLOSED", "null")), (Ok(None), Ok(None)));
+        assert_eq!(of("MERGED", &commit), Ok(PrEnd::Merged(MERGE.to_string())));
+        assert_eq!((of("OPEN", "null"), of("CLOSED", "null")), (Ok(PrEnd::Open), Ok(PrEnd::Closed)));
         assert!(of("MERGED", "null").unwrap_err().contains("#50 reads MERGED"), "it merged, and where is not known");
         assert!(of("OPEN", &commit).is_err());
     }

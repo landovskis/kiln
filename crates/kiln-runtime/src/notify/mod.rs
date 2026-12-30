@@ -184,20 +184,23 @@ fn notify_person(env: &NotifyEnv, id: &str, gate: Gate, person: &str) -> (bool, 
     (mentioned, failures)
 }
 
-/// The reminders of a loop's sweep, as lines for its report: what was reminded and what could not be. Best-effort: it
-/// reads and writes nothing when there can be nobody to tell (no person is configured, and no feature statuses, whose
-/// requests have a person of their own), and an error is a line, never a failure of the sweep.
-pub(crate) fn remind_in_sweep(env: &NotifyEnv) -> Vec<String> {
-    if !env.cfg.configured || !(env.cfg.has_person() || env.place.feature.is_some()) {
+/// The reminders of a loop's sweep, for the gates it `minds`, as lines for its report: what was reminded and what could not
+/// be. Two loops that mind one gate at the same time may both tell its person. Best-effort: it reads and writes nothing when
+/// there can be nobody to tell (no person is configured, and no feature statuses, whose requests have a person of their own),
+/// and an error is a line, never a failure of the sweep.
+pub(crate) fn remind_in_sweep(env: &NotifyEnv, minds: fn(Gate) -> bool) -> Vec<String> {
+    let has_requesters = minds(Gate::Answers) && env.place.feature.is_some();
+    if !env.cfg.configured || !(env.cfg.has_person() || has_requesters) {
         return Vec::new();
     }
-    let report = remind_once(env);
+    let report = remind_of_gates(env, minds);
     let reminded = report.reminded.into_iter().map(|r| format!("notify: reminded {r}"));
     let handed_back = report.handed_back.into_iter().map(|h| format!("notify: handed back {h}: {NO_PERSON}"));
     reminded.chain(handed_back).chain(report.errors.into_iter().map(|e| format!("notify: {e}"))).collect()
 }
 
-/// The label, the comment, then the move, as every hand-back is written. The record names the status the item waited in: moved
+/// The label, the comment, then the move, as every hand-back is written; a feature request gets no label, since nothing takes
+/// one off it and it would still wait for a person in the status it is released to. The record names the status the item waited in: moved
 /// there again, it waits for a person who can now be told.
 fn hand_back_no_person(env: &NotifyEnv, id: &str, gate: Gate) -> Result<(), String> {
     let feature = env.place.feature.as_ref();
@@ -210,7 +213,9 @@ fn hand_back_no_person(env: &NotifyEnv, id: &str, gate: Gate) -> Result<(), Stri
     };
     let release = waited_in.map(|state| format!("\n\nName one in `[notify]` in Kiln's configuration, then move this item to {state}."));
     let why = format!("{NO_PERSON}{}", release.unwrap_or_default());
-    env.writer.add_label(id, env.needs_review_label).map_err(|e| format!("{id}: the label could not be added: {e}"))?;
+    if !gate.is_the_requesters() {
+        env.writer.add_label(id, env.needs_review_label).map_err(|e| format!("{id}: the label could not be added: {e}"))?;
+    }
     env.writer.post_comment(id, &handed_back("notify", &why)).map_err(|e| format!("{id}: the hand-back could not be posted: {e}"))?;
     enter_handed_back(env.writer, env.place, id)
 }
@@ -234,6 +239,11 @@ pub struct NotifyReport {
 /// nobody to tell. A work item whose history or comments cannot be read is skipped, never reminded on a guess; a failure on
 /// one work item does not stop the others.
 pub fn remind_once(env: &NotifyEnv) -> NotifyReport {
+    remind_of_gates(env, |_| true)
+}
+
+/// [`remind_once`] for the waits at the gates it `minds` alone.
+fn remind_of_gates(env: &NotifyEnv, minds: fn(Gate) -> bool) -> NotifyReport {
     let mut report = NotifyReport::default();
     let feature = env.place.feature.as_ref();
     let waiting = [
@@ -252,6 +262,9 @@ pub fn remind_once(env: &NotifyEnv) -> NotifyReport {
     };
     for item in items {
         let Some((state, gate)) = waiting.iter().find_map(|(s, g)| s.filter(|s| *s == item.state).map(|s| (s, *g))) else { continue };
+        if !minds(gate) {
+            continue;
+        }
         if let Err(why) = remind_of(env, &item.identifier, state, gate, &mut report) {
             report.skipped.push(format!("{}: {why}", item.identifier));
         }
@@ -385,6 +398,8 @@ pub(crate) mod testkit {
     pub struct Scripted {
         pub items: Vec<(&'static str, &'static str)>,
         pub entered: i64,
+        /// The comments of every one of them.
+        pub comments: Vec<Comment>,
         pub fail_notify: bool,
         pub calls: RefCell<Vec<String>>,
     }
@@ -431,7 +446,7 @@ pub(crate) mod testkit {
         }
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
             let state = self.items.iter().find(|(i, _)| *i == id).map_or("", |(_, s)| s).to_string();
-            Ok(WorkItemText { identifier: id.into(), title: String::new(), state, description: String::new(), labels: vec![], comments: vec![] })
+            Ok(WorkItemText { identifier: id.into(), title: String::new(), state, description: String::new(), labels: vec![], comments: self.comments.clone() })
         }
     }
     impl TeamLister for Scripted {
@@ -785,7 +800,7 @@ mod tests {
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.notify = Ok(testkit::owner("ada@example.com"));
         let trust = Trust::new(["bot".to_string()]);
-        let tracker = testkit::Scripted { items: vec![], entered: 0, fail_notify: true, calls: Default::default() };
+        let tracker = testkit::Scripted { items: vec![], entered: 0, comments: vec![], fail_notify: true, calls: Default::default() };
         let env = testkit::scripted_env(&cfg, &trust, &tracker, &|| 0);
         assert_eq!(on_wait(&env, "CLM-1", Gate::HandBack), Ok(()));
         let failures = env.take_failures();
@@ -923,6 +938,22 @@ mod tests {
     }
 
     #[test]
+    fn a_feature_item_handed_back_for_want_of_a_person_is_in_its_status_again_once_moved_there() {
+        use kiln_core::facts::{IssueFacts, IssueKey};
+        use kiln_core::place::{Place, place as placed};
+        for (gate, state, then) in [(Gate::Answers, "Needs answers", Place::FeatureAwaitAnswers), (Gate::Spec, "Spec review", Place::FeatureAwaitSpecApproval)]
+        {
+            let fake = Fake::new();
+            run(&fake, &cfg(None), 0, |env| on_wait(env, "CLM-1", gate)).unwrap();
+            // Nothing takes a wait label off a feature item, and one would hide the status a person moves it to.
+            let labels = fake.calls().iter().filter_map(|c| c.strip_prefix("label CLM-1 ")).map(str::to_string).collect();
+            let key = IssueKey { repo: "o/r".into(), identifier: "CLM-1".into() };
+            let facts = IssueFacts { key, state: state.into(), labels, records: vec![], worktree: None, pr: None, merged_pr: false };
+            assert_eq!(placed(&facts, &place(), &Trust::new(["bot".to_string()])).place, then, "{:?}", fake.calls());
+        }
+    }
+
+    #[test]
     fn a_requester_who_can_be_told_needs_no_configured_person() {
         let fake = Fake { creator: bo(), email: Some("bo@example.com"), ..Fake::new() };
         run(&fake, &cfg(None), 0, |env| on_wait(env, "CLM-1", Gate::Answers)).unwrap();
@@ -1004,11 +1035,11 @@ mod tests {
     fn a_hand_back_for_want_of_a_person_that_was_cut_short_is_finished() {
         let nobody = |comments| Fake { creator: Some(testkit::made_by_a_bot()), ..waiting("Needs answers", comments) };
         let grace = rules::UNTOLD_AFTER_MS;
-        // Killed before anything was written, or after the label.
+        // Killed before anything was written.
         let fake = nobody(vec![]);
         assert!(run(&fake, &cfg(None), H + grace - 1, remind_once).handed_back.is_empty());
         let report = run(&fake, &cfg(None), H + grace, remind_once);
-        assert_eq!(fake.calls(), ["label CLM-1 needs-review", "comment CLM-1 **Factory \u{b7} handed back** (notify)", "state CLM-1 Handed Back"]);
+        assert_eq!(fake.calls(), ["comment CLM-1 **Factory \u{b7} handed back** (notify)", "state CLM-1 Handed Back"]);
         assert_eq!(report.handed_back, ["CLM-1 (Needs answers)"]);
         // Killed after the record: only the move is left.
         let fake = nobody(vec![said(H, "bot", "**Factory \u{b7} handed back** (notify)\n\nno person configured")]);
@@ -1017,7 +1048,7 @@ mod tests {
         // One of an earlier stay is done with, and a failure is said.
         let fake = Fake { fails: Some("state"), ..nobody(vec![said(H - 1, "bot", "**Factory \u{b7} handed back** (notify)")]) };
         let report = run(&fake, &cfg(None), H + grace, remind_once);
-        assert_eq!(fake.calls().len(), 2);
+        assert_eq!(fake.calls().len(), 1);
         assert!(report.handed_back.is_empty() && report.errors[0].starts_with("CLM-1: "), "{report:?}");
     }
 
@@ -1032,16 +1063,16 @@ mod tests {
     fn without_a_notify_section_no_feature_wait_is_told_or_handed_back() {
         let fake = Fake { creator: Some(testkit::made_by_a_bot()), ..waiting("Needs answers", vec![]) };
         run(&fake, &NotifyConfig::default(), 50 * H, remind_once);
-        run(&fake, &NotifyConfig::default(), 50 * H, remind_in_sweep);
+        run(&fake, &NotifyConfig::default(), 50 * H, |env| remind_in_sweep(env, |_| true));
         assert!(fake.calls().is_empty());
     }
 
     #[test]
     fn the_sweep_tells_a_requester_when_no_person_is_configured() {
         let fake = waiting("Needs answers", vec![]);
-        assert_eq!(run(&fake, &cfg(None), 5 * H, remind_in_sweep), ["notify: reminded CLM-1 (Needs answers)"]);
+        assert_eq!(run(&fake, &cfg(None), 5 * H, |env| remind_in_sweep(env, |_| true)), ["notify: reminded CLM-1 (Needs answers)"]);
         let fake = Fake { creator: Some(testkit::made_by_a_bot()), ..waiting("Needs answers", vec![]) };
-        assert_eq!(run(&fake, &cfg(None), 5 * H, remind_in_sweep), ["notify: handed back CLM-1 (Needs answers): no person configured"]);
+        assert_eq!(run(&fake, &cfg(None), 5 * H, |env| remind_in_sweep(env, |_| true)), ["notify: handed back CLM-1 (Needs answers): no person configured"]);
     }
 
     #[test]
@@ -1074,7 +1105,7 @@ mod tests {
             (&nobody, &without_features, false, "nobody to tell"),
             (&off, &place(), false, "no [notify] section"),
         ] {
-            let lines = run(&fake, notify, 5 * H, |env| remind_in_sweep(&NotifyEnv { place, failures: RefCell::default(), ..*env }));
+            let lines = run(&fake, notify, 5 * H, |env| remind_in_sweep(&NotifyEnv { place, failures: RefCell::default(), ..*env }, |_| true));
             assert_eq!(lines.len(), usize::from(listed), "{why}: {lines:?}");
             assert!(lines.iter().all(|line| line.contains("could not be listed")), "{why}: {lines:?}");
         }

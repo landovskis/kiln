@@ -305,7 +305,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
     };
     let runner: &dyn pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };
     let trust = kiln_core::trust::Trust::new(cfg.allowed_authors.iter().cloned());
-    crate::shared::states::refuse_missing_states(&linear, cfg)?;
+    crate::shared::states::refuse_missing_states(&linear, cfg, false)?;
     let notify = crate::notify::live_env(cfg, &trust, &linear)?;
     let env = pass::MergeEnv {
         notify: Some(&notify),
@@ -584,6 +584,30 @@ mod tests {
             paused_projects: vec![],
             repos: vec![crate::config::ProductRepo { repo: repo.into(), site: site.map(str::to_string) }],
         }
+    }
+
+    #[test]
+    fn a_missing_feature_status_does_not_refuse_the_merge_pass() {
+        let w = World::new(false);
+        let mut cfg = crate::config::load(&w.args.root, &w.args.config).unwrap();
+        std::fs::create_dir_all(cfg.factory_dir.join("scripts")).unwrap();
+        std::fs::write(cfg.factory_dir.join("scripts/batch.py"), "").unwrap();
+        cfg.place.plan_review = None;
+        let url = crate::shared::states::testkit::a_team_without_the_feature_statuses(&mut cfg);
+        crate::shared::states::testkit::assert_only_its_own_statuses_are_asked_for(cfg, |cfg| {
+            let shell = shell::Recorder::new(vec![shell::Recorder::ok(&format!("worktree {}\n", w.args.root.display()))]);
+            let deps = MergeDeps {
+                linear_url: &url,
+                gh: &|| |_: &[String]| -> Result<String, crate::shared::source::SourceError> { unreachable!("refused before GitHub is read") },
+                shell: &shell,
+                install_handlers: &|| {},
+                interrupted: &|| false,
+                sleep: &|_| {},
+                now: &|| 0,
+                tmp: w.dir.path(),
+            };
+            merge_pass_once(cfg, &w.args.root, true, &deps, &mut Vec::new(), &mut Vec::new()).expect_err("refused")
+        });
     }
 
     #[test]

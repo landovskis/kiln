@@ -7,11 +7,11 @@ use kiln_core::tracker::TeamStates;
 use crate::config::CANCELED;
 
 /// Each configured new status must exist in the team, or nothing is run. A key left unset is not checked, and neither are the
-/// feature statuses unless `feature_on`: only the feature loop uses them.
-fn check_new_states(states: &dyn TeamStates, team: &str, place: &PlaceConfig, feature_on: bool) -> Result<(), String> {
+/// feature statuses unless `feature_loop`: only that loop moves a work item into one.
+fn check_new_states(states: &dyn TeamStates, team: &str, place: &PlaceConfig, feature_loop: bool) -> Result<(), String> {
     let canceled = CANCELED.to_string();
     let mut keyed = vec![("linear.states.planReview", place.plan_review.as_ref()), ("linear.states.handedBack", place.handed_back.as_ref())];
-    if let Some(f) = place.feature.as_ref().filter(|_| feature_on) {
+    if let Some(f) = place.feature.as_ref().filter(|_| feature_loop) {
         keyed.extend([
             ("linear.states.ideating", Some(&f.ideating)),
             ("linear.states.needsAnswers", Some(&f.needs_answers)),
@@ -33,10 +33,44 @@ fn check_new_states(states: &dyn TeamStates, team: &str, place: &PlaceConfig, fe
 }
 
 /// The check as a loop makes it where it builds its live environment: a status the team lacks refuses the pass, before any
-/// work is done. With `[feature]` off (or not readable, which the feature loop itself refuses) its statuses are not checked.
-pub(crate) fn refuse_missing_states(states: &dyn TeamStates, cfg: &crate::config::Config) -> Result<(), String> {
-    let feature_on = cfg.feature().is_ok_and(|f| f.enabled);
-    check_new_states(states, &cfg.linear_team, &cfg.place, feature_on).map_err(|why| format!("the pass is refused: {why}"))
+/// work is done. Only the feature loop passes `feature_loop`: a feature status that is missing or renamed stops no other loop.
+pub(crate) fn refuse_missing_states(states: &dyn TeamStates, cfg: &crate::config::Config, feature_loop: bool) -> Result<(), String> {
+    check_new_states(states, &cfg.linear_team, &cfg.place, feature_loop).map_err(|why| format!("the pass is refused: {why}"))
+}
+
+/// What the loops' tests of their live wiring share.
+#[cfg(test)]
+pub(crate) mod testkit {
+    use crate::config::Config;
+    use serde_json::{Value, json};
+
+    /// Turns the feature loop on over a team that has no feature status, no `Canceled` and no Plan Review, only Handed Back: the
+    /// url of its Linear. The `[notify]` section cannot be read, which a loop refuses just after it checked the statuses.
+    pub fn a_team_without_the_feature_statuses(cfg: &mut Config) -> String {
+        cfg.feature = Ok(crate::loops::feature::testkit::settings(true));
+        crate::loops::feature::testkit::statuses(cfg);
+        cfg.notify = Err(vec!["notify.ownr is not a setting".to_string()]);
+        crate::shared::testutil::serve(|_, req| {
+            let end = json!({"hasNextPage": false, "endCursor": null});
+            let data: Value = if req["query"].as_str().unwrap_or_default().contains("teams(") {
+                let states = json!({"nodes": [{"id": "s-1", "name": "Handed Back"}], "pageInfo": end});
+                json!({"teams": {"nodes": [{"id": "t", "name": "Cityloom", "states": states}], "pageInfo": end}})
+            } else {
+                json!({"viewer": {"id": "u-1"}})
+            };
+            (200, json!({"data": data}).to_string())
+        })
+    }
+
+    /// Checks `refusal`, a pass's against [`a_team_without_the_feature_statuses`]: with `plan_review` configured the status of the
+    /// loop itself is missing, and without it the pass got past the check, to the `[notify]` section.
+    pub fn assert_only_its_own_statuses_are_asked_for(mut cfg: Config, refusal: impl Fn(&Config) -> String) {
+        let why = refusal(&cfg);
+        assert!(why.contains("[notify]") && why.contains("notify.ownr"), "a feature status stops only the feature loop: {why}");
+        cfg.place.plan_review = Some("Plan Review".into());
+        let why = refusal(&cfg);
+        assert!(why.contains("linear.states.planReview"), "the check is made: {why}");
+    }
 }
 
 #[cfg(test)]
@@ -76,14 +110,14 @@ mod tests {
         let mut cfg = crate::shared::testutil::config(vec![crate::shared::testutil::project("p1", false)]);
         cfg.place = place(Some("Plan Review"), Some("Handed Back"));
         let lacking = Team { has: vec!["Handed Back"], asked: RefCell::default() };
-        let e = refuse_missing_states(&lacking, &cfg).unwrap_err();
+        let e = refuse_missing_states(&lacking, &cfg, false).unwrap_err();
         assert!(e.starts_with("the pass is refused: ") && e.contains("linear.states.planReview"), "{e}");
         let present = Team { has: vec!["Plan Review", "Handed Back"], asked: RefCell::default() };
-        assert_eq!(refuse_missing_states(&present, &cfg), Ok(()));
+        assert_eq!(refuse_missing_states(&present, &cfg, false), Ok(()));
         // Not configured: the feature is off, and the team is not even asked.
         cfg.place = place(None, None);
         let none = Team { has: vec![], asked: RefCell::default() };
-        assert_eq!(refuse_missing_states(&none, &cfg), Ok(()));
+        assert_eq!(refuse_missing_states(&none, &cfg, false), Ok(()));
         assert!(none.asked.borrow().is_empty());
     }
 
@@ -136,28 +170,14 @@ mod tests {
     }
 
     #[test]
-    fn a_feature_status_the_team_lacks_refuses_a_pass_only_while_the_feature_is_enabled() {
+    fn a_feature_status_the_team_lacks_refuses_the_feature_loop_only() {
         let mut cfg = crate::shared::testutil::config(vec![crate::shared::testutil::project("p1", false)]);
-        cfg.place = place(None, Some("Handed Back"));
-        cfg.place.feature = Some(kiln_core::place::FeatureStates {
-            ideating: "Ideating".into(),
-            needs_answers: "Needs answers".into(),
-            spec_review: "Spec review".into(),
-            spec_approved: "Spec approved".into(),
-            in_delivery: "In delivery".into(),
-        });
-        let feature =
-            |enabled| crate::config::FeatureConfig { enabled, question_rounds: 3, review_rounds: 3, max_per_pass: 3, max_tasks: 10, max_record_chars: 30000 };
-        // Off, or with a section that does not read: only the feature loop's concern, and the other loops run.
-        for off in [Ok(feature(false)), Err(vec!["feature.zzz is not a setting".to_string()])] {
-            cfg.feature = off;
-            let team = Team { has: vec!["Handed Back"], asked: RefCell::default() };
-            assert_eq!(refuse_missing_states(&team, &cfg), Ok(()));
-            assert_eq!(*team.asked.borrow(), ["Handed Back"]);
-        }
-        cfg.feature = Ok(feature(true));
+        cfg.feature = Ok(crate::loops::feature::testkit::settings(true));
+        crate::loops::feature::testkit::statuses(&mut cfg);
         let team = Team { has: vec!["Handed Back", "Ideating"], asked: RefCell::default() };
-        let e = refuse_missing_states(&team, &cfg).unwrap_err();
+        assert_eq!(refuse_missing_states(&team, &cfg, false), Ok(()));
+        assert_eq!(*team.asked.borrow(), ["Handed Back"]);
+        let e = refuse_missing_states(&team, &cfg, true).unwrap_err();
         assert!(e.contains("Needs answers") && e.contains("linear.states.needsAnswers"), "{e}");
     }
 }

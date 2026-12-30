@@ -426,7 +426,7 @@ impl IssueCreator for LinearClient {
         let title = bug_title(req.title, self.secret())?;
         let description = bug_description(req.description, self.secret());
         let Some((first, others)) = req.related_to.split_first() else {
-            return Err(SourceError::Malformed("a fix needs a work item to relate to".to_string()));
+            return Err(SourceError::Malformed("a new work item needs one to relate to".to_string()));
         };
         // Everything is resolved before anything is created: an unknown work item files nothing.
         let target = self.target_in(req.team, first, req.state)?;
@@ -937,7 +937,7 @@ mod filing_tests {
     }
 
     #[test]
-    fn create_work_item_sends_priority_1_and_the_intake_state() {
+    fn create_work_item_sends_the_priority_and_the_state_asked_for() {
         let (c, state) = fake();
         let related = ["CLM-95".to_string()];
         assert_eq!(c.create_work_item(&work_item_request(&related)).unwrap(), FixFiled { identifier: "CLM-101".into(), unrelated: vec![] });
@@ -962,7 +962,8 @@ mod filing_tests {
     #[test]
     fn create_work_item_needs_a_work_item_to_relate_to_and_creates_nothing_for_an_unknown_one() {
         let (c, state) = fake();
-        assert!(matches!(c.create_work_item(&work_item_request(&[])), Err(SourceError::Malformed(_))));
+        let error = c.create_work_item(&work_item_request(&[])).unwrap_err();
+        assert!(matches!(&error, SourceError::Malformed(m) if m == "a new work item needs one to relate to"), "{error:?}");
         let related = ["CLM-95".to_string(), "CLM-404".to_string()];
         let error = c.create_work_item(&work_item_request(&related)).unwrap_err();
         assert!(matches!(&error, SourceError::Malformed(m) if m.contains("CLM-404")), "{error:?}");

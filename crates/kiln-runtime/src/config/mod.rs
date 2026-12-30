@@ -1057,9 +1057,36 @@ fn feature_states(factory: &Value, problems: &mut Vec<String>) -> (Option<Featur
     }
 }
 
+/// One line for each two of the statuses the feature loop tells apart that have the same name: a work item in such a status
+/// would be taken for the other's.
+fn same_statuses(place: &PlaceConfig) -> Vec<String> {
+    let Some(f) = &place.feature else { return Vec::new() };
+    // The first closed state is the configured one; the others are the tracker's own.
+    let mut keyed: Vec<(String, &String)> = FEATURE_STATE_KEYS
+        .iter()
+        .zip([&f.ideating, &f.needs_answers, &f.spec_review, &f.spec_approved, &f.in_delivery])
+        .map(|(key, state)| (*key, state))
+        .chain([("working", &place.working), ("review", &place.review)])
+        .chain(place.plan_review.as_ref().map(|s| ("planReview", s)))
+        .chain(place.handed_back.as_ref().map(|s| ("handedBack", s)))
+        .chain(place.closed.first().map(|s| ("done", s)))
+        .map(|(key, state)| (format!("linear.states.{key}"), state))
+        .collect();
+    keyed.push(("linear.intake".to_string(), &place.intake));
+    keyed.extend(place.fallback.iter().map(|s| ("linear.fallback".to_string(), s)));
+    keyed.extend(place.closed.iter().skip(1).map(|s| ("a closed state of the tracker".to_string(), s)));
+    let mut problems = Vec::new();
+    for (i, (key, state)) in keyed.iter().enumerate() {
+        for (other, _) in keyed[i + 1..].iter().filter(|(other, s)| s == state && other != key) {
+            problems.push(format!("{key} and {other} are both {state:?}: [feature] is enabled and needs them to be different"));
+        }
+    }
+    problems
+}
+
 /// Reads `[feature]`: every key is optional, one problem per bad key, whatever the others hold. While it is enabled each
-/// of the five statuses in `missing_states` is a problem too.
-fn parse_feature(section: Option<&toml::Value>, missing_states: &[&str]) -> Result<FeatureConfig, Vec<String>> {
+/// of the five statuses in `missing_states` is a problem too, and so is each line of `same_states`.
+fn parse_feature(section: Option<&toml::Value>, missing_states: &[&str], same_states: Vec<String>) -> Result<FeatureConfig, Vec<String>> {
     let mut problems = Vec::new();
     let empty = toml::Table::new();
     let table = match section {
@@ -1093,6 +1120,7 @@ fn parse_feature(section: Option<&toml::Value>, missing_states: &[&str]) -> Resu
     problems.extend(unknown.into_iter().map(|k| format!("feature.{k} is not a setting")));
     if enabled {
         problems.extend(missing_states.iter().map(|key| format!("linear.states.{key} is missing: [feature] is enabled and needs all five feature statuses")));
+        problems.extend(same_states);
     }
     if problems.is_empty() { Ok(FeatureConfig { enabled, question_rounds, review_rounds, max_per_pass, max_tasks, max_record_chars }) } else { Err(problems) }
 }
@@ -1775,6 +1803,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         implement_keys.push("linear.fallback must name the triage state first".to_string());
     }
     let states = StateNames { working: working.clone(), review: review.clone(), triage, done: done_state.clone() };
+    let place = PlaceConfig { intake, fallback, working, review, closed, wait_labels, plan_review, handed_back, feature: feature_place };
 
     let mut allowed_authors = Vec::new();
     let mut db_path = PathBuf::new();
@@ -1812,7 +1841,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         intake_section = parse_intake(raw.intake.as_ref());
         plan_section = parse_plan(raw.plan.as_ref());
         ideate_section = parse_ideate(raw.ideate.as_ref(), f);
-        feature_section = parse_feature(raw.feature.as_ref(), &missing_feature_states);
+        feature_section = parse_feature(raw.feature.as_ref(), &missing_feature_states, same_statuses(&place));
         notify_section = crate::notify::config::parse_notify(raw.notify.as_ref());
         merge_section = parse_merge(raw.merge.as_ref(), root);
         implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
@@ -1905,7 +1934,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     Ok(Config {
         repo,
         allowed_authors,
-        place: PlaceConfig { intake, fallback, working, review, closed, wait_labels, plan_review, handed_back, feature: feature_place },
+        place,
         caps_in_flight,
         caps_awaiting_approval,
         rounds_accept,
@@ -2923,6 +2952,37 @@ mod tests {
         fs::write(factory_of(dir.path()).join("config.json"), FIXTURE.replace("\"done\": \"Done\"", "\"done\": \"Done\", \"ideating\": \" \"")).unwrap();
         let problems = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).unwrap_err();
         assert!(problems.iter().any(|p| p.contains("linear.states.ideating")), "{problems:?}");
+    }
+
+    #[test]
+    fn two_statuses_of_one_name_are_a_problem_of_the_feature_loop_naming_both() {
+        let all = FEATURE_STATES.replace("\"done\"", "\"planReview\": \"Plan Review\", \"handedBack\": \"Handed Back\", \"done\"");
+        let loaded = |from: &str, to: &str, enabled: bool| {
+            let (dir, token) = setup();
+            let states = all.replace(from, to);
+            assert!(from == to || states != all, "{from}");
+            fs::write(factory_of(dir.path()).join("config.json"), FIXTURE.replace("\"done\": \"Done\"", &states)).unwrap();
+            load(dir.path(), &toml_for(dir.path(), &format!("{}\n[feature]\nenabled = {enabled}\n", good_toml(&token)))).unwrap()
+        };
+        assert!(loaded("", "", true).feature().is_ok(), "all different");
+        for (from, to, a, b) in [
+            ("\"Ideating\"", "\"Todo\"", "linear.states.ideating", "linear.intake"),
+            ("\"Ideating\"", "\"Triage\"", "linear.states.ideating", "linear.fallback"),
+            ("\"Spec approved\"", "\"In delivery\"", "linear.states.specApproved", "linear.states.inDelivery"),
+            ("\"Needs answers\"", "\"Handed Back\"", "linear.states.needsAnswers", "linear.states.handedBack"),
+            ("\"Spec review\"", "\"Plan Review\"", "linear.states.specReview", "linear.states.planReview"),
+            ("\"Needs answers\"", "\"In Progress\"", "linear.states.needsAnswers", "linear.states.working"),
+            ("\"Spec review\"", "\"In Review\"", "linear.states.specReview", "linear.states.review"),
+            ("\"In delivery\"", "\"Done\"", "linear.states.inDelivery", "linear.states.done"),
+            ("\"In delivery\"", "\"Canceled\"", "linear.states.inDelivery", "closed"),
+            ("\"Handed Back\"", "\"Plan Review\"", "linear.states.planReview", "linear.states.handedBack"),
+        ] {
+            let cfg = loaded(from, to, true);
+            let problems = cfg.feature().unwrap_err();
+            assert_eq!(problems.len(), 1, "{from} is {to}: {problems:?}");
+            assert!(problems[0].contains(a) && problems[0].contains(b) && problems[0].contains(to), "{problems:?}");
+            assert!(loaded(from, to, false).feature().is_ok(), "off, it is nobody's problem");
+        }
     }
 
     fn intake_toml(token: &Path, intake: &str) -> String {

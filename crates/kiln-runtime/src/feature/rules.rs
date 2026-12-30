@@ -111,7 +111,8 @@ pub(crate) enum AfterAsk {
 }
 
 /// The next step of the item. One in Ideating, Spec approved ([`breakdown_step`]) or In delivery ([`delivery_step`]) has one; any
-/// other status waits for a person. In the first two, the creator must be read and allowed.
+/// other status waits for a person. In the first two, the creator must be read and be a trusted
+/// person: not Kiln, an app or a bot, whoever moved the item.
 ///
 /// In Ideating: the latest move into Ideating, when the history has one, must be
 /// a trusted person's (an item created there has none). Then the request record is copied, a hand-back made since the last
@@ -132,8 +133,8 @@ pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, si
     let Some(creator) = f.creator else {
         return Step::Skip("its creator could not be read, so the request starts nothing".to_string());
     };
-    if !trust.allows(&creator.id) {
-        return Step::Skip(format!("its creator ({}) is not an allowed author, so the request starts nothing", shown(&creator.id)));
+    if !by_trusted_person(creator, trust, f.kiln) {
+        return Step::Skip(format!("its creator ({}, {:?}) is not a trusted person, so the request starts nothing", shown(&creator.id), creator.kind));
     }
     let Some(history) = f.history else {
         return Step::Skip(format!("its history could not be read, so who moved it to {} is not known", f.status));
@@ -604,7 +605,10 @@ mod tests {
 
     #[test]
     fn an_untrusted_creator_starts_nothing() {
-        for creator in [person("mallory"), Actor { id: String::new(), kind: ActorKind::Unknown }] {
+        let mut nobody = vec![person("mallory"), Actor { id: String::new(), kind: ActorKind::Unknown }, person(KILN)];
+        // An app or a bot is no person, whatever id it has.
+        nobody.extend([ActorKind::App, ActorKind::Bot].map(|kind| Actor { id: ADA.into(), kind }));
+        for creator in nobody {
             let i = Item { creator: Some(creator), ..item(vec![], vec![]) };
             assert!(matches!(step(&i), Step::Skip(why) if why.contains("creator")), "{:?}", step(&i));
             // A request record already there does not make an untrusted request go on.

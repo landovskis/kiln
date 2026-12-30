@@ -187,7 +187,7 @@ mod tests {
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
         let trust = Trust::new(["bot".to_string()]);
-        let tracker = crate::notify::testkit::Scripted { items: vec![], entered: 0, fail_notify: false, calls: RefCell::default() };
+        let tracker = crate::notify::testkit::Scripted { items: vec![], entered: 0, comments: vec![], fail_notify: false, calls: RefCell::default() };
         let mut env = crate::notify::testkit::scripted_env(&cfg, &trust, &tracker, &|| 0);
         let silent = Silent { real: &tracker, would: RefCell::default() };
         silence(&mut env, &silent);

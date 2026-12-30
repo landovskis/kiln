@@ -92,6 +92,15 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
     }
 }
 
+/// A key file in `dir` that only its owner reads.
+pub fn token_file(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let token = dir.join("token");
+    std::fs::write(&token, "lin_api_SECRET").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    token
+}
+
 pub fn issue(n: u32, state: &str, project_id: Option<&str>) -> RawIssue {
     RawIssue {
         key: IssueKey { repo: "o/r".to_string(), identifier: format!("CLM-{n}") },

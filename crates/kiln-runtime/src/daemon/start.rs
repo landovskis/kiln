@@ -215,6 +215,7 @@ mod tests {
         let mut cfg = cfg_with(&ALL_ON);
         cfg.feature = Ok(crate::loops::feature::testkit::settings(enabled));
         crate::loops::feature::testkit::statuses(&mut cfg);
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
         cfg
     }
 
@@ -228,6 +229,15 @@ mod tests {
             assert_eq!(eligible_loops_all(&all, dry_run).run.last(), Some(&LoopKind::Feature), "one repository is enough");
         }
         assert_eq!(loop_lock_path(LoopKind::Feature, Path::new("/v/db")), PathBuf::from("/v/feature.lock"));
+    }
+
+    #[test]
+    fn a_feature_loop_that_can_tell_nobody_is_skipped_saying_so() {
+        let mut cfg = feature_on(true);
+        cfg.notify = Ok(Default::default());
+        let got = eligible_loops(&cfg, false);
+        assert!(!got.run.contains(&LoopKind::Feature));
+        assert!(got.skipped.iter().any(|(k, why)| *k == LoopKind::Feature && why.contains("[notify]")), "{got:?}");
     }
 
     #[test]
