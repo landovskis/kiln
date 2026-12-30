@@ -139,7 +139,9 @@ paused = false
 # specification, into tasks in the intake state. Every key but `enabled` has a default; unknown keys are refused.
 # Needs `linear.states.ideating`, `needsAnswers`, `specReview`, `specApproved` and `inDelivery` in the factory's
 # config.json (for example "Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"), all of them, and
-# `linear.states.handedBack`; the people who answer and approve must be in `allowed_authors`.
+# `linear.states.handedBack`; the people who answer and approve must be in `allowed_authors`, and the Linear key must belong
+# to a dedicated Kiln user, whose own comments and moves never count as an answer, an approval or a release. It runs
+# stations, so it needs [runner] and [sandbox] too. See "Running the feature loop" in docs/coordinator.md.
 # [feature]
 # Leave out, or false, to keep the loop off.
 # enabled = true
@@ -296,13 +298,14 @@ paused = false
 # How long to wait for another run's lock, and how many times to try. Defaults 30 and 20.
 # lock_retry_secs = 30
 # lock_retry_max = 20
-# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600, 3600, 7200 and 3600.
+# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600, 3600, 7200, 3600 and 3600.
 # deadline_deploy_secs = 1800
 # deadline_merge_secs = 3600
 # deadline_intake_secs = 3600
 # deadline_plan_secs = 3600
 # deadline_implement_secs = 7200
 # deadline_ideate_secs = 3600
+# deadline_feature_secs = 3600
 
 # The webhook receiver. Optional: leave it out and the daemon runs on its sweep alone. It always listens on 127.0.0.1 (there is
 # no listen setting); a tunnel carries public_host to it. The two secret files hold the webhook secrets, each in a file with

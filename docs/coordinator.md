@@ -5,7 +5,7 @@ Kiln is the software factory's coordinator, written in Rust. It is a Cargo works
 - `kiln-core`: the library, including the placement function (the factory README's "Where an issue is").
 - `kiln-runtime`: the loops' daemon, `kiln-runtime`.
 
-Kiln runs the factory's loops (intake, plan, implement, merge, deploy and ideate), each once `kiln.toml` switches it on;
+Kiln runs the factory's loops (intake, plan, implement, merge, deploy, ideate and feature), each once `kiln.toml` switches it on;
 the shadow pass records where Kiln thinks every issue is. The design is a local document kept by the owner; it is not in
 the repository.
 
@@ -101,7 +101,7 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
    ```
 
 4. Fill in `[sandbox]` in `kiln.toml` with those paths and `policy_dir` (`crates/kiln-runtime/sandbox/policy`, or a copy of it that
-   you edit). The table is required while `[implement]`, `[intake]` or `[ideate]` is enabled, and a loop that makes a sandbox
+   you edit). The table is required while `[implement]`, `[intake]`, `[ideate]` or `[feature]` is enabled, and a loop that makes a sandbox
    refuses without it.
 
 Before stations run, Kiln checks the isolation of a sandbox made like theirs: no credential folder, main checkout, token, SSH
@@ -424,7 +424,8 @@ escalate_after_hours = 4
 escalate_max_reminders = 3
 ```
 
-When a loop moves a work item into `Plan Review`, `In Review` or `Handed Back` it assigns the work item to the gate's person
+When a loop moves a work item into `Plan Review`, `In Review` or `Handed Back` (or a feature request into `Needs answers` or
+`Spec review`: see "Running the feature loop" for who is told) it assigns the work item to the gate's person
 if it has no assignee, and posts a comment that mentions them (`@[name](id)`); a work item already assigned to someone else
 keeps its assignee, who is mentioned too. People are Linear users named by email, and the email is resolved to a user on first
 use: a wrong or ambiguous email shows as a notification failure in the pass's errors, not when the settings are checked.
@@ -433,7 +434,7 @@ A notification follows the move it tells of and never fails it.
 - **Without `[notify]`, nobody is told and nothing changes.** With it, a plan or pull request gate that has no person (no
   `owner` and no key of its own) hands the work item back with the reason `no person configured`. Unknown keys are
   refused, and a `[notify]` with a problem refuses the loops that notify.
-- **Reminders.** A work item that has waited `escalate_after_hours` (default 4) in one of the three states is mentioned
+- **Reminders.** A work item that has waited `escalate_after_hours` (default 4) in one of these states is mentioned
   again with `**Factory · reminder** (<state>)`, then once each period after the last one, at most `escalate_max_reminders`
   (default 3) times for one stay. The time in the state is read from the work item's history, so a restart does not reset it.
   A work item whose history or comments cannot be read is skipped, never reminded on a guess.
@@ -513,6 +514,76 @@ Unproven until the first live pass: `issues(includeArchived: true)` returning ar
 cancelled proposals in the duplicate check; `claude --json-schema` accepting the ideate schema; the Linear `projectId` on
 issue creation; the `Proposed` state lookup against a real team. Run a dry run first, then watch the first pass.
 
+## Running the feature loop
+
+The feature loop turns a request into tasks the factory builds. A person writes an issue and puts it in `Ideating`; Kiln asks
+what it needs to know, writes a PRD and a specification and has each reviewed, waits for a person to approve the
+specification, breaks it into tasks in the intake state, and closes the request when the tasks are closed.
+
+```json
+"linear": { "states": { "ideating": "Ideating", "needsAnswers": "Needs answers", "specReview": "Spec review",
+                        "specApproved": "Spec approved", "inDelivery": "In delivery", "handedBack": "Handed Back" } }
+```
+
+| Status | Whose turn | What to do |
+| --- | --- | --- |
+| `Ideating` | Kiln's | Put a new request here. Its creator must be a person in `allowed_authors`. |
+| `Needs answers` | a person's | Answer the questions in comments, then move the item to `Ideating`. |
+| `Spec review` | a person's | Move it to `Spec approved` to approve, or comment what to change and move it to `Ideating`. |
+| `Spec approved` | Kiln's | Kiln breaks the specification into tasks, has the breakdown reviewed and files the tasks. |
+| `In delivery` | the tasks' | Nothing: the item closes when its tasks are closed. |
+| `Handed Back` | a person's | Do what the record says, then move the item to the status it names. |
+
+- **Set-up.** Create the five statuses and `Handed Back` in the team, name them in the factory's `config.json`, and set
+  `[feature] enabled = true` in `kiln.toml` (`deploy/kiln.example.toml` lists the other keys and their defaults). The loop
+  runs stations, so it needs `[runner]` and `[sandbox]`, and the prompts `feature.md`, `feature-review.md` and `breakdown.md`
+  in `<factory_dir>/agents/`. A pass is refused, saying why, when a status is not configured or the team lacks it.
+- **The dedicated Kiln user is a requirement here too.** Answers, change requests, approvals and releases count only from a
+  person in `allowed_authors` who is not Kiln's own user (the owner of the Linear key). With a person's own key, that
+  person's answers and moves are taken for Kiln's and ignored.
+- **It never approves its own specification.** Only a trusted person's move to `Spec approved`, made after the newest
+  specification, does. An item in `Spec approved` without one is left alone, and the pass says so.
+- **Comments.** A station reads every comment a trusted person made, including those made before Kiln copied the request, and
+  the first 8000 characters of each; the next record says so when one was cut. A comment made or edited while a draft is
+  being written holds that draft back, and it is written again with the comment. The request itself is copied into a
+  record when the loop first sees it, and an edit to the description after that is not read: comment instead.
+- **A comment does not stop the filing.** Once the specification is approved, a comment is read by the next breakdown that is
+  written, but tasks are filed from a breakdown that passed its review even if a comment came after it. To stop it, move the
+  item out of `Spec approved`.
+- **The tasks are exempt from plan approval.** The approval of the specification stands for the plans of its tasks, so
+  `[plan] require_approval_from` does not hold them. **The exemption belongs to the task and survives edits to its
+  description**: a task that somebody rewrites is still built without its plan being approved. To have a plan approved, make a
+  new issue instead.
+- **Closing.** When every task is closed the item moves to the done state if at least one was done, else to `Canceled`. A
+  duplicate counts as cancelled. While a task is open the item is left alone and the pass lists the open ones.
+- **Hand-backs.** An item is handed back when its question rounds (`question_rounds`) or reviews (`review_rounds`) run out,
+  when a record would be too long, when it is over the `[budget]`, and when **three steps in a row fail**, whatever the reason
+  (a station's answer that cannot be used, a tracker error, a task that cannot be read). A stop of Claude's or of Kiln's own is
+  no failure. The count is kept in Kiln's database (`feature_failures`), survives a restart, and starts again after a step that
+  succeeds or a person's release. A fault that lasts three passes and touches every item, such as sandboxes that cannot be made
+  halfway through a pass, therefore hands back every item it reaches. An item handed back from `In delivery` is released to
+  `In delivery`, not to `Ideating`, which would open its specification again.
+- **Who is told.** With `[notify]` set, `Needs answers` and `Spec review` wait for the person who made the request: their Linear
+  user must be in `allowed_authors` and have an email Kiln can read. When they cannot be told, `owner` is. With neither, the
+  item is handed back with `no person configured`. A hand-back goes to `handback` or `owner`, as any other does.
+- **Reminders** follow the rules of "Telling the person". They also repair a pass that was killed: a request that has been in one
+  of the two statuses for ten minutes with no notification is told of then, and a hand-back for want of a person that was cut
+  short is finished. Like all reminders they need the plan loop's sweep (`[plan] enabled`) or `kiln-runtime notify once`.
+- **Running it.** The daemon runs the loop on its sweep, once per product in the clone of the product's primary repository;
+  webhooks do not wake it, so an answer may wait up to `[daemon] sweep_secs`. A pass takes one step on each of at most
+  `max_per_pass` items, those nearest to delivery first. `feature.lock` beside the database keeps two passes from running at
+  once, and `[daemon] deadline_feature_secs` (default 3600) is its watchdog deadline. There is no command for one pass. The
+  daemon's `--dry-run` covers the loop when `enabled` is true: it reads Linear, prints what each item's next step would be,
+  runs no station and writes nothing.
+- **On the workbench** an item in `Needs answers` or `Spec review` is among those waiting for you, in the pipeline's "Handed back"
+  column with what is asked. The others are under "Other", and a request does not count towards the work in progress.
+
+**Not verified live.** The loop has run only against fakes: no real request has gone through it. Watch these in a dry run and in
+the first live request: the creator of an issue (`Issue.creator { id app }`); a requester's email
+(`user(id: ...) { email active }`; without it the owner is told); the history reads that tell a person's approval
+from Kiln's own move; the relations and the search that find a filed task again; that `claude --json-schema` accepts the three
+stations' schemas; and Linear's limit on a comment's length against `max_record_chars`.
+
 ## Capping what a work item spends
 
 ```toml
@@ -568,7 +639,8 @@ when it finished, 1 when a read or the store failed, 2 when it was refused (conf
 
 - **Lead time**: from the work item's creation to its last move to Done (a reopened work item counts to its last Done), in
   the UTC month it ended in. Cancelled work items are left out. The table gives the median and the 90th percentile.
-- **Human wait**: time in `Plan Review`, `In Review` and `Handed Back` as a share of lead time. Past work, which never had
+- **Human wait**: time in `Plan Review`, `In Review` and `Handed Back`, and for a feature request in `Needs answers` and
+  `Spec review`, as a share of lead time. Past work, which never had
   `Plan Review` or `Handed Back`, counts the time in `In Review` plus the time a wait label was on. The table's "Built line"
   and "Past work" columns, and the card, say how many of the month's requests each rule measured.
 - **Change failure** (a share of deployed batches, as the PRD defines it): a batch is what the merge loop merges together and
