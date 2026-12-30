@@ -1,12 +1,15 @@
 //! Whether the optional statuses (`linear.states.planReview`, `linear.states.handedBack` and the five feature statuses) exist in
-//! the team.
+//! the team, and the canceled state the feature loop closes a request in.
 
 use kiln_core::place::PlaceConfig;
 use kiln_core::tracker::TeamStates;
 
+use crate::config::CANCELED;
+
 /// Each configured new status must exist in the team, or nothing is run. A key left unset is not checked, and neither are the
 /// feature statuses unless `feature_on`: only the feature loop uses them.
 fn check_new_states(states: &dyn TeamStates, team: &str, place: &PlaceConfig, feature_on: bool) -> Result<(), String> {
+    let canceled = CANCELED.to_string();
     let mut keyed = vec![("linear.states.planReview", place.plan_review.as_ref()), ("linear.states.handedBack", place.handed_back.as_ref())];
     if let Some(f) = place.feature.as_ref().filter(|_| feature_on) {
         keyed.extend([
@@ -15,6 +18,7 @@ fn check_new_states(states: &dyn TeamStates, team: &str, place: &PlaceConfig, fe
             ("linear.states.specReview", Some(&f.spec_review)),
             ("linear.states.specApproved", Some(&f.spec_approved)),
             ("linear.states.inDelivery", Some(&f.in_delivery)),
+            ("where the feature loop closes a request none of whose tasks was done", Some(&canceled)),
         ]);
     }
     for (key, state) in keyed {
@@ -106,14 +110,21 @@ mod tests {
             spec_approved: "Spec approved".into(),
             in_delivery: "In delivery".into(),
         });
-        let all = vec!["Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"];
+        let all = vec!["Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery", "Canceled"];
         let team = Team { has: all.clone(), asked: RefCell::default() };
         assert!(check_new_states(&team, "Cityloom", &with_feature, true).is_ok());
         assert_eq!(*team.asked.borrow(), all);
-        for (missing, key) in all.iter().zip(["ideating", "needsAnswers", "specReview", "specApproved", "inDelivery"]) {
+        for (missing, key) in all.iter().zip([
+            "linear.states.ideating",
+            "linear.states.needsAnswers",
+            "linear.states.specReview",
+            "linear.states.specApproved",
+            "linear.states.inDelivery",
+            "where the feature loop closes a request none of whose tasks was done",
+        ]) {
             let team = Team { has: all.iter().copied().filter(|s| s != missing).collect(), asked: RefCell::default() };
             let e = check_new_states(&team, "Cityloom", &with_feature, true).unwrap_err();
-            assert!(e.contains(&format!("linear.states.{key}")) && e.contains(missing), "{e}");
+            assert!(e.contains(key) && e.contains(missing), "{e}");
         }
     }
 

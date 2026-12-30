@@ -215,7 +215,7 @@ mod tests {
             let data: Value = if query.contains("viewer") {
                 json!({"viewer": {"id": "u-kiln"}})
             } else if query.contains("teams(") {
-                let names = ["Todo", "Handed Back", "Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"];
+                let names = ["Todo", "Handed Back", "Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery", "Canceled"];
                 let states: Vec<Value> = names.iter().map(|n| json!({"id": format!("s-{n}"), "name": n})).collect();
                 json!({"teams": {"nodes": [{"id": "t", "name": "Cityloom", "states": {"nodes": states, "pageInfo": end}}], "pageInfo": end}})
             } else if query.contains("issues(") {
@@ -284,7 +284,7 @@ mod tests {
         assert!(asked.lock().unwrap().is_empty());
         // Once it is over a pass goes on: here to the runner, which this configuration has not.
         drop(held);
-        assert!(run(&cfg, &url, Mode::Live).0.is_err());
+        assert_eq!(run(&cfg, &url, Mode::Live).0.unwrap_err(), crate::station_config_refusal(&cfg).err().unwrap());
     }
 
     #[test]
