@@ -206,6 +206,8 @@ mod tests {
         known_error: bool,
         sha_error: bool,
         fail_post: bool,
+        fail_create: bool,
+        fail_pause: bool,
         /// Everything written, in order.
         writes: Vec<String>,
     }
@@ -224,6 +226,9 @@ mod tests {
             if self.sha_error { Err("no main".into()) } else { Ok("abc123".into()) }
         }
         fn create_run_item(&mut self, title: &str, _: &str) -> Result<String, String> {
+            if self.fail_create {
+                return Err("refused".into());
+            }
             self.writes.push(format!("create {title}"));
             Ok("CLM-500".into())
         }
@@ -235,6 +240,9 @@ mod tests {
             Ok(())
         }
         fn pause(&mut self, run: &str, text: &str) -> Result<(), String> {
+            if self.fail_pause {
+                return Err("refused".into());
+            }
             self.writes.push(format!("pause {run} {}", text.lines().next().unwrap_or_default()));
             Ok(())
         }
@@ -429,5 +437,37 @@ mod tests {
         let mut paused = Fake { runs: three_failed(), ..Fake::default() };
         assert_eq!(run(&mut paused, &settings(true), dry), PassOutcome::Paused { failed: 3, told_now: false });
         assert!(fresh.writes.is_empty() && open.writes.is_empty() && paused.writes.is_empty());
+    }
+
+    #[test]
+    fn a_run_item_or_a_pause_that_cannot_be_written_is_reported_and_leaves_nothing_else_written() {
+        let mut create = Fake { fail_create: true, ..Fake::default() };
+        assert!(matches!(go(&mut create), PassOutcome::Failed(m) if m.contains("run item")));
+        assert!(create.writes.is_empty());
+        let mut pause = Fake { runs: three_failed(), fail_pause: true, ..Fake::default() };
+        assert!(matches!(go(&mut pause), PassOutcome::Failed(m) if m.contains("CLM-3")));
+    }
+
+    #[test]
+    fn a_step_that_cannot_be_posted_or_read_is_reported() {
+        let mut post = Fake { runs: vec![open_run("CLM-7", 60, vec![])], fail_post: true, ..Fake::default() };
+        assert!(matches!(go(&mut post), PassOutcome::Failed(m) if m.contains("CLM-7")));
+        let mut sha = Fake { runs: vec![open_run("CLM-7", 60, vec![])], sha_error: true, ..Fake::default() };
+        assert!(matches!(go(&mut sha), PassOutcome::Failed(m) if m.contains("main")));
+        assert!(sha.writes.is_empty());
+    }
+
+    #[test]
+    fn an_untrusted_comment_that_looks_like_the_pause_does_not_hide_the_pause() {
+        let mut fake = Fake { runs: three_failed(), ..Fake::default() };
+        fake.runs[0].comments.push(comment("u-eve", &text::pause_comment(3)));
+        assert_eq!(go(&mut fake), PassOutcome::Paused { failed: 3, told_now: true });
+    }
+
+    #[test]
+    fn the_pause_follows_max_failed_runs() {
+        let cfg = crate::config::ExploreConfig { max_failed_runs: 2, ..settings(true) };
+        let mut fake = Fake { runs: three_failed().into_iter().skip(1).collect(), ..Fake::default() };
+        assert_eq!(run(&mut fake, &cfg, live()), PassOutcome::Paused { failed: 2, told_now: true });
     }
 }

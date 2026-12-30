@@ -104,8 +104,17 @@ impl ExploreEnv for LinearEnv<'_> {
 
     fn create_run_item(&mut self, title: &str, description: &str) -> Result<String, String> {
         // A pass killed after it made the item and before it labelled it left one the run label does not find: that one is
-        // taken up again, not made twice.
-        let existing = self.tracker.list_team_work_items(self.team).map_err(tracker_error)?.into_iter().find(|i| i.title == title);
+        // taken up again, not made twice. An item that has the label is an earlier run (an interval under a day makes two a day).
+        let labelled: Vec<String> = self
+            .tracker
+            .list_team_facts(self.team)
+            .map_err(tracker_error)?
+            .into_iter()
+            .filter(|f| f.labels.iter().any(|l| l == self.run_label))
+            .map(|f| f.identifier)
+            .collect();
+        let existing =
+            self.tracker.list_team_work_items(self.team).map_err(tracker_error)?.into_iter().find(|i| i.title == title && !labelled.contains(&i.identifier));
         let id = match existing {
             Some(item) => item.identifier,
             None => self.tracker.create_proposal(self.team, title, description, self.done_state, None).map_err(tracker_error)?,
@@ -324,6 +333,18 @@ mod tests {
         let id = env(&team, &Recorder::new(vec![]), &trust, None, 300).create_run_item("Exploratory run 2026-12-30", "d").unwrap();
         assert_eq!(id, "CLM-499");
         assert_eq!(*team.log.borrow(), ["label CLM-499 exploratoryRun"]);
+    }
+
+    #[test]
+    fn a_second_run_the_same_day_is_a_new_item_not_the_first_one_again() {
+        let team = Team {
+            facts: vec![facts("CLM-499", 1, "exploratoryRun", false)],
+            titles: vec![TeamWorkItem { identifier: "CLM-499".into(), title: "Exploratory run 2026-12-30".into(), state: "Done".into(), project: None }],
+            ..Team::default()
+        };
+        let trust = trust();
+        let id = env(&team, &Recorder::new(vec![]), &trust, None, 300).create_run_item("Exploratory run 2026-12-30", "d").unwrap();
+        assert_eq!(id, "CLM-500");
     }
 
     #[test]
