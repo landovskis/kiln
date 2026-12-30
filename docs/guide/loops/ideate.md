@@ -18,7 +18,7 @@ cancelling it: a cancelled proposal stays in the duplicate check, so the loop do
   agent file exists, and the `[runner]` and `[sandbox]` sections are there and a sandbox passes the self-check. A dry run
   needs neither `enabled` nor the agent file: it reads Linear, writes nothing, takes no lock and runs no station, and
   prints how many proposals are open and whether a pass would run.
-- A lock file `ideate.lock` beside the database keeps two passes from running at once (`another pass is running`). Each
+- A lock file `ideate-<product>.lock` beside the database keeps two passes from running at once (`another pass is running`). Each
   live pass records a row per product in the `ideate_passes` table. A Claude stop (API key refused, limit reached) ends
   that product's pass; the other products' passes run all the same.
 - The loop runs for a product on the sweep when `interval_hours` have passed since a pass of that product last ended. Webhooks never wake it, and it

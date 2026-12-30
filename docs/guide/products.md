@@ -35,6 +35,11 @@ site = "https://site.example.com"
   with one `<issue>: skipped, its plan names a repository that is not one of the product's` line on stderr per pass. To
   recover, have an allowed author post a new plan comment: the header line `**Factory · plan**`, a blank line, then
   `Repo: owner/name` naming a listed repository as the plan's first line, then the plan. The newest counting plan wins.
+- What runs for what: intake and plan once per product, in its primary clone; implement, merge and deploy once per repository
+  of the product; ideate once per product. The daemon keeps a worker for each loop and product, and the wake queue, back-off,
+  in-flight slot and pass lock (`<kind>-<product>.lock`, the product's name as a file name) are for each loop and product, so
+  one product's slow or backed-off pass leaves the others alone. Without products the root repository is the one unit. A hung
+  run still restarts the whole daemon; only that product's loop is then backed off.
 - The shadow pass, in a secondary repository, places the whole team's issues without plan routing.
 - `site` (an `https://` address) is set on the repository entry: it is what the deploy loop probes after a deploy of that
   repository. A repository with no `site` is refused by the deploy loop with a line saying so, and the other repositories still

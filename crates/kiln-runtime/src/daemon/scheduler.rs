@@ -247,8 +247,12 @@ mod tests {
 
     impl Running {
         fn start(path: &std::path::Path, loops: &[LoopKind], clock: Arc<dyn Clock>) -> Running {
+            Running::start_units(path, loops, &[UNIT], clock)
+        }
+
+        fn start_units(path: &std::path::Path, loops: &[LoopKind], unit_names: &[&str], clock: Arc<dyn Clock>) -> Running {
             let (stop, notify) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
-            let handle = spawn_scheduler(path.to_path_buf(), loops.to_vec(), units(&[UNIT]), cfg(), clock, notify.clone(), stop.clone());
+            let handle = spawn_scheduler(path.to_path_buf(), loops.to_vec(), units(unit_names), cfg(), clock, notify.clone(), stop.clone());
             Running { handle, stop, notify }
         }
 
@@ -356,6 +360,26 @@ mod tests {
         r.stop();
         let (_, woken) = s.take_due(LoopKind::Merge, UNIT, 1300).unwrap().unwrap();
         assert_eq!(woken.reason, Reason::Sweep);
+    }
+
+    #[test]
+    fn a_wake_from_sleep_sweeps_every_unit() {
+        let (_d, path, s) = open();
+        let clock = FakeClock::new(1000);
+        let r = Running::start_units(&path, &[LoopKind::Merge], &["alpha", "beta"], clock.clone());
+        for unit in ["alpha", "beta"] {
+            wait_until("the start-up sweep", || s.last_sweep(LoopKind::Merge, unit).unwrap() == Some(1000));
+        }
+        // 300 s of wall time with no monotonic time: past the 60 s slack, short of the 600 s interval.
+        clock.sleep(300);
+        for unit in ["alpha", "beta"] {
+            wait_until("the wake sweep", || s.last_sweep(LoopKind::Merge, unit).unwrap() == Some(1300));
+        }
+        r.stop();
+        for unit in ["alpha", "beta"] {
+            let (_, first) = s.take_due(LoopKind::Merge, unit, 1300).unwrap().unwrap();
+            assert_eq!(first.reason, Reason::Start, "{unit}'s start-up wake, merged with the sweep's, keeps its first reason");
+        }
     }
 
     #[test]

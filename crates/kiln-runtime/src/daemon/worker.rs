@@ -123,6 +123,16 @@ pub enum Ran {
     BackedOff,
 }
 
+/// The log line for a wake-up dropped because the product's loop lock stayed busy.
+fn lock_busy_line(kind: LoopKind, product: &str, tries: u32) -> String {
+    format!("kiln-runtime daemon: the {} loop ({product}) found its lock busy; its wake-up was dropped after {tries} tries", kind.name())
+}
+
+/// The log line for a store error in a product's worker. The text names the store, never a wake-up's contents.
+fn store_error_line(kind: LoopKind, product: &str, e: &StoreError) -> String {
+    format!("kiln-runtime daemon: the {} loop ({product}) worker hit a store error: {e}", kind.name())
+}
+
 /// Takes the oldest due row of `kind` for `product` and runs it. `now` is when the attempt starts; `clock` gives the
 /// time a run ended. While that product's loop is backed off no row is taken; another product's back-off is not looked
 /// at. A panic in the run is caught; its payload is dropped unread, so nothing the run held reaches the store or a log.
@@ -173,7 +183,7 @@ pub fn run_one(
         Ok(LoopOutcome::LockBusy) => {
             store.record_run_end(kind, product, ended, Recorded::LockBusy)?;
             if !store.requeue_busy(id, ended, cfg.lock_retry_secs, cfg.lock_retry_max)? {
-                eprintln!("kiln-runtime daemon: the {} loop's lock stayed busy; its wake-up was dropped after {} tries", kind.name(), cfg.lock_retry_max);
+                eprintln!("{}", lock_busy_line(kind, product, cfg.lock_retry_max));
             }
             Ok(Ran::Busy)
         }
@@ -265,7 +275,7 @@ fn work(
             Ok(_) => {}
             Err(e) => {
                 // The error text names the store, never a wake-up's contents.
-                eprintln!("kiln-runtime daemon: the {} worker hit a store error: {e}", kind.name());
+                eprintln!("{}", store_error_line(kind, unit, &e));
                 pause(stop, ERROR_PAUSE);
             }
         }
@@ -762,6 +772,17 @@ mod tests {
         });
         assert!(attempt(&s, &r, &inflight).is_err());
         assert_eq!(inflight.count(), 0, "an error path releases the guard");
+    }
+
+    #[test]
+    fn the_lock_busy_and_store_error_lines_name_the_product() {
+        let busy = lock_busy_line(LoopKind::Merge, "alpha", 3);
+        assert_eq!(busy, "kiln-runtime daemon: the merge loop (alpha) found its lock busy; its wake-up was dropped after 3 tries");
+        let (_d, path, _s) = open();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let e = db.execute_batch("DROP TABLE no_such_table").map_err(StoreError::from).unwrap_err();
+        let line = store_error_line(LoopKind::Plan, "beta", &e);
+        assert!(line.starts_with("kiln-runtime daemon: the plan loop (beta) worker hit a store error: "), "{line}");
     }
 
     #[test]

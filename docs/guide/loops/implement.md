@@ -122,7 +122,8 @@ deploy loops read them unchanged.
   PR not yet `CLEAN`, the heavy-step limit reached, the pass interrupted) is reported `waiting: <why>` and left for the next
   pass, which reads Linear, GitHub and the store again; nothing is written for it. A gate runs as a detached host
   process that a later pass polls and collects.
-- One pass at a time: `implement.lock` beside the database; a pass that finds it held prints `another pass is running`.
+- One pass at a time for each product: `implement-<product>.lock` beside the database (a unit is a product, or the root
+  repository when there are no products); a pass that finds it held prints `another pass is running`.
   Each live pass records a row in the database and prints an `Implement:` line (`N advanced, N handed back, N
   waiting`).
 - A station run that fails is an error of the pass, and the next pass runs it again. A run in which Claude worked and nothing usable

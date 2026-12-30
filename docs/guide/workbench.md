@@ -197,8 +197,9 @@ Security:
   otherwise). Leave the key out to turn them off. The page holds the token in memory only, never in storage or a URL.
 - Never tunnel or forward the port, and never log the token.
 
-Health lists each repository's last recording without read errors. It reads the daemon's own records: when it started and each loop's last run and sweep, the wake-ups not yet done
-(the queue), and when each webhook source was last heard. Until a daemon has started on the database those three show
+Health lists each repository's last recording without read errors. It reads the daemon's own records: when it started and each
+loop's last run and sweep, one for each product (`merge (Cityloom): ...`), the wake-ups not yet done
+(the queue, each saying its product), and when each webhook source was last heard. Until a daemon has started on the database those three show
 as not recorded. Providers' limits are not stored yet and always show as not recorded. Judging runs and hidden-test
 reports show as unavailable until a source is wired. Its last panel lists the ten newest intake, plan and merge passes together,
 newest first, each with its counts (an intake pass from before the plan loop also says how many it planned).

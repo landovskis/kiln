@@ -51,7 +51,8 @@ the records and hand-backs to Linear.
   (see [Clearing a stop](#clearing-a-stop)). The search is kept in the database's `merge_bisects` table (one per repository),
   and the integration PRs it closes are noted in `merge_bisected` so that the recovery of a lost red report leaves them
   alone. A search the database cannot give back is dropped, and a red batch is handed back whole, as without a database.
-- A lock file `merge.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
+- A lock file `merge-<product>.lock` beside the database keeps two passes of a product from running at once (a unit is a
+  product, or the root repository when there are no products); a pass that finds it held prints
   `another pass is running`. Each live pass records a row in the database's `merge_passes` table and prints
   a `merge:` status line: the last pass and its outcome, or the open stop as `stopped at <step>: <reason>`.
 - **Stops.** A batch the runbook cannot go on with (a failed step, for example `main`'s last deploy still running)

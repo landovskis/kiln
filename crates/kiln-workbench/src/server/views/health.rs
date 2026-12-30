@@ -17,7 +17,7 @@ const NO_DAEMON: &str = "No daemon has started on this database yet.";
 /// The sources the daemon's receiver listens for, in the order shown.
 const SOURCES: [&str; 2] = ["github", "linear"];
 
-/// The sweep panel: when the daemon started and each loop's last run, with the newest sweep's time.
+/// The sweep panel: when the daemon started and each loop's last run for each product, with the newest sweep's time.
 fn sweep(meta: &DaemonMeta, loops: &[LoopRow]) -> SweepState {
     let mut parts = Vec::new();
     if let Some(at) = meta.started_at {
@@ -38,7 +38,7 @@ fn sweep(meta: &DaemonMeta, loops: &[LoopRow]) -> SweepState {
             (None, _) => "no run ended yet".to_string(),
         };
         let backoff = l.backoff_until.map(|at| format!("; backing off until {}", utc(at))).unwrap_or_default();
-        parts.push(format!("{}: {run}{backoff}.", l.kind));
+        parts.push(format!("{} ({}): {run}{backoff}.", l.kind, l.product));
     }
     SweepState { last_at: loops.iter().filter_map(|l| l.last_sweep).max(), note: parts.join(" ") }
 }
@@ -66,7 +66,10 @@ fn queue_row(catalog: &Catalog, w: &WakeRow) -> QueueRow {
     QueueRow {
         key: w.issue.clone().unwrap_or_else(|| "the whole loop".to_string()),
         project,
-        next_step: format!("run the {} loop", w.kind),
+        next_step: match &w.product {
+            Some(product) => format!("run the {} loop ({product})", w.kind),
+            None => format!("run the {} loop", w.kind),
+        },
         why: format!("Woken by {}; {when}.", reason_words(&w.reason)),
     }
 }
@@ -182,8 +185,8 @@ mod tests {
     fn daemon(db: &rusqlite::Connection) {
         db.execute_batch(
             "INSERT INTO daemon_meta (k, v) VALUES ('started_at', '9000'), ('pid', '2239'), ('version', '0.1.0');
-             INSERT INTO daemon_loops (kind, last_run_started, last_run_ended, last_outcome, last_sweep) VALUES ('deploy', 9500, 9530, 'ok', 9600);
-             INSERT INTO daemon_loops (kind, last_run_started, last_run_ended, last_outcome, last_sweep, backoff_until) VALUES ('merge', 9100, 9200, 'timeout', 9300, 9999);
+             INSERT INTO daemon_unit_loops (kind, product, last_run_started, last_run_ended, last_outcome, last_sweep) VALUES ('deploy', 'cityloom', 9500, 9530, 'ok', 9600);
+             INSERT INTO daemon_unit_loops (kind, product, last_run_started, last_run_ended, last_outcome, last_sweep, backoff_until) VALUES ('merge', 'cityloom', 9100, 9200, 'timeout', 9300, 9999);
              INSERT INTO wakeups (kind, project, issue, reason, queued_at, not_before, taken_at, done_at) VALUES ('deploy', NULL, NULL, 'sweep', 9000, 9003, 9003, 9010);
              INSERT INTO wakeups (kind, project, issue, reason, queued_at, not_before, taken_at, done_at) VALUES ('implement', 'p1', 'CLM-7', 'linear', 9700, 9703, NULL, NULL);
              INSERT INTO wakeups (kind, project, issue, reason, queued_at, not_before, taken_at, done_at) VALUES ('deploy', NULL, NULL, 'sweep', 9720, 9723, 9723, NULL);
@@ -203,8 +206,8 @@ mod tests {
         assert_eq!(
             sweep.note,
             "Daemon started 1970-01-01 02:30 UTC (pid 2239, version 0.1.0). \
-             deploy: last run ended 1970-01-01 02:38 UTC, ok. \
-             merge: last run ended 1970-01-01 02:33 UTC, timeout; backing off until 1970-01-01 02:46 UTC."
+             deploy (cityloom): last run ended 1970-01-01 02:38 UTC, ok. \
+             merge (cityloom): last run ended 1970-01-01 02:33 UTC, timeout; backing off until 1970-01-01 02:46 UTC."
         );
         let queue: Vec<_> = h.queue.iter().map(|q| (q.key.as_str(), q.project.as_str(), q.next_step.as_str(), q.why.as_str())).collect();
         assert_eq!(
@@ -216,6 +219,25 @@ mod tests {
         );
         let hooks: Vec<_> = h.webhooks.iter().map(|w| (w.source.as_str(), w.last_delivery, w.state.as_str())).collect();
         assert_eq!(hooks, [("github", Some(9650), "heard"), ("linear", None, "not heard yet")]);
+    }
+
+    #[test]
+    fn health_lists_a_row_per_loop_and_product() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        db.execute_batch(
+            "INSERT INTO daemon_unit_loops (kind, product, last_run_ended, last_outcome, last_sweep) VALUES ('merge', 'alpha', 9200, 'ok', 9300);
+             INSERT INTO daemon_unit_loops (kind, product, last_run_ended, last_outcome, last_sweep, backoff_until) VALUES ('merge', 'beta', 9100, 'timeout', 9300, 9999);
+             INSERT INTO wakeups (kind, product, reason, queued_at, not_before) VALUES ('merge', 'beta', 'sweep', 9700, 9703);",
+        )
+        .unwrap();
+        let h = body(&app(&dir));
+        assert_eq!(
+            h.sweep.expect("a sweep").note,
+            "merge (alpha): last run ended 1970-01-01 02:33 UTC, ok. \
+             merge (beta): last run ended 1970-01-01 02:31 UTC, timeout; backing off until 1970-01-01 02:46 UTC."
+        );
+        assert_eq!(h.queue[0].next_step, "run the merge loop (beta)");
     }
 
     #[test]

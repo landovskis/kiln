@@ -1,4 +1,4 @@
-//! Reading the daemon's own records: when it started (`daemon_meta`), each loop's last run and sweep (`daemon_loops`),
+//! Reading the daemon's own records: when it started (`daemon_meta`), each loop's and product's last run and sweep (`daemon_unit_loops`),
 //! the wake-ups not yet done (`wakeups`) and each webhook source (`hook_sources`). A database no daemon ever opened
 //! lacks these tables and reads as empty.
 
@@ -14,10 +14,11 @@ pub struct DaemonMeta {
     pub version: Option<String>,
 }
 
-/// One loop's row of `daemon_loops`.
+/// One loop's row of `daemon_unit_loops`: a loop kind for one product (the root repository when there are no products).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoopRow {
     pub kind: String,
+    pub product: String,
     pub last_run_ended: Option<i64>,
     pub last_outcome: Option<String>,
     pub last_sweep: Option<i64>,
@@ -29,6 +30,8 @@ pub struct LoopRow {
 pub struct WakeRow {
     pub kind: String,
     pub project: Option<String>,
+    /// The product whose loop it wakes; `None` for a row written before the column existed.
+    pub product: Option<String>,
     pub issue: Option<String>,
     pub reason: String,
     pub not_before: i64,
@@ -61,12 +64,20 @@ impl Reader {
         })
     }
 
-    /// Every loop the daemon has a row for, by name.
+    /// Every loop and product the daemon has a row for, by loop name then product.
     pub fn daemon_loops(&self) -> Result<Vec<LoopRow>, ReadError> {
         self.read(|db| {
-            let mut stmt = db.prepare("SELECT kind, last_run_ended, last_outcome, last_sweep, backoff_until FROM daemon_loops ORDER BY kind")?;
+            let mut stmt =
+                db.prepare("SELECT kind, product, last_run_ended, last_outcome, last_sweep, backoff_until FROM daemon_unit_loops ORDER BY kind, product")?;
             let rows = stmt.query_map([], |r| {
-                Ok(LoopRow { kind: r.get(0)?, last_run_ended: r.get(1)?, last_outcome: r.get(2)?, last_sweep: r.get(3)?, backoff_until: r.get(4)? })
+                Ok(LoopRow {
+                    kind: r.get(0)?,
+                    product: r.get(1)?,
+                    last_run_ended: r.get(2)?,
+                    last_outcome: r.get(3)?,
+                    last_sweep: r.get(4)?,
+                    backoff_until: r.get(5)?,
+                })
             })?;
             rows.collect()
         })
@@ -76,10 +87,19 @@ impl Reader {
     pub fn pending_wakeups(&self, limit: usize) -> Result<Vec<WakeRow>, ReadError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.read(|db| {
-            let mut stmt =
-                db.prepare("SELECT kind, project, issue, reason, not_before, taken_at FROM wakeups WHERE done_at IS NULL ORDER BY not_before, id LIMIT ?1")?;
+            let mut stmt = db.prepare(
+                "SELECT kind, project, product, issue, reason, not_before, taken_at FROM wakeups WHERE done_at IS NULL ORDER BY not_before, id LIMIT ?1",
+            )?;
             let rows = stmt.query_map(params![limit], |r| {
-                Ok(WakeRow { kind: r.get(0)?, project: r.get(1)?, issue: r.get(2)?, reason: r.get(3)?, not_before: r.get(4)?, taken_at: r.get(5)? })
+                Ok(WakeRow {
+                    kind: r.get(0)?,
+                    project: r.get(1)?,
+                    product: r.get(2)?,
+                    issue: r.get(3)?,
+                    reason: r.get(4)?,
+                    not_before: r.get(5)?,
+                    taken_at: r.get(6)?,
+                })
             })?;
             rows.collect()
         })
@@ -109,6 +129,19 @@ mod tests {
         assert!(reader.daemon_loops().unwrap().is_empty());
         assert!(reader.pending_wakeups(10).unwrap().is_empty());
         assert!(reader.hook_sources().unwrap().is_empty());
+    }
+
+    #[test]
+    fn pending_wakeups_carry_their_product() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        db.execute_batch(
+            "INSERT INTO wakeups (kind, product, reason, queued_at, not_before) VALUES ('merge', 'alpha', 'sweep', 1, 5);
+             INSERT INTO wakeups (kind, reason, queued_at, not_before) VALUES ('merge', 'sweep', 1, 6);",
+        )
+        .unwrap();
+        let got: Vec<_> = Reader::open(&dir.db()).pending_wakeups(10).unwrap().into_iter().map(|w| w.product).collect();
+        assert_eq!(got, [Some("alpha".to_string()), None], "a row written before the column existed has no product");
     }
 
     #[test]

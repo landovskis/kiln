@@ -231,23 +231,29 @@ Every loop has the same safety rails:
 
 - It refuses to run unless its section of `kiln.toml` says `enabled = true`.
 - A dry run (`--dry-run`) writes nothing, takes no lock and runs no station.
-- A lock file beside the database (for example `merge.lock`) keeps two passes of the same loop apart.
+- A lock file beside the database, `<kind>-<product>.lock` (for example `merge-cityloom.lock`; the product's name as a file
+  name), keeps two passes of the same loop for the same unit apart. A unit is a product, or the root repository when
+  `kiln.toml` lists no products.
 - Every live pass writes a row to a pass table.
 
 ### The daemon
 
 `kiln-runtime` is one process with three parts:
 
-- A **queue of wake-ups**.
-- A **sweep** that runs every enabled loop on a timer (every 600 s by default).
+- A **queue of wake-ups**, each naming its product.
+- A **sweep** that runs every enabled loop for every product on a timer (every 600 s by default).
+- A **worker** for each enabled loop and unit (a product, or the root repository when there are no products), so a slow
+  product's pass does not hold up another product's pass of the same loop.
 - An optional **webhook receiver** on 127.0.0.1, which turns code host and tracker events into wake-ups. It is reached
   from outside through a Cloudflare tunnel.
 
 The sweep alone is enough to keep work moving, so the webhooks only make the line faster. The daemon handles failure as
 follows:
 
-- A pass that panics is recorded, and that loop backs off: 60 s at first, doubling to 10 minutes.
-- A pass that runs past its deadline makes the daemon exit with code 70, and launchd restarts it.
+- A pass that panics is recorded, and that product's loop backs off: 60 s at first, doubling to 10 minutes. Other
+  products' runs of the loop go on.
+- A pass that runs past its deadline makes the daemon exit with code 70, and launchd restarts it. That stops every
+  product's runs; the timeout is recorded against that product's loop alone, so only it is backed off afterwards.
 - SIGTERM lets a running pass finish for `grace_secs`, then interrupts it.
 
 After a live loop run, the daemon records where every work item is (a shadow pass), at most every five minutes for each
@@ -266,7 +272,7 @@ Kiln stores everything in one SQLite file at `db_path`. The tables are:
 | Measures | `metrics_months` |
 | Stations | `station_runs`, `station_attempts` |
 | Runs | `loop_runs`, `task_runs`, `task_rounds`, `gate_runs`, `guard_runs` |
-| Daemon | `wakeups`, `deliveries`, `daemon_loops`, `hook_sources`, `daemon_meta` |
+| Daemon | `wakeups`, `deliveries`, `daemon_unit_loops`, `hook_sources`, `daemon_meta` |
 
 A missing table reads as empty, so the workbench works on an older database.
 
@@ -443,7 +449,7 @@ note, and each step is its own PR with its own tests:
 1. The remaining loops move onto the runner: build (one flow at a time), then merge, intake and ideate.
 2. Flow pipelines replace `LoopKind`. The daemon's keys become phases.
 3. The optional plan phase: a flow may leave the phase out. (Planning has already left the intake loop for a loop of its
-   own: `[plan] enabled`, `plan.lock`; and the workbench's pipeline has its Plan column.)
+   own: `[plan] enabled`, `plan-<product>.lock`; and the workbench's pipeline has its Plan column.)
 4. One merge batch per flow.
 5. Blockers: merge and deploy wait for a work item's blockers, and a cancelled blocker hands the work item back.
 6. Products and repositories worked in parallel.
