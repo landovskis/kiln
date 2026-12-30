@@ -355,6 +355,13 @@ mod tests {
     }
 
     #[test]
+    fn the_start_up_line_says_when_a_unit_has_no_loop() {
+        let one = |unit: &str, run: Vec<LoopKind>| (unit.to_string(), Eligibility { run, skipped: vec![] });
+        let line = running_line(&[one("A", vec![LoopKind::Merge]), one("B", vec![])]);
+        assert_eq!(line, "running 1 loop(s): A (merge), B (no loop); stop it with SIGTERM");
+    }
+
+    #[test]
     fn a_unit_with_no_loaded_repository_keeps_every_loop() {
         let (units, loaded) = two_units(vec![("o/a1", cfg_with(&Sections { implement: false, ..ALL_ON }))]);
         for dry_run in [false, true] {
