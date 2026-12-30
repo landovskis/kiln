@@ -23,6 +23,9 @@ pub struct PlaceConfig {
     /// The feature work item's statuses (`linear.states.ideating` and the four after it); `None` while `[feature]` is not
     /// configured, and then no work item is placed by a feature status.
     pub feature: Option<FeatureStates>,
+    /// `linear.states.bugReview`: the state a bug an exploratory run found waits in for a person to judge; `None` while
+    /// `[explore]` is not configured.
+    pub bug_review: Option<String>,
 }
 
 /// The names of the five statuses a feature work item moves through.
@@ -47,6 +50,8 @@ pub enum Place {
     WaitingForPerson,
     /// The plan is posted and waits for a person to approve it (the `plan_review` state).
     AwaitPlanApproval,
+    /// A bug an exploratory run found, waiting in the `bug_review` state for a person to judge it.
+    BugReview,
     /// A feature work item in its `ideating` status: Kiln asks, writes or reviews.
     FeatureIdeating,
     /// A feature work item in `needs_answers`: a person answers the questions.
@@ -116,6 +121,9 @@ pub fn place(f: &IssueFacts, cfg: &PlaceConfig, trust: &Trust) -> Placement {
     }
     if cfg.handed_back.as_ref() == Some(&f.state) {
         return placed(Place::WaitingForPerson, Loop::None);
+    }
+    if cfg.bug_review.as_ref() == Some(&f.state) {
+        return placed(Place::BugReview, Loop::None);
     }
 
     // 2b. A feature work item is placed by its status, and one that carries a `request` record never reaches the build steps:
@@ -299,6 +307,7 @@ mod tests {
             plan_review: None,
             handed_back: None,
             feature: None,
+            bug_review: None,
         }
     }
 
@@ -344,6 +353,21 @@ mod tests {
     fn unset_statuses_leave_places_as_they_were() {
         assert_eq!(at(&facts("Plan Review")), p(Place::Unplaced, Loop::None));
         assert_eq!(at(&facts("Handed Back")), p(Place::Unplaced, Loop::None));
+    }
+
+    #[test]
+    fn an_item_in_bug_review_waits_for_a_person() {
+        let cfg = PlaceConfig { bug_review: Some("Bug review".into()), ..cfg_with_statuses() };
+        assert_eq!(place(&facts("Bug review"), &cfg, &trust()), p(Place::BugReview, Loop::None));
+        // A wait label still comes first, as for every other waiting status.
+        let mut f = facts("Bug review");
+        f.labels = vec!["blocked".into()];
+        assert_eq!(place(&f, &cfg, &trust()), p(Place::WaitingForPerson, Loop::None));
+    }
+
+    #[test]
+    fn bug_review_needs_the_status_configured() {
+        assert_eq!(at_with_statuses(&facts("Bug review")), p(Place::Unplaced, Loop::None));
     }
 
     fn feature_states() -> FeatureStates {

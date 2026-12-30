@@ -676,6 +676,7 @@ mod tests {
                 spec_approved: "Spec approved".into(),
                 in_delivery: "In delivery".into(),
             }),
+            bug_review: Some("Bug review".into()),
         }
     }
 

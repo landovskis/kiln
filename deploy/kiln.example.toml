@@ -177,6 +177,30 @@ paused = false
 # below Linear's comment limit.
 # max_record_chars = 30000
 
+# The exploratory loop. Optional: the daemon runs it only when enabled is true here. Once a day it tries a sandbox build of
+# main the way a user would, and files each bug that reproduces twice and is not already known in the Bug review state, where
+# a person judges it. Every key but `enabled` has a default (every limit is 1 or more); unknown keys are refused.
+# Needs `linear.states.bugReview` (for example "Bug review") in the factory's config.json, a status that differs from every
+# other one, the labels `linear.labels.exploratoryRun` and `linear.labels.bug`, and a [notify] section, since every bug
+# waits for a person. It runs stations, so it needs [runner] and [sandbox] too. See docs/guide/loops/explore.md.
+# [explore]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+# A run is due when none was started in this many hours. Default 24.
+# interval_hours = 24
+# The most turns and the most minutes of wall clock the explore station may take. Defaults 60 and 30.
+# max_turns = 60
+# max_minutes = 30
+# The most minutes the crawl may take. Default 10.
+# crawl_minutes = 10
+# The most candidate bugs one run takes from the station, and the most bugs it files. Defaults 10 and 5.
+# max_candidates = 10
+# max_bugs = 5
+# Runs that fail in a row before the loop pauses itself until a person comments resume on the latest run item. Default 3.
+# max_failed_runs = 3
+# The most known bug items a run reads; with more, no run starts. Default 300.
+# known_items_max = 300
+
 # The merge loop. Optional, and every key has a default: the daemon runs it only when
 # enabled is true here.
 # [merge]
@@ -326,6 +350,7 @@ paused = false
 # deadline_implement_secs = 7200
 # deadline_ideate_secs = 3600
 # deadline_feature_secs = 3600
+# deadline_explore_secs = 7200
 
 # The webhook receiver. Optional: leave it out and the daemon runs on its sweep alone. It always listens on 127.0.0.1 (there is
 # no listen setting); a tunnel carries public_host to it. The two secret files hold the webhook secrets, each in a file with

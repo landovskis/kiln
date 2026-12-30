@@ -1,5 +1,6 @@
 //! The deploy and merge loops as plain functions the daemon calls. Output goes to the writers given.
 
+pub(crate) mod explore;
 pub(crate) mod feature;
 pub(crate) mod ideate;
 pub(crate) mod work;
