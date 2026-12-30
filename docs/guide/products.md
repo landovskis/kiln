@@ -65,7 +65,8 @@ site = "https://site.example.com"
 - A repository may name its Sonar project with `sonar_project_key`, and `sonar_pull_requests`, on its
   `[[products.repos]]` entry. They take the place of `[implement.sonar] project_key` and `pull_requests` for that
   repository, and need that table. Without them the table's values apply. The station prompts are not told the key: one
-  that names a Sonar project, as CityLoom's `agents/merge.md` does, must be edited in that repository's factory folder.
+  that names a Sonar project, as the shared `merge.md` does, must be replaced in that repository's factory folder
+  (`agents/merge.md`).
 - The rest of `[runner]`, the sandbox settings and Sonar's `base_url` and `token_file` are one for all repositories.
 - A loop runs for a product only when at least one of the product's repositories could run it: a repository's own settings can
   rule out a loop there. The daemon says at start-up which loops it runs for each product, and why it leaves one out. A product

@@ -12,8 +12,8 @@ cancelling it: a cancelled proposal stays in the duplicate check, so the loop do
 - `[ideate]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off), `max_open` (default 5: the
   most issues open in `Proposed` at once, so the loop stops when nobody reads them) and `interval_hours` (default 24:
   the daemon's least time between a product's passes). Unknown keys are refused.
-- The station's prompt is `<factory_dir>/agents/ideate.md`; `factory/cityloom` carries a copy of
-  `deploy/ideate.agent.example.md`. The loop refuses without it.
+- The station's [prompt](../../reference/factory-config.md#station-prompts) is `ideate.md`; `crates/kiln-runtime/factory/agents` carries
+  a copy of `deploy/ideate.agent.example.md`. The loop refuses without it.
 - The daemon runs it only when `[ideate] enabled = true`, `linear.proposed` is set and names a state of the team, the
   agent file exists, and the `[runner]` and `[sandbox]` sections are there and a sandbox passes the self-check. A dry run
   needs neither `enabled` nor the agent file: it reads Linear, writes nothing, takes no lock and runs no station, and

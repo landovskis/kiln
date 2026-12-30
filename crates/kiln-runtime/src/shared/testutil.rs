@@ -40,6 +40,7 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
     Config {
         repo: "o/r".to_string(),
         factory_dir: PathBuf::from("/f"),
+        agents_dir: None,
         allowed_authors: vec![],
         place: PlaceConfig {
             intake: "Todo".to_string(),
@@ -251,7 +252,12 @@ pub fn factory_of(root: &Path) -> PathBuf {
 
 /// The factory folder this repository commits for CityLoom.
 pub fn committed_factory() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/cityloom")).unwrap()
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("factory/cityloom")).unwrap()
+}
+
+/// The station prompts this repository commits for every product.
+pub fn committed_agents() -> PathBuf {
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("factory/agents")).unwrap()
 }
 
 /// A cityloom checkout (its `web/`, `website/` and `.claude/skills`), named by `CITYLOOM_ROOT`; `None` skips the tests that read

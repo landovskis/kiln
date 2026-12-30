@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 FACTORY = Path(__file__).resolve().parent.parent
-AGENTS = sorted((FACTORY / "agents").glob("*.md"))
+# Shared by every product, beside CityLoom's own factory folder.
+PROMPTS = FACTORY.parent / "agents"
+AGENTS = sorted(PROMPTS.glob("*.md"))
 CAPTURE = FACTORY / "scripts" / "capture-app.sh"
 
 # Cargo, the old factory folder and server crate, the tests flow's section, and a command no station can finish: the
@@ -33,26 +35,26 @@ def test_a_prompt_names_nothing_that_is_gone(path: Path) -> None:
 
 @pytest.mark.parametrize("name", ["planner.md", "test-writer.md", "implement.md", "resolve.md", "merge.md"])
 def test_a_crate_change_is_a_persons(name: str) -> None:
-    text = (FACTORY / "agents" / name).read_text(encoding="utf-8")
+    text = (PROMPTS / name).read_text(encoding="utf-8")
     assert "third_party/crates.MODULE.bazel" in text
     assert re.search(r"third-party crate.{0,160}?\ba person\b", text), "the prompt says who makes a crate change"
 
 
 @pytest.mark.parametrize("name", ["planner.md", "test-writer.md", "implement.md"])
 def test_what_the_import_cannot_change_in_a_build_file_is_a_persons(name: str) -> None:
-    text = (FACTORY / "agents" / name).read_text(encoding="utf-8")
+    text = (PROMPTS / name).read_text(encoding="utf-8")
     for limit in ("one entry per line", "`replaced = {}`", "`data`"):
         assert limit in text, limit
 
 
 def test_the_merge_station_is_told_of_the_mode_kiln_gives_it() -> None:
-    text = (FACTORY / "agents" / "merge.md").read_text(encoding="utf-8")
+    text = (PROMPTS / "merge.md").read_text(encoding="utf-8")
     assert "`Mode: kiln`" in text
     assert "treadle" not in text.lower()
 
 
 def test_the_merge_station_commits_nothing_where_its_final_tests_cannot_run() -> None:
-    text = (FACTORY / "agents" / "merge.md").read_text(encoding="utf-8")
+    text = (PROMPTS / "merge.md").read_text(encoding="utf-8")
     kiln = text[text.index("## Kiln mode") : text.index("## What you are given")]
     rule = "cannot run (as opposed to a test that fails), reply `stop` and commit nothing"
     assert rule in kiln

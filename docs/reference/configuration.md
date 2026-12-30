@@ -15,6 +15,7 @@ A problem in a loop's section stops that loop, not the rest of the file. These s
 | `db_path` | yes | Kiln's SQLite database; its folder is created. |
 | `tracker_token_file` | yes | The Linear API key, in a file with mode 0600. Old name: `linear_token_file`. |
 | `factory_dir` | without `[workspace]` | The [factory folder](factory-config.md): absolute, outside every checkout, with no symbolic links. |
+| `agents_dir` | no | The [station prompts](factory-config.md#station-prompts) every repository shares: absolute, outside every checkout, with no symbolic links. |
 
 At least one `[[projects]]` or `[[products]]` entry is also required.
 

@@ -457,6 +457,28 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_the_factory_folder_lacks_is_the_shared_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut config, root) = setup(tmp.path(), true);
+        let shared = tmp.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::rename(config.factory_dir.join("agents/test-writer.md"), shared.join("test-writer.md")).unwrap();
+        config.agents_dir = Some(shared);
+        let (_dir, store) = new_store();
+        let fake = Fake::answering(done(stream("null", "[]", false, "ok")));
+        let runner = cfg();
+        let text = issue();
+        let work = PathBuf::from("/work/clm-12");
+        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
+        let clock = || 100;
+        let stations =
+            ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, warm: &OneImage, store: &store, now: &clock, secrets: &[] };
+        stations.red(&brief, None);
+        let sent = |c: &Call| matches!(c, Call::Exec { argv, .. } if argv.join(" ").contains("Write the red tests."));
+        assert!(fake.calls().iter().any(sent), "{:?}", fake.calls());
+    }
+
+    #[test]
     fn a_timeout_is_a_wasted_run_and_claudes_own_error_a_failed_one() {
         let (ran, _) = run_red_on(Fake::answering(Err(SandboxError::TimedOut)), true);
         assert!(matches!(&ran, Reply::Wasted(why) if why.contains("timed out")), "{ran:?}");
