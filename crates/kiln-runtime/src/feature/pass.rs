@@ -1,4 +1,4 @@
-//! One feature pass: each feature work item in Spec approved or Ideating gets at most one step, up to
+//! One feature pass: each feature work item in In delivery, Spec approved or Ideating gets at most one step, up to
 //! `[feature] max_per_pass` steps. What the step is comes from `rules`; this file reads the tracker, runs the station and
 //! writes.
 //!
@@ -12,6 +12,13 @@
 //! `task` record, the `breakdown` record, the move of any task that already waits in Plan Review back to the working state,
 //! and the move to In delivery. A task is found again by its title and its relation to the item, so a pass killed halfway
 //! files each once.
+//!
+//! In delivery: once every task is closed the item is moved to Done, or to Canceled when none was done; one with an open task
+//! is left alone and listed.
+//!
+//! A step that fails is counted (`failures`); after [`MAX_FAILED_STEPS`](crate::feature::failures::MAX_FAILED_STEPS) in a row
+//! the item is handed back with the last cause, so none takes a turn of every pass for good. A comment after a breakdown's
+//! draft does not stop its tasks from being filed: a person stops that by moving the item.
 //!
 //! A draft is not posted when a trusted comment was made while the station wrote it: the next pass writes it again with that
 //! comment. What a station reads has the comments redacted and cut ([`text::COMMENT_MAX_CHARS`]), and an item whose block is
@@ -134,7 +141,8 @@ pub(crate) fn feature_once(env: &FeatureEnv) -> FeatureReport {
     report
 }
 
-fn settings(cfg: &Config) -> Result<(&FeatureConfig, &FeatureStates), String> {
+/// The loop's settings and statuses, or why it may not run.
+pub(crate) fn settings(cfg: &Config) -> Result<(&FeatureConfig, &FeatureStates), String> {
     let feature = cfg.feature().map_err(|problems| format!("the [feature] section has problems: {}", problems.join("; ")))?;
     if !feature.enabled {
         return Err("[feature] enabled is not true".to_string());
@@ -3578,5 +3586,19 @@ mod tests {
         assert!(with(whole.chars().count()).contains(text::CUT_NOTE));
         let without = with(whole.chars().count() - 1);
         assert!(!without.contains("A comment on this item") && without.contains("move this item to Ideating"), "{without}");
+    }
+
+    #[test]
+    fn a_cut_note_left_out_for_want_of_room_is_in_the_next_record_that_has_it() {
+        let max = text::prd_record(1, &"d".repeat(3000)).chars().count();
+        let rig = Rig::with(FeatureConfig { max_record_chars: max, ..feature_cfg() });
+        let w = ready(&rig);
+        w.comment_by("CLM-1", ADA, &"y".repeat(text::COMMENT_MAX_CHARS + 1));
+        rig.answer(document(&"d".repeat(3000)));
+        rig.step(&w);
+        assert!(!w.bodies("CLM-1").pop().unwrap().contains(text::CUT_NOTE));
+        rig.review(finds("No goal."));
+        rig.step(&w);
+        assert!(w.bodies("CLM-1").pop().unwrap().contains(text::CUT_NOTE));
     }
 }

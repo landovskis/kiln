@@ -67,7 +67,7 @@ impl Drop for InFlightGuard {
 }
 
 /// One slot per loop kind (see [`slot`]), set while that loop runs.
-pub type Slots = Arc<Mutex<[Option<Running>; 6]>>;
+pub type Slots = Arc<Mutex<[Option<Running>; 7]>>;
 
 /// The slot of a loop kind.
 pub fn slot(kind: LoopKind) -> usize {
@@ -78,11 +78,12 @@ pub fn slot(kind: LoopKind) -> usize {
         LoopKind::Implement => 3,
         LoopKind::Ideate => 4,
         LoopKind::Plan => 5,
+        LoopKind::Feature => 6,
     }
 }
 
 pub fn new_slots() -> Slots {
-    Arc::new(Mutex::new([None; 6]))
+    Arc::new(Mutex::new([None; 7]))
 }
 
 /// Wakes idle workers: the receiver and the scheduler `notify`, workers `wait_since` (with a timeout as the
@@ -385,7 +386,7 @@ mod tests {
         });
         step(&s, &r, LoopKind::Intake, 50, &slots);
         assert_eq!(*lock(&seen), Some(Some(Running { kind: LoopKind::Intake, started: 50, started_mono: 7 })));
-        assert_eq!(*lock(&slots), [None; 6]);
+        assert_eq!(*lock(&slots), [None; 7]);
     }
 
     #[test]
@@ -399,7 +400,7 @@ mod tests {
         assert_eq!(step(&s, &r, LoopKind::Merge, 100, &slots), Ran::Panicked);
         let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
         assert_eq!((st.consecutive_panics, st.last_outcome.as_deref(), st.backoff_until), (1, Some("panic"), Some(160)));
-        assert_eq!(*lock(&slots), [None; 6], "a panic clears the slot");
+        assert_eq!(*lock(&slots), [None; 7], "a panic clears the slot");
         assert!(!queued(&s, LoopKind::Merge, 10_000), "the panicked row is not requeued");
 
         assert_eq!(step(&s, &r, LoopKind::Deploy, 100, &slots), Ran::Done);

@@ -316,25 +316,34 @@ pub fn run_metrics(args: &LoopArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     };
     let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
-    let settings = Settings {
-        team: &cfg.linear_team,
-        cfg: MetricsCfg {
-            done: cfg.done_state.clone(),
-            in_review: cfg.place.review.clone(),
-            plan_review: cfg.place.plan_review.clone(),
-            handed_back: cfg.place.handed_back.clone(),
-            feature_waits: cfg.place.feature.as_ref().map(|f| vec![f.needs_answers.clone(), f.spec_review.clone()]).unwrap_or_default(),
-            wait_labels: cfg.place.wait_labels.clone(),
-        },
-        bug_label: cfg.bug_label.as_deref(),
-        trust: &trust,
-    };
+    let settings = Settings { team: &cfg.linear_team, cfg: figures_cfg(&cfg), bug_label: cfg.bug_label.as_deref(), trust: &trust };
     let now_s = crate::notify::system_ms() / 1000;
     execute(&Sources { facts: &linear, history: &linear, reader: &linear }, &settings, &mut store, &cfg.repo, now_s, out, err)
 }
 
+/// The names the figures need, from the configuration.
+fn figures_cfg(cfg: &crate::config::Config) -> MetricsCfg {
+    let place = &cfg.place;
+    MetricsCfg {
+        done: cfg.done_state.clone(),
+        in_review: place.review.clone(),
+        plan_review: place.plan_review.clone(),
+        handed_back: place.handed_back.clone(),
+        feature_waits: place.feature.as_ref().map(|f| vec![f.needs_answers.clone(), f.spec_review.clone()]).unwrap_or_default(),
+        wait_labels: place.wait_labels.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_figures_are_told_the_two_statuses_a_feature_request_waits_in() {
+        let mut cfg = crate::shared::testutil::config(vec![]);
+        assert!(super::figures_cfg(&cfg).feature_waits.is_empty(), "no feature loop");
+        crate::loops::feature::testkit::statuses(&mut cfg);
+        assert_eq!(super::figures_cfg(&cfg).feature_waits, ["Needs answers", "Spec review"]);
+    }
+
     #[test]
     fn a_hand_back_over_the_budget_is_grouped_under_the_reason_budget() {
         let text = crate::sandbox::runner::budget_hand_back("REFUSED budget: CLM-7 has spent 1200 tokens, and its cap is 1000", "writer").unwrap();

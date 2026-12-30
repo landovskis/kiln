@@ -1,7 +1,6 @@
 mod config;
 mod daemon;
 mod deploy;
-#[cfg_attr(not(test), expect(dead_code, reason = "the feature loop (a later task) is its first caller; the compiler then fails this expectation: remove it"))]
 mod feature;
 mod gates;
 mod git;

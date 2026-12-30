@@ -86,7 +86,7 @@ pub fn run_plan_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Wr
 /// answer `Ok { changed: false }` without a pass, a line or a refusal. A repository that no product lists (and any run
 /// without products) is the repository of its own pass, as it always was. `load` reads one clone's configuration; a
 /// clone that cannot be prepared never reaches `pass`, so a secondary never takes the primary's place.
-fn intake_in_primary(
+pub(super) fn intake_in_primary(
     args: &LoopArgs,
     shell: &dyn crate::shared::shell::Shell,
     err: &mut dyn Write,

@@ -51,7 +51,8 @@ impl FailureLog for Store {
     }
 }
 
-/// Stands in for the log in a dry run, which neither reads nor writes it, and in the tests.
+/// Stands in for the log in the tests.
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct InMemory {
     pub items: std::cell::RefCell<std::collections::BTreeMap<String, FailedSteps>>,
@@ -61,6 +62,7 @@ pub(crate) struct InMemory {
     pub read_only: std::cell::Cell<bool>,
 }
 
+#[cfg(test)]
 impl InMemory {
     fn writable(&self) -> Result<(), String> {
         self.usable()?;
@@ -71,6 +73,7 @@ impl InMemory {
     }
 }
 
+#[cfg(test)]
 impl FailureLog for InMemory {
     fn failed_steps(&self, item: &str) -> Result<Option<FailedSteps>, String> {
         self.usable()?;

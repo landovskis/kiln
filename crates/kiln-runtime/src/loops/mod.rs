@@ -1,5 +1,6 @@
 //! The deploy and merge loops as plain functions the daemon calls. Output goes to the writers given.
 
+pub(crate) mod feature;
 pub(crate) mod ideate;
 pub(crate) mod work;
 
@@ -59,6 +60,12 @@ pub(crate) fn merge_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
         Ok(_) => Err("the pass is refused: [merge] enabled is not true in the configuration".to_string()),
         Err(problems) => Err(format!("the pass is refused: the [merge] section has problems: {}", problems.join("; "))),
     }
+}
+
+/// The Linear client of a loop that files work items (the deploy loop's fixes, the feature loop's tasks): it looks for those
+/// it filed in the state they are filed in too, or one cut short would be filed twice.
+pub(crate) fn filing_client(cfg: &Config, url: &str, token: SecretString) -> linear::LinearClient {
+    linear::LinearClient::new(url.to_string(), token).with_repo(cfg.repo.clone()).with_fix_state(cfg.place.intake.clone())
 }
 
 /// The merge loop's lock sits beside the database, next to the intake loop's.
@@ -449,7 +456,7 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     };
     let site_url = deploy_site(&cfg)?;
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
-    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone()).with_fix_state(cfg.place.intake.clone());
+    let linear = filing_client(&cfg, linear::LINEAR_URL, token);
     // A dry run takes no lock and opens no database. A live pass takes the lock first, then opens the database, then
     // checks that its key may write.
     let (_lock, store) = if dry_run {

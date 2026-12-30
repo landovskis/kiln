@@ -479,6 +479,9 @@ mod tests {
 
     impl Notifier for Fake {
         fn assign_if_unassigned(&self, id: &str, email: &str) -> Result<Assignee, SourceError> {
+            if self.fails == Some("assign") {
+                return Err(SourceError::Status(500));
+            }
             self.calls.borrow_mut().push(format!("assign {id} {email}"));
             Ok(self.assignee.clone())
         }
@@ -874,5 +877,23 @@ mod tests {
         assert_eq!(run(&fake, &cfg(None), 5 * H, remind_in_sweep), ["notify: reminded CLM-1 (Needs answers)"]);
         let fake = Fake { creator: None, ..waiting("Needs answers", vec![]) };
         assert_eq!(run(&fake, &cfg(None), 5 * H, remind_in_sweep), ["notify: handed back CLM-1 (Needs answers): no person configured"]);
+    }
+
+    #[test]
+    fn a_wait_that_could_not_be_told_is_an_error_and_is_tried_again() {
+        let fake = Fake { fails: Some("assign"), ..waiting("Needs answers", vec![]) };
+        for _ in 0..2 {
+            let report = run(&fake, &cfg(Some("ada@example.com")), 5 * H, remind_once);
+            assert!(report.reminded.is_empty() && report.errors[0].starts_with("CLM-1: "), "{report:?}");
+        }
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_wait_that_was_told_of_is_not_handed_back_when_nobody_is_left_to_remind() {
+        let told = said(H, "bot", wait_text(Gate::Spec));
+        let fake = Fake { creator: None, ..waiting("Spec review", vec![told]) };
+        let report = run(&fake, &cfg(None), 5 * H, remind_once);
+        assert!(fake.calls().is_empty() && report.skipped == ["CLM-1: no person configured for Spec review"], "{report:?}");
     }
 }

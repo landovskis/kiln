@@ -14,11 +14,15 @@ pub struct Eligibility {
     pub skipped: Vec<(LoopKind, String)>,
 }
 
-/// The loops that may run for `cfg`: the five of the factory, and ideate only when `[ideate] enabled` is true.
+/// The loops that may run for `cfg`: the five of the factory, and ideate and feature only when their sections turn them
+/// on. A `[feature]` with problems counts as on, so that its refusal says what they are.
 fn candidates(cfg: &Config) -> Vec<LoopKind> {
     let mut kinds = vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan];
     if cfg.ideate().is_ok_and(|i| i.enabled) {
         kinds.push(LoopKind::Ideate);
+    }
+    if cfg.feature().map_or_else(|problems| !problems.is_empty(), |f| f.enabled) {
+        kinds.push(LoopKind::Feature);
     }
     kinds
 }
@@ -46,7 +50,7 @@ pub fn eligible_loops(cfg: &Config, dry_run: bool) -> Eligibility {
 pub fn eligible_loops_all(roots: &[(PathBuf, Config)], dry_run: bool) -> Eligibility {
     let all: Vec<Eligibility> = roots.iter().map(|(_, cfg)| eligible_loops(cfg, dry_run)).collect();
     let mut out = Eligibility { run: Vec::new(), skipped: Vec::new() };
-    for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan, LoopKind::Ideate] {
+    for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan, LoopKind::Ideate, LoopKind::Feature] {
         if all.iter().any(|e| e.run.contains(&kind)) {
             out.run.push(kind);
         } else if let Some((_, reason)) = all.first().and_then(|e| e.skipped.iter().find(|(k, _)| *k == kind)) {
@@ -66,6 +70,7 @@ fn refusal(kind: LoopKind, cfg: &Config) -> Result<(), String> {
         LoopKind::Plan => crate::plan_refusal(cfg, false),
         LoopKind::Implement => crate::implement::cmd::implement_refusal(cfg, false),
         LoopKind::Ideate => crate::loops::ideate::ideate_refusal(cfg, false),
+        LoopKind::Feature => crate::loops::feature::feature_refusal(cfg),
     }
 }
 
@@ -78,6 +83,7 @@ pub fn loop_lock_path(kind: LoopKind, db_path: &Path) -> PathBuf {
         LoopKind::Plan => crate::plan_lock_path(db_path),
         LoopKind::Implement => lock::implement_lock_path(db_path),
         LoopKind::Ideate => crate::loops::ideate::ideate_lock_path(db_path),
+        LoopKind::Feature => crate::loops::feature::feature_lock_path(db_path),
     }
 }
 
@@ -203,6 +209,38 @@ mod tests {
         let all = eligible_loops(&ideate_on(true), true);
         assert_eq!(all.run.last(), Some(&LoopKind::Ideate));
         assert_eq!(loop_lock_path(LoopKind::Ideate, Path::new("/v/db")), PathBuf::from("/v/ideate.lock"));
+    }
+
+    fn feature_on(enabled: bool) -> Config {
+        let mut cfg = cfg_with(&ALL_ON);
+        cfg.feature = Ok(crate::loops::feature::testkit::settings(enabled));
+        crate::loops::feature::testkit::statuses(&mut cfg);
+        cfg
+    }
+
+    #[test]
+    fn the_daemon_runs_the_feature_loop_only_when_enabled() {
+        for dry_run in [false, true] {
+            let off = eligible_loops(&feature_on(false), dry_run);
+            assert!(!off.run.contains(&LoopKind::Feature) && off.skipped.is_empty(), "{off:?}");
+            assert_eq!(eligible_loops(&feature_on(true), dry_run).run.last(), Some(&LoopKind::Feature));
+            let all = [(PathBuf::from("/a"), feature_on(false)), (PathBuf::from("/b"), feature_on(true))];
+            assert_eq!(eligible_loops_all(&all, dry_run).run.last(), Some(&LoopKind::Feature), "one repository is enough");
+        }
+        assert_eq!(loop_lock_path(LoopKind::Feature, Path::new("/v/db")), PathBuf::from("/v/feature.lock"));
+    }
+
+    #[test]
+    fn a_feature_loop_that_is_on_and_cannot_run_is_skipped_with_the_reason() {
+        let mut cfg = feature_on(true);
+        cfg.place.feature = None;
+        let got = eligible_loops(&cfg, false);
+        assert!(!got.run.contains(&LoopKind::Feature));
+        assert!(got.skipped.iter().any(|(k, why)| *k == LoopKind::Feature && why.contains("statuses")), "{got:?}");
+        // A section with a mistake in it is told of too: whether it is on cannot be read.
+        cfg.feature = Err(vec!["feature.max_task is not a setting".into()]);
+        let got = eligible_loops(&cfg, false);
+        assert!(got.skipped.iter().any(|(k, why)| *k == LoopKind::Feature && why.contains("max_task")), "{got:?}");
     }
 
     #[test]
