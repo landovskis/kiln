@@ -1,7 +1,19 @@
 //! The units the daemon runs a worker for: one per product, or the one repository when no product is configured.
 
-use crate::config::Config;
 use std::path::PathBuf;
+
+use kiln_core::wake::LoopKind;
+
+use crate::config::Config;
+
+/// A loop and the name of the unit it runs for: one worker, one sweep and one pass lock.
+pub type UnitLoop = (LoopKind, String);
+
+/// Every loop of `kinds` for every unit of `units`.
+#[cfg(test)]
+pub fn every_loop<S: AsRef<str>>(kinds: &[LoopKind], units: &[S]) -> Vec<UnitLoop> {
+    kinds.iter().flat_map(|&kind| units.iter().map(move |unit| (kind, unit.as_ref().to_string()))).collect()
+}
 
 /// What one worker serves: a product (or the lone repository), its repositories and its Linear projects.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -38,7 +38,7 @@ use sha2::Sha256;
 use crate::config::daemon::{DaemonConfig, HooksConfig};
 use crate::daemon::cmd::{AssembleOpts, Daemon, HooksSetup, assemble};
 use crate::daemon::scheduler::{self, SystemClock};
-use crate::daemon::units::Unit;
+use crate::daemon::units::{Unit, every_loop};
 use crate::daemon::worker::Runner;
 use crate::loops::LoopOutcome;
 use crate::store::Store;
@@ -220,7 +220,7 @@ fn base_opts(
     let (sink, exit_sink) = (lines.clone(), exits.clone());
     AssembleOpts {
         db_path: db,
-        kinds: kinds.to_vec(),
+        loops: every_loop(kinds, &[UNIT]),
         // The one unit the receiver queues for.
         units: vec![UNIT.to_string()],
         // A window of 0: a wake-up is due at once, so a test drains the queue in milliseconds, not seconds.
@@ -501,7 +501,7 @@ fn replay(order: &[usize], mode: &Mode) -> Seen {
     }
     if matches!(mode, Mode::Dropped(_)) {
         let store = Store::open(&rig.db()).unwrap();
-        scheduler::sweep(&store, &ALL, &[UNIT.to_string()], real_now(), Window { delay: 0, cap: 0 }, Reason::Sweep).unwrap();
+        scheduler::sweep(&store, &every_loop(&ALL, &[UNIT]), real_now(), Window { delay: 0, cap: 0 }, Reason::Sweep).unwrap();
         rig.drain(&ALL);
     }
     rig.no_exit();

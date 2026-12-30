@@ -235,6 +235,7 @@ mod tests {
     #[test]
     fn a_clean_stop_waits_for_every_products_run() {
         use crate::config::daemon::DaemonConfig;
+        use crate::daemon::units::every_loop;
         use crate::daemon::worker::{InFlight, Runner, new_slots, spawn_workers};
         use crate::loops::LoopOutcome;
         use crate::store::Store;
@@ -268,11 +269,9 @@ mod tests {
         let (release_b, b) = channel();
         let runner = Arc::new(Held { began: Mutex::new(began_tx), a: Mutex::new(a), b: Mutex::new(b) });
         let (stop, notify, inflight) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()), InFlight::new());
-        let units = ["a".to_string(), "b".to_string()];
         let workers = spawn_workers(
             db,
-            &[LoopKind::Merge],
-            &units,
+            &every_loop(&[LoopKind::Merge], &["a", "b"]),
             runner,
             DaemonConfig::default(),
             notify.clone(),

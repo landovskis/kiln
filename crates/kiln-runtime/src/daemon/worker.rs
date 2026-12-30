@@ -12,6 +12,7 @@ use std::time::Duration;
 use kiln_core::wake::{LoopKind, Wake};
 
 use crate::config::daemon::DaemonConfig;
+use crate::daemon::units::UnitLoop;
 use crate::loops::LoopOutcome;
 use crate::store::loops::Recorded;
 use crate::store::{Store, StoreError};
@@ -199,14 +200,12 @@ pub fn run_one(
 const ERROR_PAUSE: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_secs(1);
 
-/// Starts one worker thread for each distinct pair of a kind in `kinds` and a unit in `units`; a kind or unit not listed
-/// has no worker, so its rows are never taken, and one listed twice still has one, so a product's loop never overlaps
-/// itself. Each worker has its own database connection and runs until `stop` is set.
+/// Starts one worker thread for each distinct loop and unit in `loops`; a pair not listed has no worker, so its rows are
+/// never taken, and one listed twice still has one, so a product's loop never overlaps itself. Each worker has its own database connection and runs until `stop` is set.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_workers(
     db_path: PathBuf,
-    kinds: &[LoopKind],
-    units: &[String],
+    loops: &[UnitLoop],
     runner: Arc<dyn Runner>,
     cfg: DaemonConfig,
     notify: Arc<Notify>,
@@ -216,8 +215,8 @@ pub fn spawn_workers(
     now: fn() -> i64,
     mono: fn() -> u64,
 ) -> Vec<JoinHandle<()>> {
-    let mut distinct: Vec<(LoopKind, &String)> = Vec::new();
-    for pair in kinds.iter().flat_map(|&kind| units.iter().map(move |unit| (kind, unit))) {
+    let mut distinct: Vec<&UnitLoop> = Vec::new();
+    for pair in loops {
         if !distinct.contains(&pair) {
             distinct.push(pair);
         }
@@ -225,7 +224,7 @@ pub fn spawn_workers(
     distinct
         .into_iter()
         .map(|(kind, unit)| {
-            let unit = unit.clone();
+            let (kind, unit) = (*kind, unit.clone());
             let (db_path, runner, cfg, notify, stop, slots, inflight) =
                 (db_path.clone(), runner.clone(), cfg.clone(), notify.clone(), stop.clone(), slots.clone(), inflight.clone());
             std::thread::spawn(move || work(&db_path, kind, &unit, &*runner, &cfg, &notify, &stop, &slots, &inflight, now, mono))
@@ -304,6 +303,7 @@ mod tests {
     use kiln_core::wake::{Reason, Window};
 
     use super::*;
+    use crate::daemon::units::every_loop;
 
     type Script = dyn Fn(LoopKind, &Wake) -> LoopOutcome + Send + Sync;
 
@@ -530,13 +530,11 @@ mod tests {
         }
 
         fn start_units(path: PathBuf, kinds: &[LoopKind], units: &[&str], runner: Arc<dyn Runner>) -> Spawned {
-            let units: Vec<String> = units.iter().map(|u| u.to_string()).collect();
             let slots = new_slots();
             let (stop, notify) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
             let handles = spawn_workers(
                 path,
-                kinds,
-                &units,
+                &every_loop(kinds, units),
                 runner,
                 DaemonConfig::default(),
                 notify.clone(),
@@ -656,8 +654,7 @@ mod tests {
         let (stop, notify) = (Arc::new(AtomicBool::new(true)), Arc::new(Notify::new()));
         let handles = spawn_workers(
             path,
-            &[LoopKind::Merge],
-            &[UNIT.to_string()],
+            &every_loop(&[LoopKind::Merge], &[UNIT]),
             r,
             DaemonConfig::default(),
             notify,
@@ -797,8 +794,7 @@ mod tests {
         let (stop, inflight) = (Arc::new(AtomicBool::new(false)), InFlight::new());
         let handles = spawn_workers(
             path,
-            &[LoopKind::Merge],
-            &[UNIT.to_string()],
+            &every_loop(&[LoopKind::Merge], &[UNIT]),
             Arc::new(fake(|_, _| LoopOutcome::Ok { changed: false })),
             DaemonConfig::default(),
             Arc::new(Notify::new()),

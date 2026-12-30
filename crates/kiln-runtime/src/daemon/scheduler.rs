@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kiln_core::wake::{LoopKind, Reason, Wake, Window, sweep_due, woke_from_sleep};
+use kiln_core::wake::{Reason, Wake, Window, sweep_due, woke_from_sleep};
 
 use crate::config::daemon::DaemonConfig;
+use crate::daemon::units::UnitLoop;
 use crate::daemon::worker::Notify;
 use crate::store::{Store, StoreError};
 
@@ -51,14 +52,11 @@ impl Clock for SystemClock {
     }
 }
 
-/// Queues one whole-loop wake (no project, no issue) for each loop in `loops` and unit in `units`, and records
-/// each sweep's time.
-pub fn sweep(store: &Store, loops: &[LoopKind], units: &[String], now: i64, w: Window, reason: Reason) -> Result<(), StoreError> {
-    for &kind in loops {
-        for unit in units {
-            store.enqueue(Wake { kind, project: None, issue: None, product: unit.clone(), reason }, now, w)?;
-            store.record_sweep(kind, unit, now)?;
-        }
+/// Queues one whole-loop wake (no project, no issue) for each loop and unit in `loops`, and records each sweep's time.
+pub fn sweep(store: &Store, loops: &[UnitLoop], now: i64, w: Window, reason: Reason) -> Result<(), StoreError> {
+    for (kind, unit) in loops {
+        store.enqueue(Wake { kind: *kind, project: None, issue: None, product: unit.clone(), reason }, now, w)?;
+        store.record_sweep(*kind, unit, now)?;
     }
     Ok(())
 }
@@ -73,23 +71,22 @@ const SLEEP_SLACK_SECS: u64 = 60;
 /// Starts the scheduler thread. It has its own database connection and runs until `stop` is set.
 pub fn spawn_scheduler(
     db_path: PathBuf,
-    loops: Vec<LoopKind>,
-    units: Vec<String>,
+    loops: Vec<UnitLoop>,
     cfg: DaemonConfig,
     clock: Arc<dyn Clock>,
     notify: Arc<Notify>,
     stop: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
-    let mut distinct: Vec<LoopKind> = Vec::new();
+    let mut distinct: Vec<UnitLoop> = Vec::new();
     for k in loops {
         if !distinct.contains(&k) {
             distinct.push(k);
         }
     }
-    std::thread::spawn(move || schedule(&db_path, &distinct, &units, &cfg, &*clock, &notify, &stop))
+    std::thread::spawn(move || schedule(&db_path, &distinct, &cfg, &*clock, &notify, &stop))
 }
 
-fn schedule(db_path: &Path, loops: &[LoopKind], units: &[String], cfg: &DaemonConfig, clock: &dyn Clock, notify: &Notify, stop: &AtomicBool) {
+fn schedule(db_path: &Path, loops: &[UnitLoop], cfg: &DaemonConfig, clock: &dyn Clock, notify: &Notify, stop: &AtomicBool) {
     let window = Window { delay: i64::try_from(cfg.merge_window_secs).unwrap_or(i64::MAX), cap: i64::try_from(cfg.merge_window_cap_secs).unwrap_or(i64::MAX) };
     let mut store: Option<Store> = None;
     let mut started = false;
@@ -103,7 +100,7 @@ fn schedule(db_path: &Path, loops: &[LoopKind], units: &[String], cfg: &DaemonCo
             continue;
         };
         let now = clock.now_pair();
-        let result = if started { tick(s, loops, units, cfg, now, prev, window) } else { sweep(s, loops, units, now.0, window, Reason::Start).map(|()| true) };
+        let result = if started { tick(s, loops, cfg, now, prev, window) } else { sweep(s, loops, now.0, window, Reason::Start).map(|()| true) };
         match result {
             Ok(swept) => {
                 started = true;
@@ -122,35 +119,25 @@ fn schedule(db_path: &Path, loops: &[LoopKind], units: &[String], cfg: &DaemonCo
     }
 }
 
-/// Logs a store error (the loops' names and the store's own message, never a wake-up's contents) and rests.
-fn fail(loops: &[LoopKind], e: &StoreError, stop: &AtomicBool) {
-    let names: Vec<&str> = loops.iter().map(|k| k.name()).collect();
+/// Logs a store error (the loops' and their units' names and the store's own message, never a wake-up's contents) and rests.
+fn fail(loops: &[UnitLoop], e: &StoreError, stop: &AtomicBool) {
+    let names: Vec<String> = loops.iter().map(|(kind, unit)| format!("{} ({unit})", kind.name())).collect();
     eprintln!("kiln-runtime daemon: the scheduler hit a store error (loops: {}): {e}", names.join(", "));
     pause(stop, ERROR_PAUSE);
 }
 
 /// One look at the clocks (`now` and `prev` are wall seconds and monotonic milliseconds): a wake from sleep sweeps
-/// every loop for every unit; otherwise each loop and unit whose own sweep is due is swept alone. Whether anything was queued.
-fn tick(
-    store: &Store,
-    loops: &[LoopKind],
-    units: &[String],
-    cfg: &DaemonConfig,
-    now: (i64, u64),
-    prev: (i64, u64),
-    window: Window,
-) -> Result<bool, StoreError> {
+/// every loop of every unit; otherwise each one whose own sweep is due is swept alone. Whether anything was queued.
+fn tick(store: &Store, loops: &[UnitLoop], cfg: &DaemonConfig, now: (i64, u64), prev: (i64, u64), window: Window) -> Result<bool, StoreError> {
     if woke_from_sleep(prev.0, prev.1, now.0, now.1, SLEEP_SLACK_SECS) {
-        sweep(store, loops, units, now.0, window, Reason::Sweep)?;
+        sweep(store, loops, now.0, window, Reason::Sweep)?;
         return Ok(true);
     }
     let mut swept = false;
-    for &kind in loops {
-        for unit in units {
-            if sweep_due(store.last_sweep(kind, unit)?, now.0, cfg.sweep_secs) {
-                sweep(store, &[kind], std::slice::from_ref(unit), now.0, window, Reason::Sweep)?;
-                swept = true;
-            }
+    for one in loops {
+        if sweep_due(store.last_sweep(one.0, &one.1)?, now.0, cfg.sweep_secs) {
+            sweep(store, std::slice::from_ref(one), now.0, window, Reason::Sweep)?;
+            swept = true;
         }
     }
     Ok(swept)
@@ -172,7 +159,10 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::Instant;
 
+    use kiln_core::wake::LoopKind;
+
     use super::*;
+    use crate::daemon::units::every_loop;
     use crate::daemon::worker::{InFlight, Runner, new_slots, spawn_workers};
     use crate::loops::LoopOutcome;
 
@@ -223,10 +213,6 @@ mod tests {
         (dir, path, store)
     }
 
-    fn units(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
-    }
-
     fn cfg() -> DaemonConfig {
         DaemonConfig { merge_window_secs: 0, merge_window_cap_secs: 0, ..DaemonConfig::default() }
     }
@@ -252,7 +238,7 @@ mod tests {
 
         fn start_units(path: &std::path::Path, loops: &[LoopKind], unit_names: &[&str], clock: Arc<dyn Clock>) -> Running {
             let (stop, notify) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
-            let handle = spawn_scheduler(path.to_path_buf(), loops.to_vec(), units(unit_names), cfg(), clock, notify.clone(), stop.clone());
+            let handle = spawn_scheduler(path.to_path_buf(), every_loop(loops, unit_names), cfg(), clock, notify.clone(), stop.clone());
             Running { handle, stop, notify }
         }
 
@@ -265,7 +251,7 @@ mod tests {
     #[test]
     fn sweep_enqueues_one_whole_loop_row_per_eligible_loop() {
         let (_d, _p, s) = open();
-        sweep(&s, &[LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake], &units(&[UNIT]), 100, NOW, Reason::Sweep).unwrap();
+        sweep(&s, &every_loop(&[LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake], &[UNIT]), 100, NOW, Reason::Sweep).unwrap();
         for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake] {
             let (_, wake) = s.take_due(kind, UNIT, 100).unwrap().unwrap_or_else(|| panic!("no row for {}", kind.name()));
             assert_eq!(wake, Wake { kind, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Sweep });
@@ -281,7 +267,7 @@ mod tests {
         let (_d, path, s) = open();
         let loops = [LoopKind::Merge, LoopKind::Intake];
         let (stop, notify) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
-        let handle = spawn_scheduler(path, loops.to_vec(), units(&["a", "b"]), cfg(), FakeClock::new(5000), notify.clone(), stop.clone());
+        let handle = spawn_scheduler(path, every_loop(&loops, &["a", "b"]), cfg(), FakeClock::new(5000), notify.clone(), stop.clone());
         wait_until("the start-up sweep", || notify.epoch() >= 1);
         stop.store(true, Ordering::SeqCst);
         handle.join().unwrap();
@@ -301,7 +287,7 @@ mod tests {
         s.record_sweep(LoopKind::Merge, "a", 1000).unwrap();
         s.record_sweep(LoopKind::Merge, "b", 1650).unwrap();
         // b first: a check that read only the first unit's sweep would find nothing due.
-        let swept = tick(&s, &[LoopKind::Merge], &units(&["b", "a"]), &cfg, (1700, 1000), (1699, 0), NOW).unwrap();
+        let swept = tick(&s, &every_loop(&[LoopKind::Merge], &["b", "a"]), &cfg, (1700, 1000), (1699, 0), NOW).unwrap();
         assert!(swept);
         assert_eq!(s.last_sweep(LoopKind::Merge, "a").unwrap(), Some(1700));
         assert_eq!(s.last_sweep(LoopKind::Merge, "b").unwrap(), Some(1650), "b was swept 50 s ago");
@@ -312,8 +298,8 @@ mod tests {
     #[test]
     fn a_second_sweep_merges_into_the_queued_row() {
         let (_d, _p, s) = open();
-        sweep(&s, &[LoopKind::Intake], &units(&[UNIT]), 100, Window { delay: 3, cap: 30 }, Reason::Start).unwrap();
-        sweep(&s, &[LoopKind::Intake], &units(&[UNIT]), 110, Window { delay: 3, cap: 30 }, Reason::Sweep).unwrap();
+        sweep(&s, &every_loop(&[LoopKind::Intake], &[UNIT]), 100, Window { delay: 3, cap: 30 }, Reason::Start).unwrap();
+        sweep(&s, &every_loop(&[LoopKind::Intake], &[UNIT]), 110, Window { delay: 3, cap: 30 }, Reason::Sweep).unwrap();
         assert!(s.take_due(LoopKind::Intake, UNIT, 1000).unwrap().is_some());
         assert!(s.take_due(LoopKind::Intake, UNIT, 1000).unwrap().is_none(), "no duplicate row");
         assert_eq!(s.last_sweep(LoopKind::Intake, UNIT).unwrap(), Some(110));
@@ -443,8 +429,7 @@ mod tests {
         let (stop, notify) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
         let workers = spawn_workers(
             path.clone(),
-            &loops,
-            &units(&[UNIT]),
+            &every_loop(&loops, &[UNIT]),
             runner.clone(),
             cfg(),
             notify.clone(),
@@ -454,7 +439,7 @@ mod tests {
             real_now,
             crate::daemon::worker::real_mono_ms,
         );
-        let scheduler = spawn_scheduler(path, loops.to_vec(), units(&[UNIT]), cfg(), Arc::new(SystemClock::new()), notify.clone(), stop.clone());
+        let scheduler = spawn_scheduler(path, every_loop(&loops, &[UNIT]), cfg(), Arc::new(SystemClock::new()), notify.clone(), stop.clone());
 
         wait_until("a run of every loop", || runner.0.lock().unwrap().len() >= 3);
         std::thread::sleep(Duration::from_millis(1300)); // a tick or more: no second sweep is due
