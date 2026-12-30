@@ -379,7 +379,13 @@ fn file_step(env: &mut dyn ExploreEnv, run: &RunView, explored: &Explored) -> Re
 /// The identifiers of the bugs the run filed, in the order it filed them, from its own trusted `bug` records.
 fn filed_bugs(env: &dyn ExploreEnv, run: &RunView) -> Vec<String> {
     let bug = |c: &&Comment| env.trusted(&c.author) && parse_record(c).is_some_and(|r| matches!(r.kind, RecordKind::Bug { .. }));
-    run.comments.iter().filter(bug).filter_map(|c| filed_bug_of(&c.body)).collect()
+    let mut ids: Vec<String> = Vec::new();
+    for id in run.comments.iter().filter(bug).filter_map(|c| filed_bug_of(&c.body)) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 fn stats_of(records: &[RecordKind]) -> RunStats {
@@ -1145,6 +1151,15 @@ mod tests {
         let mut fake = Fake { runs: vec![run], ..Fake::default() };
         go(&mut fake);
         assert_eq!(fake.writes, ["tell CLM-7 CLM-61 CLM-62", "post CLM-7 **Factory \u{b7} run finished** finished"]);
+    }
+
+    #[test]
+    fn a_bug_a_run_names_twice_is_told_of_once() {
+        let a = cand("A", 1);
+        let run = deduped_run("CLM-7", std::slice::from_ref(&a), &[reproduced("CLM-7", &a, 0)], &[selected(0, &a)], &[(&a, "CLM-61"), (&a, "CLM-61")]);
+        let mut fake = Fake { runs: vec![run], ..Fake::default() };
+        go(&mut fake);
+        assert_eq!(fake.writes[0], "tell CLM-7 CLM-61");
     }
 
     #[test]

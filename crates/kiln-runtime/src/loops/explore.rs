@@ -67,6 +67,12 @@ pub(crate) fn render(outcome: &PassOutcome) -> (String, LoopOutcome) {
     (format!("Explore: {line}\n"), answer)
 }
 
+/// The project a bug is filed in. The run item has none, and a bug with none is placed by nobody: it goes to the product's first
+/// project that is not paused; with no such project it is filed with none, for a person to place.
+fn bug_project(cfg: &Config) -> String {
+    cfg.projects.iter().find(|p| p.team == cfg.linear_team && !p.paused).map(|p| p.tracker_project_id.clone()).unwrap_or_default()
+}
+
 /// One exploratory pass over every product, against the real Linear and git. `Mode::DryRun` takes no lock and writes nothing.
 pub fn run_explore_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
     crate::git::repos::each_primary(
@@ -103,8 +109,7 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
     let Some(bug_state) = cfg.place.bug_review.as_deref() else {
         return Err("linear.states.bugReview is not configured".to_string());
     };
-    // The run item has no project, and a bug without one is placed by nobody: it goes to the product's first project that is not paused.
-    let bug_project = cfg.projects.iter().find(|p| p.team == cfg.linear_team && !p.paused).map(|p| p.tracker_project_id.clone()).unwrap_or_default();
+    let bug_project = bug_project(cfg);
     // A dry run writes nothing, so it tells nobody.
     let notify = (!dry_run).then(|| crate::notify::live_env(cfg, &trust, &linear)).transpose()?;
     let shell = RealShell { interrupted: crate::sandbox::interrupted };
@@ -280,6 +285,19 @@ mod tests {
         testkit::statuses(&mut cfg);
         cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
         cfg
+    }
+
+    #[test]
+    fn a_bug_goes_to_the_first_project_of_the_team_that_is_not_paused() {
+        use crate::shared::testutil::{project, project_in};
+        let mut c = cfg(true);
+        c.linear_team = "Cityloom".into();
+        c.projects = vec![project_in("other-team", "Tools"), project("paused", true), project("first", false), project("second", false)];
+        assert_eq!(bug_project(&c), "first");
+        c.projects = vec![project_in("other-team", "Tools"), project("paused", true)];
+        assert_eq!(bug_project(&c), "", "none: the bug is left for a person to place");
+        c.projects.clear();
+        assert_eq!(bug_project(&c), "");
     }
 
     #[test]

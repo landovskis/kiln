@@ -81,7 +81,7 @@ pub struct WorkItemFacts {
 }
 
 /// What an exploratory run's trusted records say of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunFacts {
     /// Milliseconds since the Unix epoch of its `run finished` record; `None` while it is open.
     pub finished_at: Option<i64>,
@@ -540,6 +540,17 @@ mod tests {
         assert_eq!((dec.explore.valid, dec.explore.rejected, dec.explore.filed), (1, 1, 3), "{dec:?}");
         let oct = got.iter().find(|m| m.month == "2026-10").unwrap();
         assert_eq!((oct.explore.valid, oct.explore.rejected), (1, 0), "a bug counts in the month it was filed");
+    }
+
+    #[test]
+    fn a_bug_is_the_runs_whichever_item_holds_the_relation() {
+        let mut run = run_item("R-1", 1, 1, 1, 1);
+        run.related_to = vec!["B-1".into()];
+        let mut b = bug("B-1", "A-9", DEC + H);
+        b.related_to.clear();
+        b.left_bug_review = true;
+        let m = one(&[run, b]);
+        assert_eq!((m.explore.valid, m.explore.rejected), (1, 0));
     }
 
     #[test]

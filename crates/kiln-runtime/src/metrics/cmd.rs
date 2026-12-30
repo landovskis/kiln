@@ -123,7 +123,7 @@ fn merge_facts(records: &[Record], trust: &Trust) -> Option<MergeFacts> {
 /// What a run's trusted records say of it: when it finished, and what it found.
 fn run_facts(comments: &[Comment], trust: &Trust) -> RunFacts {
     use crate::explore::verdicts::{Verdict, parse_replay};
-    let mut facts = RunFacts { finished_at: None, candidates: 0, reproduced: 0, filed: 0 };
+    let mut facts = RunFacts::default();
     for (comment, record) in comments.iter().filter_map(|c| parse_record(c).map(|r| (c, r))).filter(|(_, r)| trust.counts(r)) {
         match record.kind {
             RecordKind::RunFinished { .. } => facts.finished_at = facts.finished_at.map_or(Some(record.created_at), |at| Some(at.min(record.created_at))),
@@ -140,6 +140,19 @@ fn run_facts(comments: &[Comment], trust: &Trust) -> RunFacts {
         }
     }
     facts
+}
+
+/// Whether a person moved the bug out of `state` (`Bug review`) and it has not been moved back: the last move of its state is to
+/// another one, and it was in `state` before.
+fn left_review(history: &[HistoryEvent], state: &str) -> bool {
+    let moves: Vec<(Option<&str>, &str)> = history
+        .iter()
+        .filter_map(|e| match &e.change {
+            Change::State { from, to } => Some((from.as_deref(), to.as_str())),
+            _ => None,
+        })
+        .collect();
+    moves.last().is_some_and(|(_, to)| *to != state) && moves.iter().any(|(from, _)| *from == Some(state))
 }
 
 fn enters(history: &[HistoryEvent], state: &str) -> bool {
@@ -186,7 +199,7 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
         let mut unreadable = false;
         // A run's work item is no request: only its records are read, for the runs' own figures.
         if set.run_label.is_some_and(|label| fact.labels.iter().any(|l| l == label)) {
-            let mut run = RunFacts { finished_at: None, candidates: 0, reproduced: 0, filed: 0 };
+            let mut run = RunFacts::default();
             if !fact.cancelled {
                 out.read += 1;
                 match src.reader.work_item(&id) {
@@ -254,10 +267,7 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
             }
         }
         out.unreadable += u32::from(unreadable);
-        let left_bug_review = history
-            .as_deref()
-            .zip(set.bug_review)
-            .is_some_and(|(h, state)| h.iter().any(|e| matches!(&e.change, Change::State { from: Some(from), .. } if from == state)));
+        let left_bug_review = history.as_deref().zip(set.bug_review).is_some_and(|(h, state)| left_review(h, state));
         out.items.push(WorkItemFacts {
             created_at: fact.created_at,
             done_at: fact.completed_at,
@@ -579,6 +589,20 @@ mod tests {
         assert_eq!(row.requests, 1, "only the request");
         assert_eq!((row.explore.runs, row.explore.candidates, row.explore.reproduced, row.explore.filed), (1, 3, 2, 1));
         assert!(out.contains("Exploratory runs 2026-12: 1 run, 3 candidates, 2 reproduced, 1 filed"), "{out}");
+    }
+
+    #[test]
+    fn a_bug_moved_out_of_bug_review_and_back_still_waits() {
+        let out = vec![mv(DEC, None, "Bug review"), mv(DEC + H, Some("Bug review"), "To triage")];
+        assert!(left_review(&out, "Bug review"));
+        let back = vec![mv(DEC, None, "Bug review"), mv(DEC + H, Some("Bug review"), "To triage"), mv(DEC + 2 * H, Some("To triage"), "Bug review")];
+        assert!(!left_review(&back, "Bug review"));
+        assert!(!left_review(&[mv(DEC, None, "Bug review")], "Bug review"), "never moved");
+        assert!(left_review(
+            &[mv(DEC, None, "Bug review"), mv(DEC + H, Some("Bug review"), "To triage"), mv(DEC + 2 * H, Some("To triage"), "Done")],
+            "Bug review"
+        ));
+        assert!(!left_review(&[], "Bug review"));
     }
 
     #[test]

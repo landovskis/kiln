@@ -868,6 +868,24 @@ mod tests {
     }
 
     #[test]
+    fn a_run_assigned_to_someone_else_mentions_them_too_and_a_failed_assignment_still_mentions_the_person() {
+        let mut fake = Fake::new();
+        fake.assignee = Assignee::AlreadyAssignedTo { email: "bo@example.com".into() };
+        let bugs = ["CLM-12".to_string()];
+        run(&fake, &cfg(Some("ada@example.com")), 0, |env| on_run_filed(env, "CLM-9", &bugs));
+        assert_eq!(fake.calls().len(), 3, "{:?}", fake.calls());
+        assert!(fake.calls()[2].starts_with("mention CLM-9 bo@example.com"));
+        let mut down = Fake::new();
+        down.fails = Some("assign");
+        let failures = run(&down, &cfg(Some("ada@example.com")), 0, |env| {
+            on_run_filed(env, "CLM-9", &bugs);
+            env.take_failures()
+        });
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(down.calls()[0].starts_with("mention CLM-9 ada@example.com"), "{:?}", down.calls());
+    }
+
+    #[test]
     fn a_run_with_no_person_or_no_notify_section_tells_and_hands_back_nothing() {
         let bugs = ["CLM-12".to_string()];
         for notify in [cfg(None), NotifyConfig::default()] {
