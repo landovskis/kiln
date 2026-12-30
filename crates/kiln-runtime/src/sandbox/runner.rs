@@ -1424,6 +1424,18 @@ mod tests {
     }
 
     #[test]
+    fn a_clipped_detail_hides_a_secret_before_it_cuts_and_counts_characters() {
+        let secret = vec!["hunter2-the-secret".to_string()];
+        // The secret starts ten characters before the limit and runs past it: cutting first would leave its front part
+        // behind, and redacting first leaves the marker ending exactly at the limit.
+        let text = format!("{}{} tail", "é".repeat(DETAIL_MAX_CHARS - 10), secret[0]);
+        let clipped = clip(&text, &secret);
+        assert_eq!(clipped.chars().count(), DETAIL_MAX_CHARS);
+        assert!(!clipped.contains("hunter2") && clipped.contains("[redacted]"), "{clipped}");
+        assert_eq!(clip("short", &[]), "short");
+    }
+
+    #[test]
     fn a_run_is_wasted_only_when_claude_ran_and_its_work_cannot_be_used() {
         let (_dir, store) = new_store();
         let issue = key();
