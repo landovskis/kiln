@@ -55,7 +55,8 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # sonar_project_key = "alandovskis_cityloom"
 # sonar_pull_requests = true
 # The folder with this repository's factory: config.json, the station prompts (agents/), the gates and merge scripts
-# (scripts/). Absolute, and outside every checkout. This repository carries CityLoom's in factory/cityloom.
+# (scripts/). Absolute, and outside every checkout. This repository carries CityLoom's in
+# crates/kiln-runtime/factory/cityloom.
 # factory_dir = "/srv/kiln/factory/cityloom"
 # The https address the deploy loop probes after a deploy of this repository. Without a [workspace] the built-in site
 # (https://cityloom.app) is used and this is ignored; with one, a repository with no site is refused by the deploy loop.

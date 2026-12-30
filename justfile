@@ -14,7 +14,7 @@ build:
 # Every test of the workspace and of the factory folder's scripts.
 test:
     cargo test --workspace
-    cd factory/cityloom/scripts/testdata/checkout && PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q ../..
+    cd crates/kiln-runtime/factory/cityloom/scripts/testdata/checkout && PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q ../..
 
 # kiln-core only: a file of another crate matches nothing here, so run `cargo mutants` itself for those.
 # For one file: `just mutants -f crates/kiln-core/src/claude.rs`

@@ -2,7 +2,7 @@
 
 `factory_dir` names a folder that belongs to the served repository's factory but lives **outside every checkout**, so that
 no branch can change what Kiln reads or runs. It may hold no symbolic links. CityLoom's is carried in
-`factory/cityloom/`:
+`crates/kiln-runtime/factory/cityloom/`:
 
 | Path | What it holds |
 | --- | --- |

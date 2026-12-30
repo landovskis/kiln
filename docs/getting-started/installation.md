@@ -46,7 +46,8 @@ x86_64, prefix the build commands with `RUSTUP_TOOLCHAIN=stable-aarch64-apple-da
    team, until `kiln.toml` is fixed. A database that exists but cannot be read stops the pass. The factory's own
    settings (`config.json`, the station prompts and the
    merge scripts) are in the folder `factory_dir` names, outside every checkout; this repository carries CityLoom's in
-   `factory/cityloom`. Its `scripts/` also hold the gates (`gate.py`) and the app capture (`capture-app.sh`): Kiln runs
+   `crates/kiln-runtime/factory/cityloom`. Its `scripts/` also hold the gates (`gate.py`) and the app capture
+   (`capture-app.sh`): Kiln runs
    them from there, on the host and, mounted read-only at `/opt/kiln/factory`, in the gate and app sandboxes. `gate.py`
    is told the main checkout (`--main`) and reads CI's rules (`scripts/ci/`) there, never in the branch.
 4. Build the sandbox images, make the secret files and fill in `[sandbox]` (see [Setting up the sandboxes](#setting-up-the-sandboxes)).

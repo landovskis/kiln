@@ -251,7 +251,7 @@ pub fn factory_of(root: &Path) -> PathBuf {
 
 /// The factory folder this repository commits for CityLoom.
 pub fn committed_factory() -> PathBuf {
-    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/cityloom")).unwrap()
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("factory/cityloom")).unwrap()
 }
 
 /// A cityloom checkout (its `web/`, `website/` and `.claude/skills`), named by `CITYLOOM_ROOT`; `None` skips the tests that read
