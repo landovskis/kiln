@@ -3,8 +3,16 @@
 
 use std::io::Write;
 
+use kiln_core::trust::Trust;
+use kiln_core::wake::LoopKind;
+
 use crate::config::{Config, ExploreConfig};
+use crate::explore::linear_env::LinearEnv;
+use crate::explore::pass::{PassOpts, PassOutcome};
+use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
+use crate::shared::shell::RealShell;
+use crate::shared::source::SecretString;
 
 /// The loop's settings and the status and labels it files with, or why it may not run: `[explore] enabled = true`, the `Bug review`
 /// status, and the labels of a run item and of a bug.
@@ -30,10 +38,76 @@ pub(crate) fn explore_refusal(cfg: &Config) -> Result<(), String> {
     settings(cfg).map(|_| ()).map_err(|why| format!("the pass is refused: {why}"))
 }
 
-/// One exploratory pass over every product. The pass itself is built in a later task of the stage; until then a pass that is
-/// eligible says so and does nothing.
-pub fn run_explore_loop(_args: &LoopArgs, _mode: Mode, _out: &mut dyn Write, _err: &mut dyn Write) -> LoopOutcome {
-    LoopOutcome::Refused("the exploratory pass is not built yet".to_string())
+/// What a pass said, as the lines the daemon prints and the loop's answer.
+pub(crate) fn render(outcome: &PassOutcome) -> (String, LoopOutcome) {
+    let (line, answer) = match outcome {
+        PassOutcome::NotDue => ("no run is due".to_string(), LoopOutcome::Ok { changed: false }),
+        PassOutcome::Paused { failed, told_now } => {
+            (format!("paused after {failed} failed runs{}", if *told_now { "; the owner was told" } else { "" }), LoopOutcome::Ok { changed: *told_now })
+        }
+        PassOutcome::Started(id) => (format!("started the run {id}"), LoopOutcome::Ok { changed: true }),
+        PassOutcome::Stepped(id, step) => (format!("{id}: {step:?} done"), LoopOutcome::Ok { changed: true }),
+        PassOutcome::NotBuiltYet(id, step) => (format!("{id}: {step:?} is not built yet; nothing was written"), LoopOutcome::Ok { changed: false }),
+        PassOutcome::Would(what) => (format!("dry run: would {what}"), LoopOutcome::Ok { changed: false }),
+        PassOutcome::Failed(why) => (format!("error: {why}"), LoopOutcome::Errors { changed: false }),
+    };
+    (format!("Explore: {line}\n"), answer)
+}
+
+/// One exploratory pass over every product, against the real Linear and git. `Mode::DryRun` takes no lock and writes nothing.
+pub fn run_explore_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    crate::git::repos::each_primary(
+        args,
+        &RealShell { interrupted: crate::sandbox::interrupted },
+        err,
+        &|a| crate::linear::team_projects::load_resolved(&a.root, &a.config),
+        &mut |a, cfg, err| match explore_once(a, &cfg, mode == Mode::DryRun, out, err) {
+            Ok(outcome) => outcome,
+            Err(message) => LoopOutcome::Refused(message),
+        },
+    )
+}
+
+fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<LoopOutcome, String> {
+    let explore = settings(cfg).map_err(|why| format!("the pass is refused: {why}"))?.clone();
+    let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
+    let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
+    // A dry run opens no database and takes no lock: it leaves nothing behind.
+    let mut _lock = None;
+    if !dry_run {
+        match crate::begin_live_pass_with(&crate::daemon::start::loop_lock_path(LoopKind::Explore, &cfg.db_path, cfg.unit()), &cfg.db_path, out)? {
+            Some((l, _)) => _lock = Some(l),
+            None => return Ok(LoopOutcome::LockBusy),
+        }
+        crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
+    }
+    crate::shared::states::refuse_missing_bug_review(&linear, cfg)?;
+    let trust = Trust::new(cfg.allowed_authors.iter().cloned());
+    let owner = cfg.notify.as_ref().ok().and_then(|n| n.owner.clone());
+    let (Some(run_label), Some(bug_label)) = (cfg.exploratory_run_label.as_deref(), cfg.bug_label.as_deref()) else {
+        return Err("the run and bug labels are not configured".to_string());
+    };
+    let shell = RealShell { interrupted: crate::sandbox::interrupted };
+    let mut env = LinearEnv {
+        tracker: &linear,
+        shell: &shell,
+        root: &args.root,
+        trust: &trust,
+        team: &cfg.linear_team,
+        done_state: &cfg.done_state,
+        run_label,
+        bug_label,
+        owner_email: owner.as_deref(),
+        known_items_max: explore.known_items_max,
+        max_failed_runs: explore.max_failed_runs,
+    };
+    let outcome = crate::explore::pass::run(&mut env, &explore, PassOpts { dry_run });
+    let (text, answer) = render(&outcome);
+    let _ = write!(out, "{text}");
+    if let PassOutcome::Failed(why) = &outcome {
+        let _ = writeln!(err, "{why}");
+    }
+    Ok(answer)
 }
 
 /// A configuration with the exploratory loop on, for the tests of what starts it.
@@ -98,5 +172,22 @@ mod tests {
         let mut c = cfg(true);
         c.explore = Err(vec!["explore.max_bugz is not a setting".into()]);
         assert!(why(c).contains("max_bugz"));
+    }
+
+    #[test]
+    fn what_a_pass_said_becomes_a_line_and_an_answer() {
+        use crate::explore::rules::RunStep;
+        let said = |o: PassOutcome| render(&o);
+        assert_eq!(said(PassOutcome::NotDue), ("Explore: no run is due\n".to_string(), LoopOutcome::Ok { changed: false }));
+        assert_eq!(said(PassOutcome::Started("CLM-5".into())), ("Explore: started the run CLM-5\n".to_string(), LoopOutcome::Ok { changed: true }));
+        assert_eq!(said(PassOutcome::Stepped("CLM-5".into(), RunStep::Start)).1, LoopOutcome::Ok { changed: true });
+        assert_eq!(said(PassOutcome::NotBuiltYet("CLM-5".into(), RunStep::NeedCrawl)).1, LoopOutcome::Ok { changed: false });
+        assert_eq!(said(PassOutcome::Would("x".into())).1, LoopOutcome::Ok { changed: false });
+        let told = said(PassOutcome::Paused { failed: 3, told_now: true });
+        assert!(told.0.contains("owner was told") && told.1 == LoopOutcome::Ok { changed: true });
+        let quiet = said(PassOutcome::Paused { failed: 3, told_now: false });
+        assert!(!quiet.0.contains("owner was told") && quiet.1 == LoopOutcome::Ok { changed: false });
+        let failed = said(PassOutcome::Failed("down".into()));
+        assert!(failed.0.contains("error: down") && failed.1 == LoopOutcome::Errors { changed: false });
     }
 }

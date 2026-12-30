@@ -38,6 +38,19 @@ pub(crate) fn refuse_missing_states(states: &dyn TeamStates, cfg: &crate::config
     check_new_states(states, &cfg.linear_team, &cfg.place, feature_loop).map_err(|why| format!("the pass is refused: {why}"))
 }
 
+/// The exploratory loop's status, `Bug review`, must exist in the team, or nothing is run: a bug is filed there.
+pub(crate) fn refuse_missing_bug_review(states: &dyn TeamStates, cfg: &crate::config::Config) -> Result<(), String> {
+    let Some(state) = &cfg.place.bug_review else {
+        return Ok(());
+    };
+    let team = &cfg.linear_team;
+    match states.state_exists(team, state) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("the pass is refused: the team {team} has no state named {state:?} (linear.states.bugReview)")),
+        Err(e) => Err(format!("the pass is refused: the states of {team} could not be read: {e}")),
+    }
+}
+
 /// What the loops' tests of their live wiring share.
 #[cfg(test)]
 pub(crate) mod testkit {
@@ -180,5 +193,22 @@ mod tests {
         assert_eq!(*team.asked.borrow(), ["Handed Back"]);
         let e = refuse_missing_states(&team, &cfg, true).unwrap_err();
         assert!(e.contains("Needs answers") && e.contains("linear.states.needsAnswers"), "{e}");
+    }
+
+    #[test]
+    fn a_team_without_bug_review_refuses_the_exploratory_pass() {
+        let mut cfg = crate::shared::testutil::config(vec![crate::shared::testutil::project("p1", false)]);
+        cfg.place.bug_review = Some("Bug review".into());
+        let lacking = Team { has: vec!["Todo"], asked: RefCell::default() };
+        let e = refuse_missing_bug_review(&lacking, &cfg).unwrap_err();
+        assert!(e.starts_with("the pass is refused: ") && e.contains("linear.states.bugReview") && e.contains("Bug review"), "{e}");
+        let present = Team { has: vec!["Bug review"], asked: RefCell::default() };
+        assert_eq!(refuse_missing_bug_review(&present, &cfg), Ok(()));
+        assert_eq!(*present.asked.borrow(), ["Bug review"]);
+        // Not configured: the loop is refused elsewhere, and the team is not asked.
+        cfg.place.bug_review = None;
+        let none = Team { has: vec![], asked: RefCell::default() };
+        assert_eq!(refuse_missing_bug_review(&none, &cfg), Ok(()));
+        assert!(none.asked.borrow().is_empty());
     }
 }

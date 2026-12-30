@@ -284,6 +284,43 @@ mod tests {
         assert!(got.skipped.iter().any(|(k, why)| *k == LoopKind::Feature && why.contains("max_task")), "{got:?}");
     }
 
+    fn explore_on(enabled: bool) -> Config {
+        let mut cfg = cfg_with(&ALL_ON);
+        cfg.explore = Ok(crate::loops::explore::testkit::settings(enabled));
+        crate::loops::explore::testkit::statuses(&mut cfg);
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        cfg
+    }
+
+    #[test]
+    fn the_daemon_runs_the_explore_loop_only_when_enabled() {
+        for dry_run in [false, true] {
+            let off = eligible_loops(&explore_on(false), dry_run);
+            assert!(!off.run.contains(&LoopKind::Explore) && off.skipped.is_empty(), "{off:?}");
+            assert_eq!(eligible_loops(&explore_on(true), dry_run).run.last(), Some(&LoopKind::Explore));
+        }
+        assert_eq!(
+            loop_lock_path(LoopKind::Explore, Path::new("/v/db"), "shop"),
+            loop_lock_path(LoopKind::Ideate, Path::new("/v/db"), "shop").with_file_name("explore-shop.lock")
+        );
+    }
+
+    #[test]
+    fn an_explore_loop_that_is_on_and_cannot_run_is_skipped_with_the_reason() {
+        let mut cfg = explore_on(true);
+        cfg.place.bug_review = None;
+        let got = eligible_loops(&cfg, false);
+        assert!(!got.run.contains(&LoopKind::Explore));
+        assert!(got.skipped.iter().any(|(k, why)| *k == LoopKind::Explore && why.contains("linear.states.bugReview")), "{got:?}");
+        let mut cfg = explore_on(true);
+        cfg.explore = Err(vec!["explore.max_bugz is not a setting".into()]);
+        let got = eligible_loops(&cfg, false);
+        assert!(got.skipped.iter().any(|(k, why)| *k == LoopKind::Explore && why.contains("max_bugz")), "{got:?}");
+        let mut cfg = explore_on(true);
+        cfg.notify = Ok(Default::default());
+        assert!(eligible_loops(&cfg, false).skipped.iter().any(|(k, why)| *k == LoopKind::Explore && why.contains("[notify]")));
+    }
+
     #[test]
     fn dry_run_makes_every_loop_eligible() {
         let got = eligible_loops(&testutil::config(vec![]), true);
