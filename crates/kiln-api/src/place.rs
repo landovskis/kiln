@@ -38,6 +38,7 @@ pub enum Owner {
     Implement,
     Merge,
     Deploy,
+    Feature,
     None,
 }
 
@@ -86,6 +87,10 @@ pub enum Waiting {
     Approve,
     /// A new plan in Plan Review, to approve by moving the work item out of it.
     ApprovePlan,
+    /// A feature request's questions, to answer in comments.
+    Answer,
+    /// A feature's specification, to approve by moving the request to Spec approved.
+    ApproveSpec,
 }
 
 impl PlaceName {
@@ -197,6 +202,7 @@ impl Owner {
             "implement" => Owner::Implement,
             "merge" => Owner::Merge,
             "deploy" => Owner::Deploy,
+            "feature" => Owner::Feature,
             _ => Owner::None,
         }
     }
@@ -218,6 +224,8 @@ pub fn waits_for_person(place: &PlaceName, owner: Owner) -> Option<Waiting> {
     match (place, owner) {
         (PlaceName::WaitingForPerson, _) => Some(Waiting::Decide),
         (PlaceName::AwaitPlanApproval, _) => Some(Waiting::ApprovePlan),
+        (PlaceName::FeatureAwaitAnswers, _) => Some(Waiting::Answer),
+        (PlaceName::FeatureAwaitSpecApproval, _) => Some(Waiting::ApproveSpec),
         (PlaceName::InReview, Owner::Merge) => Some(Waiting::Approve),
         _ => None,
     }
@@ -303,6 +311,7 @@ mod tests {
         assert_eq!(Owner::parse("—"), Owner::None);
         assert_eq!(Owner::parse("other"), Owner::None);
         assert_eq!(Owner::parse("plan"), Owner::Plan);
+        assert_eq!(Owner::parse("feature"), Owner::Feature);
     }
 
     #[test]
@@ -356,10 +365,15 @@ mod tests {
 
     #[test]
     fn waits_for_person_table() {
-        let owners = [Owner::Intake, Owner::Plan, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::None];
+        let owners = [Owner::Intake, Owner::Plan, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::Feature, Owner::None];
         for o in owners {
             assert_eq!(waits_for_person(&PlaceName::WaitingForPerson, o), Some(Waiting::Decide));
             assert_eq!(waits_for_person(&PlaceName::AwaitPlanApproval, o), Some(Waiting::ApprovePlan));
+            assert_eq!(waits_for_person(&PlaceName::FeatureAwaitAnswers, o), Some(Waiting::Answer));
+            assert_eq!(waits_for_person(&PlaceName::FeatureAwaitSpecApproval, o), Some(Waiting::ApproveSpec));
+            for p in [PlaceName::FeatureIdeating, PlaceName::FeatureBreakdown, PlaceName::FeatureInDelivery] {
+                assert_eq!(waits_for_person(&p, o), None, "Kiln's turn: {p:?}");
+            }
             let expected = (o == Owner::Merge).then_some(Waiting::Approve);
             assert_eq!(waits_for_person(&PlaceName::InReview, o), expected);
             for p in [PlaceName::Closed, PlaceName::WatchDeploy, PlaceName::Review, PlaceName::Unplaced, PlaceName::Unknown("Banana".into())] {

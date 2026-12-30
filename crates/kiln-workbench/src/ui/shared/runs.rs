@@ -42,6 +42,7 @@ pub fn owner(owner: Owner) -> &'static str {
         Owner::Implement => "Build loop",
         Owner::Merge => "Merge loop",
         Owner::Deploy => "Deploy loop",
+        Owner::Feature => "Feature loop",
         Owner::None => "No owner",
     }
 }

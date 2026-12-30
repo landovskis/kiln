@@ -23,6 +23,8 @@ pub(crate) fn waiting_detail(what: Waiting) -> &'static str {
         Waiting::Decide => "Handed back: decide whether the code, the plan or a test is wrong",
         Waiting::Approve => "PR awaiting your approval on GitHub",
         Waiting::ApprovePlan => "Plan awaiting your approval: move the work item out of Plan Review to approve it",
+        Waiting::Answer => "Questions awaiting your answers: comment on the work item, then move it back to Ideating",
+        Waiting::ApproveSpec => "Specification awaiting your approval: move the work item to Spec approved, or comment and move it back to Ideating",
     }
 }
 

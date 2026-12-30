@@ -98,6 +98,30 @@ mod tests {
     }
 
     #[test]
+    fn the_pipeline_shows_feature_items_in_the_waiting_and_handed_back_columns() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "FeatureAwaitAnswers", "—", 100, Some("A bus map"));
+        put(&db, "p1", "CLM-2", "FeatureAwaitSpecApproval", "—", 101, None);
+        put(&db, "p1", "CLM-3", "WaitingForPerson", "—", 102, None);
+        put(&db, "p1", "CLM-4", "FeatureInDelivery", "feature", 103, None);
+        let app = app(&dir);
+        let l = line(&app, "Cityloom");
+        let cards = |c: Column| l.columns.iter().find(|x| x.column == c).unwrap().cards.clone();
+        let waiting: Vec<_> = cards(Column::HandedBack).into_iter().map(|c| (c.key, c.waits_for.unwrap())).collect();
+        assert_eq!(waiting.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["CLM-1", "CLM-2", "CLM-3"]);
+        assert!(waiting[0].1.starts_with("Questions awaiting your answers"), "{waiting:?}");
+        assert!(waiting[1].1.starts_with("Specification awaiting your approval"), "{waiting:?}");
+        assert!(waiting[2].1.starts_with("Handed back"), "{waiting:?}");
+        let own = &cards(Column::Other)[0];
+        assert_eq!((own.key.as_str(), own.owner, own.waits_for.as_deref()), ("CLM-4", kiln_api::Owner::Feature, None));
+        // A feature request takes no place among the product's work in progress.
+        let (_, overview) = get(&app, "/api/overview");
+        assert_eq!(overview["projects"][0]["in_flight"], 0, "{overview}");
+        assert_eq!(overview["projects"][0]["now"][0]["what"], "tasks in delivery", "but it is listed as worked on");
+    }
+
+    #[test]
     fn unknown_product_is_404() {
         let dir = TempDir::new();
         let (status, v) = get(&app(&dir), "/api/pipeline/nope");

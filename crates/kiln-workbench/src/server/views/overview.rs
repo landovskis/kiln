@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kiln_api::{AttentionRow, CompletedRow, Link, NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, waits_for_person};
+use kiln_api::{AttentionRow, CompletedRow, Link, NowItem, Overview, Owner, PlaceName, ProjectSummary, WaitingRow, waits_for_person};
 
 use super::attention::{check_rows, no_action_rows};
 use super::{freshness, in_flight, limits, project_name, waiting_detail};
@@ -52,7 +52,8 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         };
         let summary = &mut projects[i];
         if in_flight(row) {
-            summary.in_flight += 1;
+            // The product's limit on work in progress is on what is built: a feature request has none of its own.
+            summary.in_flight += u32::from(row.owner != Owner::Feature);
             summary.now.push(NowItem { key: row.identifier.clone(), title: row.title.clone(), what: row.place.phrase(), task: task_of(&row.identifier) });
         }
         if row.place == PlaceName::InReview {
@@ -297,6 +298,11 @@ mod tests {
             ("WatchDeploy", PlaceName::WatchDeploy),
             ("WaitingForPerson", PlaceName::WaitingForPerson),
             ("AwaitPlanApproval", PlaceName::AwaitPlanApproval),
+            ("FeatureIdeating", PlaceName::FeatureIdeating),
+            ("FeatureAwaitAnswers", PlaceName::FeatureAwaitAnswers),
+            ("FeatureAwaitSpecApproval", PlaceName::FeatureAwaitSpecApproval),
+            ("FeatureBreakdown", PlaceName::FeatureBreakdown),
+            ("FeatureInDelivery", PlaceName::FeatureInDelivery),
             ("InReview", PlaceName::InReview),
             ("RejectedNotBuilt { k: 2 }", PlaceName::RejectedNotBuilt { k: 2 }),
             ("FindingsAtHead", PlaceName::FindingsAtHead),
@@ -312,7 +318,14 @@ mod tests {
             ("Unplaced", PlaceName::Unplaced),
             ("Banana", PlaceName::Unknown("Banana".into())),
         ];
-        let owners = [("intake", Owner::Intake), ("implement", Owner::Implement), ("merge", Owner::Merge), ("deploy", Owner::Deploy), ("—", Owner::None)];
+        let owners = [
+            ("intake", Owner::Intake),
+            ("implement", Owner::Implement),
+            ("merge", Owner::Merge),
+            ("deploy", Owner::Deploy),
+            ("feature", Owner::Feature),
+            ("—", Owner::None),
+        ];
         let dir = TempDir::new();
         let db = db(&dir);
         let mut expected = Vec::new();
@@ -331,6 +344,8 @@ mod tests {
             expected.iter().any(|(_, w)| *w == Waiting::Decide)
                 && expected.iter().any(|(_, w)| *w == Waiting::Approve)
                 && expected.iter().any(|(_, w)| *w == Waiting::ApprovePlan)
+                && expected.iter().any(|(_, w)| *w == Waiting::Answer)
+                && expected.iter().any(|(_, w)| *w == Waiting::ApproveSpec)
         );
         let o = body(&app(&dir));
         let mut got: Vec<_> = o.waiting.iter().map(|r| (r.key.clone(), r.what)).collect();
@@ -345,6 +360,10 @@ mod tests {
                     Waiting::Decide => "Handed back: decide whether the code, the plan or a test is wrong",
                     Waiting::Approve => "PR awaiting your approval on GitHub",
                     Waiting::ApprovePlan => "Plan awaiting your approval: move the work item out of Plan Review to approve it",
+                    Waiting::Answer => "Questions awaiting your answers: comment on the work item, then move it back to Ideating",
+                    Waiting::ApproveSpec => {
+                        "Specification awaiting your approval: move the work item to Spec approved, or comment and move it back to Ideating"
+                    }
                 }
             );
         }

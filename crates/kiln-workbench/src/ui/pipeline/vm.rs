@@ -15,6 +15,8 @@ pub const NO_PRODUCTS: &str = "No products are recorded yet.";
 pub const DECIDE_WAIT: &str = "Waiting for you: decide whether the code, the plan or a test is wrong";
 pub const APPROVE_WAIT: &str = "Waiting for you: approve the PR on GitHub";
 pub const APPROVE_PLAN_WAIT: &str = "Waiting for you: approve the plan by moving the work item out of Plan Review";
+pub const ANSWER_WAIT: &str = "Waiting for you: answer the questions in comments, then move the work item back to Ideating";
+pub const APPROVE_SPEC_WAIT: &str = "Waiting for you: approve the specification by moving the work item to Spec approved";
 
 /// What the Pipeline screen shows for its feed's current state.
 #[derive(Debug, Clone, PartialEq)]
@@ -152,6 +154,8 @@ impl CardVm {
             (Some(Waiting::Decide), _) => Some(DECIDE_WAIT.to_string()),
             (Some(Waiting::Approve), _) => Some(APPROVE_WAIT.to_string()),
             (Some(Waiting::ApprovePlan), _) => Some(APPROVE_PLAN_WAIT.to_string()),
+            (Some(Waiting::Answer), _) => Some(ANSWER_WAIT.to_string()),
+            (Some(Waiting::ApproveSpec), _) => Some(APPROVE_SPEC_WAIT.to_string()),
             (None, Some(what)) => Some(format!("Waiting for you: {what}")),
             (None, None) => None,
         };
@@ -199,6 +203,14 @@ mod tests {
     fn a_plan_awaiting_approval_says_so_as_text() {
         let card = crate::ui::pipeline::sample::card("CLM-950", Some("A plan"), kiln_api::PlaceName::AwaitPlanApproval, kiln_api::Owner::None);
         assert_eq!(CardVm::from_api(&card).waits.as_deref(), Some(APPROVE_PLAN_WAIT));
+    }
+
+    #[test]
+    fn a_feature_request_waiting_for_a_person_says_for_what() {
+        let waits = |place| CardVm::from_api(&crate::ui::pipeline::sample::card("CLM-951", None, place, kiln_api::Owner::Feature)).waits;
+        assert_eq!(waits(PlaceName::FeatureAwaitAnswers).as_deref(), Some(ANSWER_WAIT));
+        assert_eq!(waits(PlaceName::FeatureAwaitSpecApproval).as_deref(), Some(APPROVE_SPEC_WAIT));
+        assert_eq!(waits(PlaceName::FeatureInDelivery), None);
     }
 
     #[test]
