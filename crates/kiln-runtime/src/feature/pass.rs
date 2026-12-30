@@ -177,7 +177,7 @@ struct Cx<'a> {
     /// [`rules::counted_from`] of the item's history.
     since: Option<i64>,
     /// Whether the next record tells the person that a comment was cut.
-    cut: bool,
+    tell_cut: bool,
 }
 
 /// Takes the item's one step; answers whether it was a step (a station run or a write, or would be in a dry run).
@@ -238,7 +238,7 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
         project_id: c.project_id.as_deref().unwrap_or_default(),
         status: &r.item.state,
         since,
-        cut: cut_and_not_told(env, &r.item.comments, kiln),
+        tell_cut: cut_and_not_told(env, &r.item.comments, kiln),
     };
     // A count that is not known bounds nothing, so the item waits until it is.
     let failed = match env.failures.failed_steps(id) {
@@ -509,7 +509,7 @@ fn cut_and_not_told(env: &FeatureEnv, comments: &[Comment], kiln: &str) -> bool 
 fn with_cut_note(cx: &Cx, body: &str, max: usize) -> String {
     let noted = format!("{}\n\n{}", body.trim_end(), text::CUT_NOTE);
     let fits = !rules::too_long(&redact(&noted, cx.env.secrets), max);
-    if cx.cut && fits { noted } else { body.to_string() }
+    if cx.tell_cut && fits { noted } else { body.to_string() }
 }
 
 /// Runs a station on `block` and gives its answer, or how the step ends without one: a station that failed writes nothing,
@@ -884,8 +884,7 @@ fn move_to_person(cx: &Cx, to: &str, gate: Gate, report: &mut FeatureReport) -> 
     }
     env.writer.set_state(id, to).map_err(|e| format!("{id}: the item could not be moved to {to}: {e}"))?;
     let Some(notify) = env.notify else { return Ok(format!("it waits in {to}")) };
-    crate::notify::on_wait(notify, id, gate)?;
-    if notify.hands_back(gate) {
+    if crate::notify::tell_or_hand_back(notify, id, gate)? {
         report.handed_back += 1;
         return Ok(format!("no person is configured to be told, so it waits in {}", env.cfg.place.handed_back.as_deref().unwrap_or("Handed Back")));
     }

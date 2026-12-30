@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::path::PathBuf;
 
-use kiln_core::tracker::{Assignee, Notifier, SourceError};
+use kiln_core::tracker::{Assignee, Notifier, SourceError, WorkItemWriter};
 use kiln_core::trust::Trust;
 
 use super::{NotifyEnv, NotifyReport, remind_once};
@@ -39,12 +39,16 @@ pub(crate) fn parse(args: &[String], usage: &str) -> Result<NotifyArgs, String> 
     Ok(NotifyArgs { config, root, dry_run })
 }
 
-/// A dry run's notifier: says what it would send and sends nothing.
-struct Silent {
+/// A dry run's notifier and writer: reads who would be told, sends nothing and writes nothing.
+struct Silent<'a> {
+    real: &'a dyn Notifier,
     would: RefCell<Vec<String>>,
 }
 
-impl Notifier for Silent {
+impl Notifier for Silent<'_> {
+    fn email_of(&self, user_id: &str) -> Result<String, SourceError> {
+        self.real.email_of(user_id)
+    }
     fn assign_if_unassigned(&self, _: &str, _: &str) -> Result<Assignee, SourceError> {
         Ok(Assignee::Assigned)
     }
@@ -54,10 +58,33 @@ impl Notifier for Silent {
     }
 }
 
+impl WorkItemWriter for Silent<'_> {
+    fn post_comment(&self, _: &str, _: &str) -> Result<(), SourceError> {
+        Ok(())
+    }
+    fn set_state(&self, _: &str, _: &str) -> Result<(), SourceError> {
+        Ok(())
+    }
+    fn add_label(&self, _: &str, _: &str) -> Result<(), SourceError> {
+        Ok(())
+    }
+    fn remove_label(&self, _: &str, _: &str) -> Result<(), SourceError> {
+        Ok(())
+    }
+}
+
+/// Puts the silent parts in place of the real ones that notify and write.
+fn silence<'a>(env: &mut NotifyEnv<'a>, silent: &'a Silent<'a>) {
+    env.notifier = silent;
+    env.writer = silent;
+}
+
 fn render(report: &NotifyReport, dry_run: bool) -> String {
     let verb = if dry_run { "would remind" } else { "reminded" };
     let mut text = format!("Notify: {verb} {} work item{}\n", report.reminded.len(), if report.reminded.len() == 1 { "" } else { "s" });
     text.extend(report.reminded.iter().map(|r| format!("  {verb} {r}\n")));
+    let verb = if dry_run { "would hand back" } else { "handed back" };
+    text.extend(report.handed_back.iter().map(|h| format!("  {verb} {h}\n")));
     text.extend(report.skipped.iter().map(|s| format!("  skipped {s}\n")));
     text.extend(report.errors.iter().map(|e| format!("  error: {e}\n")));
     text
@@ -90,10 +117,10 @@ pub fn run_notify_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &m
     };
     let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
-    let silent = Silent { would: RefCell::new(Vec::new()) };
+    let silent = Silent { real: &linear, would: RefCell::new(Vec::new()) };
     let mut env = NotifyEnv::of_tracker(&cfg, notify, &trust, &linear, &super::system_ms);
     if dry_run {
-        env.notifier = &silent;
+        silence(&mut env, &silent);
     }
     let report = remind_once(&env);
     let _ = write!(out, "{}", render(&report, dry_run));
@@ -126,8 +153,36 @@ mod tests {
 
     #[test]
     fn a_report_lists_what_was_reminded_skipped_and_failed() {
-        let report = NotifyReport { reminded: vec!["CLM-1 (In Review)".into()], skipped: vec!["CLM-2: x".into()], errors: vec!["CLM-3: y".into()] };
-        assert_eq!(render(&report, false), "Notify: reminded 1 work item\n  reminded CLM-1 (In Review)\n  skipped CLM-2: x\n  error: CLM-3: y\n");
-        assert!(render(&report, true).starts_with("Notify: would remind 1 work item"));
+        let report = NotifyReport {
+            reminded: vec!["CLM-1 (In Review)".into()],
+            skipped: vec!["CLM-2: x".into()],
+            errors: vec!["CLM-3: y".into()],
+            handed_back: vec!["CLM-4 (Spec review)".into()],
+        };
+        assert_eq!(
+            render(&report, false),
+            "Notify: reminded 1 work item\n  reminded CLM-1 (In Review)\n  handed back CLM-4 (Spec review)\n  skipped CLM-2: x\n  error: CLM-3: y\n"
+        );
+        let dry = render(&report, true);
+        assert!(dry.starts_with("Notify: would remind 1 work item") && dry.contains("  would hand back CLM-4 (Spec review)\n"), "{dry}");
+    }
+
+    #[test]
+    fn a_dry_run_writes_nothing() {
+        let mut cfg = crate::shared::testutil::config(vec![]);
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        let trust = Trust::new(["bot".to_string()]);
+        let tracker = crate::notify::testkit::Scripted { items: vec![], entered: 0, fail_notify: false, calls: RefCell::default() };
+        let mut env = crate::notify::testkit::scripted_env(&cfg, &trust, &tracker, &|| 0);
+        let silent = Silent { real: &tracker, would: RefCell::default() };
+        silence(&mut env, &silent);
+        env.notifier.mention("CLM-1", "ada@example.com", "Waiting.").unwrap();
+        env.notifier.assign_if_unassigned("CLM-1", "ada@example.com").unwrap();
+        env.writer.add_label("CLM-1", "needs-review").unwrap();
+        env.writer.remove_label("CLM-1", "needs-review").unwrap();
+        env.writer.post_comment("CLM-1", "text").unwrap();
+        env.writer.set_state("CLM-1", "Handed Back").unwrap();
+        assert!(tracker.calls.borrow().is_empty(), "{:?}", tracker.calls.borrow());
+        assert_eq!(*silent.would.borrow(), ["CLM-1: Waiting."]);
     }
 }

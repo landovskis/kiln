@@ -21,6 +21,10 @@ use super::LinearClient;
 use super::write::COMMENT;
 use crate::shared::source::SourceError;
 
+/// The query and its argument are in Linear's published schema (read on 2026-12-29); `email` and `active` are taken from the
+/// schema as known. No user was looked up live.
+const USER_BY_ID: &str = "query($id: String!) { user(id: $id) { email active } }";
+
 const USER: &str = "query($email: String!) { users(first: 2, filter: { email: { eq: $email } }) { nodes { id displayName } pageInfo { hasNextPage } } }";
 
 impl LinearClient {
@@ -65,6 +69,13 @@ impl Notifier for LinearClient {
         let data = self.lookup(id, "", "")?;
         let body = format!("{text}\n\n@[{name}]({user_id})");
         self.mutate(COMMENT, json!({ "issueId": LinearClient::issue_id(&data), "body": body }), "commentCreate")
+    }
+
+    fn email_of(&self, user_id: &str) -> Result<String, SourceError> {
+        let data = self.query(USER_BY_ID, json!({ "id": user_id }))?;
+        let user = data.get("user").filter(|u| u.get("active") == Some(&Value::Bool(true)));
+        let email = user.and_then(|u| u.get("email")).and_then(Value::as_str).filter(|e| !e.is_empty());
+        email.map(str::to_string).ok_or_else(|| SourceError::NotFound("no active Linear user with an email has that id".to_string()))
     }
 }
 
@@ -155,5 +166,22 @@ mod tests {
     fn two_users_with_the_email_are_an_error() {
         let (url, _) = server(json!([{"id": "a", "displayName": "a"}, {"id": "b", "displayName": "b"}]), Value::Null);
         assert!(matches!(client(url).assign_if_unassigned("CLM-1", "ada@example.com"), Err(SourceError::Malformed(_))));
+    }
+
+    #[test]
+    fn an_active_users_email_is_found_by_their_id_and_any_other_answer_is_an_error() {
+        let ask = |user: Value| {
+            let url = serve(move |_, req| {
+                assert_eq!(req["variables"], json!({"id": "u-ada"}));
+                (200, json!({"data": {"user": user}}).to_string())
+            });
+            client(url).email_of("u-ada")
+        };
+        assert_eq!(ask(json!({"email": "ada@example.com", "active": true})).unwrap(), "ada@example.com");
+        for user in
+            [json!(null), json!({"email": "ada@example.com", "active": false}), json!({"email": "ada@example.com"}), json!({"email": "", "active": true})]
+        {
+            assert!(ask(user.clone()).is_err(), "{user}");
+        }
     }
 }

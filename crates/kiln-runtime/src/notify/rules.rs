@@ -4,6 +4,10 @@ use super::config::Gate;
 
 const HOUR_MS: i64 = 3_600_000;
 
+/// How long after a feature item entered a person's status its notification is taken for lost: the pass that moved it there
+/// sends one within seconds, and was cut short when there is still none.
+pub const UNTOLD_AFTER_MS: i64 = 10 * 60 * 1000;
+
 /// Whether a reminder is due: the work item entered its state at `entered_at`, and `sent_since_entry` reminders went
 /// out since, the newest at `last_sent_at`. The first is due one period after the entry, each next one one period after
 /// the previous one (so a late reminder is not followed by a burst of overdue ones), and none after `max`. Reminders

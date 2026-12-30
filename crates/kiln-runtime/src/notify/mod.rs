@@ -10,16 +10,16 @@ pub(crate) mod rules;
 
 use std::cell::RefCell;
 
-use kiln_core::history::entered_at;
+use kiln_core::history::{ActorKind, entered_at};
 use kiln_core::place::PlaceConfig;
-use kiln_core::record::{RecordKind, parse_record};
-use kiln_core::tracker::{Assignee, Notifier, TeamLister, Tracker, WorkItemHistory, WorkItemReader, WorkItemWriter};
+use kiln_core::record::{Comment, Record, RecordKind, parse_record};
+use kiln_core::tracker::{Assignee, Notifier, OwnIdentity, TeamLister, Tracker, WorkItemHistory, WorkItemReader, WorkItemWriter};
 use kiln_core::trust::Trust;
 
 use crate::intake::intake_text::handed_back;
 use crate::shared::handback::enter_handed_back;
 use config::{Gate, NotifyConfig};
-use rules::{reminder_due, wait_text};
+use rules::{UNTOLD_AFTER_MS, reminder_due, wait_text};
 
 /// The reason of a hand-back made because no person is configured to be told.
 const NO_PERSON: &str = "no person configured";
@@ -37,6 +37,8 @@ pub struct NotifyEnv<'a> {
     pub reader: &'a dyn WorkItemReader,
     pub lister: &'a dyn TeamLister,
     pub history: &'a dyn WorkItemHistory,
+    /// Tells Kiln's own account from a person who made a request.
+    pub identity: &'a dyn OwnIdentity,
     /// Milliseconds since the Unix epoch.
     pub now_ms: &'a dyn Fn() -> i64,
     /// Notifications that failed, for the pass's report: a notification is sent after the hand-back or move it tells of
@@ -46,7 +48,7 @@ pub struct NotifyEnv<'a> {
 
 impl<'a> NotifyEnv<'a> {
     /// The environment of a tracker that has every part, and the settings the loop was started with.
-    pub fn of_tracker<T: Tracker + Notifier>(
+    pub fn of_tracker<T: Tracker + Notifier + OwnIdentity>(
         cfg: &'a crate::config::Config,
         notify: &'a NotifyConfig,
         trust: &'a Trust,
@@ -64,14 +66,27 @@ impl<'a> NotifyEnv<'a> {
             reader: tracker,
             lister: tracker,
             history: tracker,
+            identity: tracker,
             now_ms,
             failures: RefCell::default(),
         }
     }
 
-    /// Whether [`on_wait`] hands the work item back for want of a person to tell, instead of leaving it to wait at `gate`.
-    pub(crate) fn hands_back(&self, gate: Gate) -> bool {
-        self.cfg.configured && gate != Gate::HandBack && self.cfg.person_for(gate).is_none()
+    /// The email of the person `gate` waits for on this work item. A feature request's gates wait for the person who made it,
+    /// as nobody else can say what they want; when that is not known, or is not somebody Kiln may ask, for the configured one.
+    fn person(&self, id: &str, gate: Gate) -> Option<String> {
+        let requester = gate.is_the_requesters().then(|| self.requester(id)).flatten();
+        requester.or_else(|| self.cfg.person_for(gate).map(str::to_string))
+    }
+
+    /// The email of the trusted person who made the work item. None when Kiln made it, or when any of this cannot be read.
+    fn requester(&self, id: &str) -> Option<String> {
+        let creator = self.reader.creator(id).ok()?;
+        let person = creator.kind == ActorKind::Person && self.trust.allows(&creator.id);
+        if !person || self.identity.own_user_id().ok()? == creator.id {
+            return None;
+        }
+        self.notifier.email_of(&creator.id).ok()
     }
 
     /// The notifications that failed since the last call, each a line for the pass's report.
@@ -93,7 +108,11 @@ pub(crate) fn system_ms() -> i64 {
 
 /// The environment a live loop notifies with, from the loaded configuration. A `[notify]` section with problems refuses
 /// the pass, so no hand-back is made that cannot tell anyone.
-pub(crate) fn live_env<'a, T: Tracker + Notifier>(cfg: &'a crate::config::Config, trust: &'a Trust, tracker: &'a T) -> Result<NotifyEnv<'a>, String> {
+pub(crate) fn live_env<'a, T: Tracker + Notifier + OwnIdentity>(
+    cfg: &'a crate::config::Config,
+    trust: &'a Trust,
+    tracker: &'a T,
+) -> Result<NotifyEnv<'a>, String> {
     let notify = cfg.notify.as_ref().map_err(|problems| format!("the pass is refused: the [notify] section has problems: {}", problems.join("; ")))?;
     Ok(NotifyEnv::of_tracker(cfg, notify, trust, tracker, &system_ms))
 }
@@ -108,18 +127,25 @@ pub(crate) fn live_env<'a, T: Tracker + Notifier>(cfg: &'a crate::config::Config
 /// never fails the caller. It is recorded in `env.failures` (the pass reports it, see [`take_failures`]) and `Ok` is
 /// answered. `Err` is only the `no person configured` hand-back itself failing, which is a failed hand-back.
 pub fn on_wait(env: &NotifyEnv, id: &str, gate: Gate) -> Result<(), String> {
+    tell_or_hand_back(env, id, gate).map(|_| ())
+}
+
+/// [`on_wait`], answering whether the work item was handed back for want of a person to tell.
+pub(crate) fn tell_or_hand_back(env: &NotifyEnv, id: &str, gate: Gate) -> Result<bool, String> {
     // No `[notify]` section: the feature is off, and nothing is told or handed back.
     if !env.cfg.configured {
-        return Ok(());
+        return Ok(false);
     }
-    if env.hands_back(gate) {
-        return hand_back_no_person(env, id);
+    match env.person(id, gate) {
+        Some(person) => {
+            if let Err(why) = notify_person(env, id, gate, &person) {
+                env.failures.borrow_mut().push(why);
+            }
+            Ok(false)
+        }
+        None if gate == Gate::HandBack => Ok(false),
+        None => hand_back_no_person(env, id).map(|()| true),
     }
-    let Some(person) = env.cfg.person_for(gate) else { return Ok(()) };
-    if let Err(why) = notify_person(env, id, gate, person) {
-        env.failures.borrow_mut().push(why);
-    }
-    Ok(())
 }
 
 fn notify_person(env: &NotifyEnv, id: &str, gate: Gate, person: &str) -> Result<(), String> {
@@ -134,14 +160,16 @@ fn notify_person(env: &NotifyEnv, id: &str, gate: Gate, person: &str) -> Result<
 }
 
 /// The reminders of a loop's sweep, as lines for its report: what was reminded and what could not be. Best-effort: it
-/// reads and writes nothing when no person is configured, and an error is a line, never a failure of the sweep.
+/// reads and writes nothing when there can be nobody to tell (no person is configured, and no feature statuses, whose
+/// requests have a person of their own), and an error is a line, never a failure of the sweep.
 pub(crate) fn remind_in_sweep(env: &NotifyEnv) -> Vec<String> {
-    if !env.cfg.has_person() {
+    if !env.cfg.configured || !(env.cfg.has_person() || env.place.feature.is_some()) {
         return Vec::new();
     }
     let report = remind_once(env);
     let reminded = report.reminded.into_iter().map(|r| format!("notify: reminded {r}"));
-    reminded.chain(report.errors.into_iter().map(|e| format!("notify: {e}"))).collect()
+    let handed_back = report.handed_back.into_iter().map(|h| format!("notify: handed back {h}: {NO_PERSON}"));
+    reminded.chain(handed_back).chain(report.errors.into_iter().map(|e| format!("notify: {e}"))).collect()
 }
 
 /// The label, the comment, then the move, as every hand-back is written.
@@ -160,15 +188,25 @@ pub struct NotifyReport {
     pub skipped: Vec<String>,
     /// Reminders that could not be sent.
     pub errors: Vec<String>,
+    /// Work items handed back, since no person is configured to be told of their wait.
+    pub handed_back: Vec<String>,
 }
 
-/// Reminds the person of each work item of the team that has waited a period in `Plan Review`, `In Review` or
-/// `Handed Back`, up to the maximum since it entered. A work item whose history or comments cannot be read is skipped,
-/// never reminded on a guess; a failure on one work item does not stop the others.
+/// Reminds the person of each work item of the team that has waited a period in `Plan Review`, `In Review`,
+/// `Handed Back` or, for a feature request, `Needs answers` or `Spec review`, up to the maximum since it entered. A feature
+/// request nobody was told of (the pass that moved it was killed before) is told of first, or handed back when there is
+/// nobody to tell. A work item whose history or comments cannot be read is skipped, never reminded on a guess; a failure on
+/// one work item does not stop the others.
 pub fn remind_once(env: &NotifyEnv) -> NotifyReport {
     let mut report = NotifyReport::default();
-    let waiting =
-        [(env.place.plan_review.as_deref(), Gate::Plan), (Some(env.place.review.as_str()), Gate::Pull), (env.place.handed_back.as_deref(), Gate::HandBack)];
+    let feature = env.place.feature.as_ref();
+    let waiting = [
+        (env.place.plan_review.as_deref(), Gate::Plan),
+        (Some(env.place.review.as_str()), Gate::Pull),
+        (env.place.handed_back.as_deref(), Gate::HandBack),
+        (feature.map(|f| f.needs_answers.as_str()), Gate::Answers),
+        (feature.map(|f| f.spec_review.as_str()), Gate::Spec),
+    ];
     let items = match env.lister.list_team_work_items(env.team) {
         Ok(items) => items,
         Err(e) => {
@@ -178,46 +216,67 @@ pub fn remind_once(env: &NotifyEnv) -> NotifyReport {
     };
     for item in items {
         let Some((state, gate)) = waiting.iter().find_map(|(s, g)| s.filter(|s| *s == item.state).map(|s| (s, *g))) else { continue };
-        let id = item.identifier.as_str();
-        let Some(person) = env.cfg.person_for(gate) else {
-            report.skipped.push(format!("{id}: no person configured for {state}"));
-            continue;
-        };
-        let events = match env.history.history(id) {
-            Ok(events) => events,
-            Err(e) => {
-                report.skipped.push(format!("{id}: its history could not be read: {e}"));
-                continue;
-            }
-        };
-        let Some(entered) = entered_at(&events, state) else {
-            report.skipped.push(format!("{id}: the history does not show when it entered {state}"));
-            continue;
-        };
-        let comments = match env.reader.work_item(id) {
-            Ok(text) => text.comments,
-            Err(e) => {
-                report.skipped.push(format!("{id}: its comments could not be read: {e}"));
-                continue;
-            }
-        };
-        let counted: Vec<i64> = comments
-            .iter()
-            .filter_map(parse_record)
-            .filter(|r| env.trust.counts(r) && r.created_at >= entered && matches!(&r.kind, RecordKind::Reminder { state: s } if s == state))
-            .map(|r| r.created_at)
-            .collect();
-        let sent = u32::try_from(counted.len()).unwrap_or(u32::MAX);
-        if !reminder_due(entered, counted.iter().copied().max(), (env.now_ms)(), env.cfg.escalate_after_hours, env.cfg.escalate_max_reminders, sent) {
-            continue;
-        }
-        let body = format!("**Factory \u{b7} reminder** ({state})\n\n{}", wait_text(gate));
-        match env.notifier.mention(id, person, &body) {
-            Ok(()) => report.reminded.push(format!("{id} ({state})")),
-            Err(e) => report.errors.push(format!("{id}: the reminder could not be sent: {e}")),
+        if let Err(why) = remind_of(env, &item.identifier, state, gate, &mut report) {
+            report.skipped.push(format!("{}: {why}", item.identifier));
         }
     }
     report
+}
+
+/// Reminds the person of one work item that waits in `state`, if it is time to. `Err` is why it is left alone.
+fn remind_of(env: &NotifyEnv, id: &str, state: &str, gate: Gate, report: &mut NotifyReport) -> Result<(), String> {
+    let nobody = || format!("no person configured for {state}");
+    // A requester is looked up only when there is something to tell them.
+    if !env.cfg.configured || !gate.is_the_requesters() && env.cfg.person_for(gate).is_none() {
+        return Err(nobody());
+    }
+    let events = env.history.history(id).map_err(|e| format!("its history could not be read: {e}"))?;
+    let entered = entered_at(&events, state).ok_or_else(|| format!("the history does not show when it entered {state}"))?;
+    let comments = env.reader.work_item(id).map_err(|e| format!("its comments could not be read: {e}"))?.comments;
+    let records: Vec<Record> = comments.iter().filter_map(parse_record).filter(|r| env.trust.counts(r)).collect();
+    let since_entry = || records.iter().filter(|r| r.created_at >= entered);
+    let sent: Vec<i64> = since_entry().filter(|r| matches!(&r.kind, RecordKind::Reminder { state: s } if s == state)).map(|r| r.created_at).collect();
+    let now = (env.now_ms)();
+    if gate.is_the_requesters() {
+        if !records.iter().any(|r| r.kind == RecordKind::Request) {
+            return Err(format!("it is in {state} and has no request record, so it is no feature request of Kiln's"));
+        }
+        let begun = since_entry().any(|r| matches!(&r.kind, RecordKind::HandedBack { station } if station == "notify"));
+        let told = |c: &Comment| c.created_at >= entered && env.trust.allows(&c.author) && c.body.starts_with(wait_text(gate));
+        if begun || sent.is_empty() && !comments.iter().any(told) {
+            // The pass that moved it here may still be running.
+            if now >= entered.saturating_add(UNTOLD_AFTER_MS) {
+                finish_telling(env, id, state, gate, begun, report);
+            }
+            return Ok(());
+        }
+    }
+    let count = u32::try_from(sent.len()).unwrap_or(u32::MAX);
+    if !reminder_due(entered, sent.iter().copied().max(), now, env.cfg.escalate_after_hours, env.cfg.escalate_max_reminders, count) {
+        return Ok(());
+    }
+    let person = env.person(id, gate).ok_or_else(nobody)?;
+    let body = format!("**Factory \u{b7} reminder** ({state})\n\n{}", wait_text(gate));
+    match env.notifier.mention(id, &person, &body) {
+        Ok(()) => report.reminded.push(format!("{id} ({state})")),
+        Err(e) => report.errors.push(format!("{id}: the reminder could not be sent: {e}")),
+    }
+    Ok(())
+}
+
+/// Does what is left of [`on_wait`] for a work item whose pass was killed: tells the person, or hands it back when there is
+/// nobody to tell. Of a hand-back that was `begun`, its record posted, only the move is left.
+fn finish_telling(env: &NotifyEnv, id: &str, state: &str, gate: Gate, begun: bool, report: &mut NotifyReport) {
+    let person = if begun { None } else { env.person(id, gate) };
+    let (list, done) = match person {
+        Some(person) => (&mut report.reminded, notify_person(env, id, gate, &person)),
+        None if begun => (&mut report.handed_back, enter_handed_back(env.writer, env.place, id)),
+        None => (&mut report.handed_back, hand_back_no_person(env, id)),
+    };
+    match done {
+        Ok(()) => list.push(format!("{id} ({state})")),
+        Err(why) => report.errors.push(why),
+    }
 }
 
 /// What a loop's tests need to be given a [`NotifyEnv`]: the parts a hand-back does not touch, and a configuration.
@@ -246,6 +305,12 @@ pub(crate) mod testkit {
     impl WorkItemHistory for Inert {
         fn history(&self, _: &str) -> Result<Vec<HistoryEvent>, SourceError> {
             Ok(vec![])
+        }
+    }
+
+    impl OwnIdentity for Inert {
+        fn own_user_id(&self) -> Result<String, SourceError> {
+            Err(SourceError::NotFound("this fake is nobody".into()))
         }
     }
 
@@ -329,6 +394,7 @@ pub(crate) mod testkit {
             reader: t,
             lister: t,
             history: t,
+            identity: &Inert,
             now_ms,
             failures: RefCell::default(),
         }
@@ -361,6 +427,7 @@ pub(crate) mod testkit {
             reader: &Inert,
             lister: &Inert,
             history: &Inert,
+            identity: &Inert,
             now_ms: &|| 0,
             failures: RefCell::default(),
         })
@@ -384,11 +451,26 @@ mod tests {
         history_fails_for: Option<&'static str>,
         entered: i64,
         reminders: Vec<Comment>,
+        creator: Option<Actor>,
+        email: Option<&'static str>,
+        own_id: Option<&'static str>,
+        fails: Option<&'static str>,
     }
 
     impl Fake {
         fn new() -> Fake {
-            Fake { calls: RefCell::default(), assignee: Assignee::Assigned, items: vec![], history_fails_for: None, entered: 0, reminders: vec![] }
+            Fake {
+                calls: RefCell::default(),
+                assignee: Assignee::Assigned,
+                items: vec![],
+                history_fails_for: None,
+                entered: 0,
+                reminders: vec![],
+                creator: None,
+                email: None,
+                own_id: Some("bot"),
+                fails: None,
+            }
         }
         fn calls(&self) -> Vec<String> {
             self.calls.borrow().clone()
@@ -399,6 +481,10 @@ mod tests {
         fn assign_if_unassigned(&self, id: &str, email: &str) -> Result<Assignee, SourceError> {
             self.calls.borrow_mut().push(format!("assign {id} {email}"));
             Ok(self.assignee.clone())
+        }
+        fn email_of(&self, user_id: &str) -> Result<String, SourceError> {
+            assert_eq!(Some(user_id), self.creator.as_ref().map(|c| c.id.as_str()));
+            self.email.map(str::to_string).ok_or(SourceError::Status(500))
         }
         fn mention(&self, id: &str, email: &str, text: &str) -> Result<(), SourceError> {
             self.calls.borrow_mut().push(format!("mention {id} {email} {}", text.lines().next().unwrap_or_default()));
@@ -411,6 +497,9 @@ mod tests {
             Ok(())
         }
         fn set_state(&self, id: &str, state: &str) -> Result<(), SourceError> {
+            if self.fails == Some("state") {
+                return Err(SourceError::Status(500));
+            }
             self.calls.borrow_mut().push(format!("state {id} {state}"));
             Ok(())
         }
@@ -424,7 +513,7 @@ mod tests {
     }
     impl WorkItemReader for Fake {
         fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
-            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+            self.creator.clone().ok_or_else(|| SourceError::NotFound(id.to_string()))
         }
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
             Ok(WorkItemText {
@@ -435,6 +524,11 @@ mod tests {
                 labels: vec![],
                 comments: self.reminders.clone(),
             })
+        }
+    }
+    impl OwnIdentity for Fake {
+        fn own_user_id(&self) -> Result<String, SourceError> {
+            self.own_id.map(str::to_string).ok_or(SourceError::Status(500))
         }
     }
     impl TeamLister for Fake {
@@ -470,7 +564,13 @@ mod tests {
             wait_labels: vec!["needs-review".into()],
             plan_review: Some("Plan Review".into()),
             handed_back: Some("Handed Back".into()),
-            feature: None,
+            feature: Some(kiln_core::place::FeatureStates {
+                ideating: "Ideating".into(),
+                needs_answers: "Needs answers".into(),
+                spec_review: "Spec review".into(),
+                spec_approved: "Spec approved".into(),
+                in_delivery: "In delivery".into(),
+            }),
         }
     }
 
@@ -487,7 +587,7 @@ mod tests {
     }
 
     fn run<T>(fake: &Fake, notify: &NotifyConfig, now: i64, f: impl FnOnce(&NotifyEnv) -> T) -> T {
-        let (place, trust) = (place(), Trust::new(["bot".to_string()]));
+        let (place, trust) = (place(), Trust::new(["bot".to_string(), "u-bo".to_string()]));
         let clock = move || now;
         let env = NotifyEnv {
             cfg: notify,
@@ -500,6 +600,7 @@ mod tests {
             reader: fake,
             lister: fake,
             history: fake,
+            identity: fake,
             now_ms: &clock,
             failures: RefCell::default(),
         };
@@ -614,5 +715,164 @@ mod tests {
         assert!(run(&fake, &owner, 41 * H, remind_once).reminded.is_empty());
         assert!(run(&fake, &owner, 44 * H - 1, remind_once).reminded.is_empty());
         assert_eq!(run(&fake, &owner, 44 * H, remind_once).reminded.len(), 1);
+    }
+
+    fn bo() -> Option<Actor> {
+        Some(Actor { id: "u-bo".into(), kind: ActorKind::Person })
+    }
+
+    #[test]
+    fn a_questions_gate_assigns_the_requester_and_falls_back_to_the_owner() {
+        let owner = cfg(Some("ada@example.com"));
+        let told = |fake: &Fake, gate: Gate| {
+            run(fake, &owner, 0, |env| {
+                on_wait(env, "CLM-1", gate).unwrap();
+                assert!(env.take_failures().is_empty(), "the owner is told instead, so nothing failed");
+            });
+            fake.calls()[0].clone()
+        };
+        let requester = || Fake { creator: bo(), email: Some("bo@example.com"), ..Fake::new() };
+        for gate in [Gate::Answers, Gate::Spec] {
+            let fake = requester();
+            assert_eq!(told(&fake, gate), "assign CLM-1 bo@example.com");
+            assert_eq!(fake.calls()[1], format!("mention CLM-1 bo@example.com {}", wait_text(gate)));
+            // Unreadable, not a person, not trusted, without an email, and Kiln itself or not told from it.
+            for fake in [
+                Fake { creator: None, ..requester() },
+                Fake { creator: Some(Actor { id: "u-bo".into(), kind: ActorKind::App }), ..requester() },
+                Fake { creator: Some(Actor { id: "u-eve".into(), kind: ActorKind::Person }), ..requester() },
+                Fake { email: None, ..requester() },
+                Fake { own_id: Some("u-bo"), ..requester() },
+                Fake { own_id: None, ..requester() },
+            ] {
+                assert_eq!(told(&fake, gate), "assign CLM-1 ada@example.com", "{gate:?} {:?} {:?}", fake.creator, fake.own_id);
+            }
+        }
+        // The other gates are the configured person's, whoever made the work item.
+        for gate in [Gate::Plan, Gate::Pull, Gate::HandBack] {
+            assert_eq!(told(&requester(), gate), "assign CLM-1 ada@example.com", "{gate:?}");
+        }
+    }
+
+    #[test]
+    fn a_requester_who_can_be_told_needs_no_configured_person() {
+        let fake = Fake { creator: bo(), email: Some("bo@example.com"), ..Fake::new() };
+        run(&fake, &cfg(None), 0, |env| on_wait(env, "CLM-1", Gate::Answers)).unwrap();
+        assert!(fake.calls()[0].starts_with("assign CLM-1 bo@example.com"), "{:?}", fake.calls());
+        let fake = Fake::new();
+        run(&fake, &cfg(None), 0, |env| on_wait(env, "CLM-1", Gate::Answers)).unwrap();
+        assert_eq!(fake.calls().last().unwrap(), "state CLM-1 Handed Back", "nobody at all: handed back as any gate is");
+    }
+
+    fn said(at: i64, author: &str, body: &str) -> Comment {
+        Comment { id: format!("c{at}"), author: author.into(), created_at: at, body: body.into() }
+    }
+
+    /// A feature item in `state` since `H`, with these comments after its request record.
+    fn waiting(state: &'static str, comments: Vec<Comment>) -> Fake {
+        let request = said(1, "bot", "**Factory \u{b7} request**\n\nBuild a bus map.");
+        let reminders = [vec![request], comments].concat();
+        Fake { items: vec![("CLM-1", state)], entered: H, reminders, creator: bo(), email: Some("bo@example.com"), ..Fake::new() }
+    }
+
+    #[test]
+    fn reminders_cover_needs_answers_and_spec_review() {
+        let owner = cfg(Some("ada@example.com"));
+        for (state, gate) in [("Needs answers", Gate::Answers), ("Spec review", Gate::Spec)] {
+            let told = said(H, "bot", &format!("{}\n\n@[bo](u-bo)", wait_text(gate)));
+            let fake = waiting(state, vec![told.clone()]);
+            assert!(run(&fake, &owner, 5 * H - 1, remind_once).reminded.is_empty(), "before the period");
+            assert_eq!(run(&fake, &owner, 5 * H, remind_once).reminded, [format!("CLM-1 ({state})")]);
+            assert_eq!(fake.calls(), [format!("mention CLM-1 bo@example.com **Factory \u{b7} reminder** ({state})")], "the requester is reminded");
+            // The next one is due a period after it, and there are at most three.
+            let reminder = |n: i64| said(H + 4 * n * H, "bot", &format!("**Factory \u{b7} reminder** ({state})"));
+            let fake = waiting(state, vec![told.clone(), reminder(1)]);
+            assert!(run(&fake, &owner, 9 * H - 1, remind_once).reminded.is_empty());
+            assert_eq!(run(&fake, &owner, 9 * H, remind_once).reminded.len(), 1);
+            let fake = waiting(state, vec![told, reminder(1), reminder(2), reminder(3)]);
+            assert!(run(&fake, &owner, 100 * H, remind_once).reminded.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_wait_nobody_was_told_of_is_told_once_without_waiting_a_period() {
+        let owner = cfg(Some("ada@example.com"));
+        let grace = rules::UNTOLD_AFTER_MS;
+        for (state, gate) in [("Needs answers", Gate::Answers), ("Spec review", Gate::Spec)] {
+            // One told in an earlier stay, and words like it from a stranger, do not count.
+            let before = said(H - 1, "bot", wait_text(gate));
+            let fake = waiting(state, vec![before, said(H, "stranger", wait_text(gate))]);
+            assert!(run(&fake, &owner, H + grace - 1, remind_once).reminded.is_empty(), "the pass that moved it may still be about to tell");
+            assert_eq!(run(&fake, &owner, H + grace, remind_once).reminded, [format!("CLM-1 ({state})")]);
+            assert_eq!(fake.calls(), ["assign CLM-1 bo@example.com".to_string(), format!("mention CLM-1 bo@example.com {}", wait_text(gate))]);
+            // Its own comment, or a reminder, is found by the next pass.
+            for body in [format!("{}\n\n@[bo](u-bo)", wait_text(gate)), format!("**Factory \u{b7} reminder** ({state})")] {
+                let fake = waiting(state, vec![said(H + grace, "bot", &body)]);
+                assert!(run(&fake, &owner, H + grace + 1, remind_once).reminded.is_empty(), "{body}");
+                assert!(fake.calls().is_empty());
+            }
+        }
+        // The other statuses have only their reminders.
+        for state in ["Plan Review", "In Review", "Handed Back", "Ideating", "Spec approved", "In delivery"] {
+            assert!(run(&waiting(state, vec![]), &owner, H + grace, remind_once).reminded.is_empty(), "{state}");
+        }
+    }
+
+    #[test]
+    fn an_item_with_no_request_record_is_nobodys_wait() {
+        let mut fake = waiting("Needs answers", vec![]);
+        fake.reminders.clear();
+        let report = run(&fake, &cfg(Some("ada@example.com")), 50 * H, remind_once);
+        assert!(fake.calls().is_empty() && report.reminded.is_empty());
+        assert!(report.skipped[0].starts_with("CLM-1: ") && report.skipped[0].contains("request"), "{report:?}");
+        // A record of a stranger's is none.
+        let mut fake = waiting("Needs answers", vec![]);
+        fake.reminders[0].author = "stranger".into();
+        run(&fake, &cfg(Some("ada@example.com")), 50 * H, remind_once);
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_hand_back_for_want_of_a_person_that_was_cut_short_is_finished() {
+        let nobody = |comments| Fake { creator: None, ..waiting("Needs answers", comments) };
+        let grace = rules::UNTOLD_AFTER_MS;
+        // Killed before anything was written, or after the label.
+        let fake = nobody(vec![]);
+        assert!(run(&fake, &cfg(None), H + grace - 1, remind_once).handed_back.is_empty());
+        let report = run(&fake, &cfg(None), H + grace, remind_once);
+        assert_eq!(fake.calls(), ["label CLM-1 needs-review", "comment CLM-1 **Factory \u{b7} handed back** (notify)", "state CLM-1 Handed Back"]);
+        assert_eq!(report.handed_back, ["CLM-1 (Needs answers)"]);
+        // Killed after the record: only the move is left.
+        let fake = nobody(vec![said(H, "bot", "**Factory \u{b7} handed back** (notify)\n\nno person configured")]);
+        run(&fake, &cfg(None), H + grace, remind_once);
+        assert_eq!(fake.calls(), ["state CLM-1 Handed Back"]);
+        // One of an earlier stay is done with, and a failure is said.
+        let fake = Fake { fails: Some("state"), ..nobody(vec![said(H - 1, "bot", "**Factory \u{b7} handed back** (notify)")]) };
+        let report = run(&fake, &cfg(None), H + grace, remind_once);
+        assert_eq!(fake.calls().len(), 2);
+        assert!(report.handed_back.is_empty() && report.errors[0].starts_with("CLM-1: "), "{report:?}");
+    }
+
+    #[test]
+    fn a_hand_back_that_was_begun_is_finished_even_when_a_person_can_be_told_now() {
+        let fake = waiting("Spec review", vec![said(H, "bot", "**Factory \u{b7} handed back** (notify)")]);
+        run(&fake, &cfg(Some("ada@example.com")), 5 * H, remind_once);
+        assert_eq!(fake.calls(), ["state CLM-1 Handed Back"]);
+    }
+
+    #[test]
+    fn without_a_notify_section_no_feature_wait_is_told_or_handed_back() {
+        let fake = Fake { creator: None, ..waiting("Needs answers", vec![]) };
+        run(&fake, &NotifyConfig::default(), 50 * H, remind_once);
+        run(&fake, &NotifyConfig::default(), 50 * H, remind_in_sweep);
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn the_sweep_tells_a_requester_when_no_person_is_configured() {
+        let fake = waiting("Needs answers", vec![]);
+        assert_eq!(run(&fake, &cfg(None), 5 * H, remind_in_sweep), ["notify: reminded CLM-1 (Needs answers)"]);
+        let fake = Fake { creator: None, ..waiting("Needs answers", vec![]) };
+        assert_eq!(run(&fake, &cfg(None), 5 * H, remind_in_sweep), ["notify: handed back CLM-1 (Needs answers): no person configured"]);
     }
 }

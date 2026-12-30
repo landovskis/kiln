@@ -3,8 +3,8 @@
 //! Definitions (the design's "Measuring"): a request starts when its work item is created and ends at the work item's
 //! last move to Done; Cancelled work items are left out; a work item whose history could not be read is left out and
 //! counted. A request belongs to the (UTC) month it ended in. Human wait is the time in `Plan Review`, `In Review` and
-//! `Handed Back`; past work has no `Plan Review` or `Handed Back`, so its wait is the time in `In Review` plus the time a
-//! wait label was on.
+//! `Handed Back`, and for a feature request in `Needs answers` and `Spec review`; past work has none of these but `In
+//! Review`, so its wait is the time in `In Review` plus the time a wait label was on.
 //!
 //! Change failure is over **deployed batches**, as the PRD defines it, not over requests. A batch is what the merge loop
 //! merges together and the deploy loop deploys together; its identity is its merge sha, which every work item of the batch
@@ -37,6 +37,9 @@ pub struct MetricsCfg {
     pub in_review: String,
     pub plan_review: Option<String>,
     pub handed_back: Option<String>,
+    /// The statuses in which a feature request waits for a person: its questions and its specification. Empty without a
+    /// feature loop.
+    pub feature_waits: Vec<String>,
     /// The labels that say a work item waits for a person.
     pub wait_labels: Vec<String>,
 }
@@ -122,8 +125,10 @@ fn ended_at(item: &WorkItemFacts, cfg: &MetricsCfg) -> Option<i64> {
 /// past work's `In Review` and wait labels did).
 fn human_wait(history: &[HistoryEvent], cfg: &MetricsCfg, until: i64) -> (i64, bool) {
     let visits = |state: &Option<String>| state.as_deref().is_some_and(|s| history.iter().any(|e| matches!(&e.change, Change::State { to, .. } if to == s)));
-    if visits(&cfg.plan_review) || visits(&cfg.handed_back) {
-        let states: Vec<&str> = [cfg.plan_review.as_deref(), Some(cfg.in_review.as_str()), cfg.handed_back.as_deref()].into_iter().flatten().collect();
+    let feature = cfg.feature_waits.iter().any(|s| visits(&Some(s.clone())));
+    if feature || visits(&cfg.plan_review) || visits(&cfg.handed_back) {
+        let own = [cfg.plan_review.as_deref(), Some(cfg.in_review.as_str()), cfg.handed_back.as_deref()];
+        let states: Vec<&str> = own.into_iter().flatten().chain(cfg.feature_waits.iter().map(String::as_str)).collect();
         (time_in_states(history, &states, until), true)
     } else {
         let labels: Vec<&str> = cfg.wait_labels.iter().map(String::as_str).collect();
@@ -268,6 +273,7 @@ mod tests {
             in_review: "In Review".into(),
             plan_review: Some("Plan Review".into()),
             handed_back: Some("Handed Back".into()),
+            feature_waits: vec!["Needs answers".into(), "Spec review".into()],
             wait_labels: vec!["needs-review".into()],
         }
     }
@@ -349,6 +355,22 @@ mod tests {
         ];
         let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)]);
         assert!((m.human_wait_share - 0.4).abs() < 1e-9, "{}", m.human_wait_share);
+    }
+
+    #[test]
+    fn a_feature_requests_human_wait_is_its_time_in_needs_answers_and_spec_review() {
+        for state in ["Needs answers", "Spec review"] {
+            let history = vec![
+                mv(DEC, None, "Ideating"),
+                mv(DEC + H, Some("Ideating"), state),
+                // Handed back's label is on all the while: it is the past's measure, and is not added.
+                ev(DEC + H, Change::LabelAdded("needs-review".into())),
+                mv(DEC + 4 * H, Some(state), "Ideating"),
+                mv(DEC + 10 * H, Some("Ideating"), "Done"),
+            ];
+            let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)]);
+            assert!((m.human_wait_share - 0.3).abs() < 1e-9, "{state}: {}", m.human_wait_share);
+        }
     }
 
     #[test]

@@ -10,17 +10,16 @@ pub enum Gate {
     /// A hand-back waiting for a decision (`Handed Back`).
     HandBack,
     /// A feature request's questions waiting for answers (`Needs answers`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the feature loop is run by the daemon from stage 2's task 6; the compiler then fails this expectation: remove it")
-    )]
     Answers,
     /// A feature's specification waiting for approval (`Spec review`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the feature loop is run by the daemon from stage 2's task 6; the compiler then fails this expectation: remove it")
-    )]
     Spec,
+}
+
+impl Gate {
+    /// Whether the wait is for the person who made the request, before the configured one.
+    pub fn is_the_requesters(self) -> bool {
+        matches!(self, Gate::Answers | Gate::Spec)
+    }
 }
 
 /// The people to notify (Linear users, by email) and how often to remind them.
@@ -63,7 +62,7 @@ impl NotifyConfig {
             Gate::Plan => &self.plan,
             Gate::Pull => &self.pull,
             Gate::HandBack => &self.handback,
-            // No key of their own yet: the owner is told.
+            // The requester's: the owner stands in when they cannot be told.
             Gate::Answers | Gate::Spec => &None,
         };
         own.as_deref().or(self.owner.as_deref())
