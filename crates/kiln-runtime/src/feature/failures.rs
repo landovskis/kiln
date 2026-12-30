@@ -57,9 +57,15 @@ pub(crate) struct InMemory {
     pub items: std::cell::RefCell<std::collections::BTreeMap<String, FailedSteps>>,
     /// The log cannot be read or written.
     pub broken: std::cell::Cell<bool>,
+    /// The log can be read and not written.
+    pub read_only: std::cell::Cell<bool>,
 }
 
 impl InMemory {
+    fn writable(&self) -> Result<(), String> {
+        self.usable()?;
+        if self.read_only.get() { Err("the database is read-only".to_string()) } else { Ok(()) }
+    }
     fn usable(&self) -> Result<(), String> {
         if self.broken.get() { Err("the database is locked".to_string()) } else { Ok(()) }
     }
@@ -71,12 +77,12 @@ impl FailureLog for InMemory {
         Ok(self.items.borrow().get(item).cloned())
     }
     fn set_failed_steps(&self, item: &str, failed: &FailedSteps) -> Result<(), String> {
-        self.usable()?;
+        self.writable()?;
         self.items.borrow_mut().insert(item.to_string(), failed.clone());
         Ok(())
     }
     fn clear_failed_steps(&self, item: &str) -> Result<(), String> {
-        self.usable()?;
+        self.writable()?;
         self.items.borrow_mut().remove(item);
         Ok(())
     }

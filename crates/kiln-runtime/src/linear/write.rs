@@ -473,11 +473,11 @@ impl IssueCreator for LinearClient {
         Ok(unrelated)
     }
 
-    /// Searches in the source issue's team; `file_bug_once` searches in the team it files in.
     fn looks_in(&self, state: &str) -> bool {
         self.filed_states().contains(&state)
     }
 
+    /// Searches in the source issue's team; `file_bug_once` searches in the team it files in.
     fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError> {
         Ok(self.filed(related_to, title, None)?.map(|f| f.identifier))
     }

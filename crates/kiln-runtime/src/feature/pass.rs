@@ -215,6 +215,10 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
         }
         Step::Underway { open } => {
             report.skipped.push(format!("{id}: in {}, with open tasks: {}", states.in_delivery, open.join(", ")));
+            // Every task was read, so a failure to read one before is no longer the latest that happened.
+            if !env.dry_run {
+                forget_failures(env, id, report);
+            }
             return false;
         }
         _ if env.dry_run => {
@@ -241,7 +245,7 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
         Ok(line) => {
             report.lines.push(format!("{id}: {line}"));
             if failed.is_some() {
-                forget_failures(&cx, report);
+                forget_failures(env, id, report);
             }
         }
         Err(why) => {
@@ -250,17 +254,22 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
             if report.stop.is_some() || (env.interrupted)() {
                 return true;
             }
-            let cause = text::one_line(&redact(&why, env.secrets), text::CAUSE_MAX_CHARS);
-            let failed = FailedSteps::after(failed, since, cause);
-            if let Err(e) = env.failures.set_failed_steps(id, &failed) {
-                report.errors.push(format!("{id}: its failed step could not be counted: {e}"));
-            }
-            if failed.too_many() {
-                give_up(&cx, &failed, report);
-            }
+            count_failure(&cx, failed, &why, report);
         }
     }
     true
+}
+
+/// Counts one more failed step, and hands the item back when that is too many.
+fn count_failure(cx: &Cx, before: Option<FailedSteps>, why: &str, report: &mut FeatureReport) {
+    let cause = text::one_line(&redact(why, cx.env.secrets), text::CAUSE_MAX_CHARS);
+    let failed = FailedSteps::after(before, cx.since, cause);
+    if let Err(e) = cx.env.failures.set_failed_steps(cx.id, &failed) {
+        report.errors.push(format!("{}: its failed step could not be counted: {e}", cx.id));
+    }
+    if failed.too_many() {
+        give_up(cx, &failed, report);
+    }
 }
 
 /// Hands back an item whose steps failed too often; answers whether that was done.
@@ -268,7 +277,7 @@ fn give_up(cx: &Cx, failed: &FailedSteps, report: &mut FeatureReport) -> bool {
     match hand_back(cx, &text::failed_too_often(failed.count, &failed.cause), report) {
         Ok(line) => {
             report.lines.push(format!("{}: {line}", cx.id));
-            forget_failures(cx, report);
+            forget_failures(cx.env, cx.id, report);
             true
         }
         Err(why) => {
@@ -278,9 +287,9 @@ fn give_up(cx: &Cx, failed: &FailedSteps, report: &mut FeatureReport) -> bool {
     }
 }
 
-fn forget_failures(cx: &Cx, report: &mut FeatureReport) {
-    if let Err(e) = cx.env.failures.clear_failed_steps(cx.id) {
-        report.errors.push(format!("{}: the count of its failed steps could not be cleared: {e}", cx.id));
+fn forget_failures(env: &FeatureEnv, id: &str, report: &mut FeatureReport) {
+    if let Err(e) = env.failures.clear_failed_steps(id) {
+        report.errors.push(format!("{id}: the count of its failed steps could not be cleared: {e}"));
     }
 }
 
@@ -931,6 +940,8 @@ mod tests {
         unreadable: RefCell<String>,
         /// The work item no comment can be posted on.
         locked: RefCell<String>,
+        /// The state no work item can be moved to.
+        refused_state: RefCell<String>,
         /// The filed work items are looked for in Triage only.
         looks_in_triage_only: Cell<bool>,
     }
@@ -1082,6 +1093,9 @@ mod tests {
             Ok(())
         }
         fn set_state(&self, id: &str, state: &str) -> Result<(), SourceError> {
+            if *self.refused_state.borrow() == state {
+                return Err(SourceError::Status(400));
+            }
             self.write(format!("state {id} {state}"))?;
             self.move_by(id, Actor { id: KILN.into(), kind: ActorKind::App }, state);
             Ok(())
@@ -1195,15 +1209,10 @@ mod tests {
         fn pass(&self, w: &World) -> FeatureReport {
             self.pass_with(w, &self.stations)
         }
-        /// A pass in which the station may fail; the writes made.
-        fn step_with_errors(&self, w: &World) -> Vec<String> {
+        /// A pass that may go wrong; its writes.
+        fn failing_step(&self, w: &World) -> Vec<String> {
             self.pass(w);
             w.take_writes()
-        }
-        fn dry_run_of(&self, w: &World) {
-            let dry = Rig { dry_run: true, failures: InMemory::default(), ..Rig::new() };
-            dry.failures.broken.set(true);
-            assert!(dry.pass(w).errors.is_empty(), "a dry run does not look at the count");
         }
         fn pass_with(&self, w: &World, stations: &dyn FeatureStations) -> FeatureReport {
             self.pass_until(w, stations, &|| false)
@@ -3212,7 +3221,7 @@ mod tests {
         let fail = || rig.answer(Reply::Bad("not JSON".into()));
         let failing_pass = || {
             fail();
-            assert!(rig.step_with_errors(&w).is_empty());
+            assert!(rig.failing_step(&w).is_empty());
         };
         failing_pass();
         failing_pass();
@@ -3220,7 +3229,7 @@ mod tests {
         assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} prd** (draft 1)"]);
         for _ in 0..2 {
             rig.review(Reply::Bad("not JSON".into()));
-            assert!(rig.step_with_errors(&w).is_empty());
+            assert!(rig.failing_step(&w).is_empty());
         }
         assert_eq!(w.status("CLM-1"), "Ideating");
     }
@@ -3287,14 +3296,15 @@ mod tests {
 
     #[test]
     fn an_item_whose_count_is_not_known_is_left_alone() {
-        let rig = Rig::new();
+        let mut rig = Rig::new();
         let w = ready(&rig);
         rig.failures.broken.set(true);
         rig.answer(document("PRD-ONE"));
         let report = rig.pass(&w);
         assert!(w.take_writes().is_empty());
         assert!(report.errors.iter().any(|e| e.starts_with("CLM-1: ") && e.contains("the database is locked")), "{report:?}");
-        rig.dry_run_of(&w);
+        rig.dry_run = true;
+        assert!(rig.pass(&w).errors.is_empty(), "a dry run does not look at the count");
     }
 
     #[test]
@@ -3338,5 +3348,60 @@ mod tests {
         let report = rig.pass(&w);
         assert!(matches!(report.errors.as_slice(), [e] if e.starts_with("the feature pass is refused") && e.contains("Todo")), "{report:?}");
         assert!(w.take_writes().is_empty());
+    }
+
+    #[test]
+    fn a_pass_that_reads_every_task_starts_the_count_of_unreadable_ones_again() {
+        let (rig, w) = delivering(&["Done", "In Review"]);
+        for _ in 0..4 {
+            for _ in 0..2 {
+                *w.unreadable.borrow_mut() = "CLM-101".into();
+                rig.pass(&w);
+            }
+            w.unreadable.borrow_mut().clear();
+            rig.pass(&w);
+        }
+        assert_eq!(w.status("CLM-1"), "In delivery");
+        assert!(w.take_writes().is_empty());
+    }
+
+    #[test]
+    fn a_close_the_tracker_refuses_three_times_hands_the_feature_back() {
+        let (rig, w) = delivering(&["Done"]);
+        for _ in 0..2 {
+            w.kill_after(0);
+            rig.pass(&w);
+        }
+        *w.refused_state.borrow_mut() = "Done".into();
+        w.revive();
+        rig.pass(&w);
+        assert_eq!(w.take_writes()[..2], HANDED);
+        let why = w.bodies("CLM-1").pop().unwrap();
+        assert!(why.contains("could not be moved to Done") && why.trim_end().ends_with("move this item to In delivery."), "{why}");
+    }
+
+    #[test]
+    fn a_failed_step_that_cannot_be_counted_is_said() {
+        let rig = Rig::new();
+        let w = ready(&rig);
+        rig.failures.read_only.set(true);
+        let report = rig.pass(&w);
+        assert!(report.errors.iter().any(|e| e.starts_with("CLM-1: ") && e.contains("could not be counted") && e.contains("read-only")), "{report:?}");
+        // So is a count that outlives a step that went well.
+        rig.failures.items.borrow_mut().insert("CLM-1".into(), FailedSteps { count: 1, since: None, cause: "why".into() });
+        rig.answer(document("PRD-ONE"));
+        let report = rig.pass(&w);
+        assert_eq!(w.take_writes(), ["comment CLM-1 **Factory \u{b7} prd** (draft 1)"]);
+        assert!(report.errors.iter().any(|e| e.contains("could not be cleared")), "{report:?}");
+    }
+
+    #[test]
+    fn a_dry_run_says_that_an_unreadable_task_would_fail_the_step() {
+        let (mut rig, w) = delivering(&["Done"]);
+        rig.dry_run = true;
+        *w.unreadable.borrow_mut() = "CLM-101".into();
+        let report = rig.pass(&w);
+        assert!(report.lines[0].starts_with("CLM-1: would fail: ") && report.lines[0].contains("CLM-101"), "{report:?}");
+        assert!(rig.failures.items.borrow().is_empty());
     }
 }
