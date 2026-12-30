@@ -4,7 +4,7 @@ Kiln's own settings. A complete, commented example is `deploy/kiln.example.toml`
 The factory's settings are in [`config.json`](factory-config.md).
 
 A problem in a loop's section stops that loop, not the rest of the file. These sections refuse a key they do not know:
-`[daemon]`, `[hooks]`, `[ideate]`, `[sandbox]`, `[runner.stations.*]`, `[plan]`, `[merge]`, `[deploy]`, `[notify]`,
+`[daemon]`, `[hooks]`, `[ideate]`, `[feature]`, `[sandbox]`, `[runner.stations.*]`, `[plan]`, `[merge]`, `[deploy]`, `[notify]`,
 `[budget]` and `[workbench]`. An unknown top-level key, or an unknown key in another section, is ignored.
 
 ## Top level
@@ -47,8 +47,8 @@ See [Products and repositories](../guide/products.md).
 
 ## Loop switches
 
-Every loop is off until its section says `enabled = true`: `[intake]`, `[plan]`, `[implement]`, `[merge]`, `[deploy]` and
-`[ideate]`.
+Every loop is off until its section says `enabled = true`: `[intake]`, `[plan]`, `[implement]`, `[merge]`, `[deploy]`,
+`[ideate]` and `[feature]`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -57,11 +57,17 @@ Every loop is off until its section says `enabled = true`: `[intake]`, `[plan]`,
 | `merge.test_timeout_minutes` | 180 | The batch's test run. |
 | `merge.bisect_max_runs` | 3 | CI runs a search for the culprit of a red batch may spend; 0 turns it off. |
 | `deploy.timeout_minutes` | 120 | How long after a merge the deploy may take. |
-| `deploy.file_fix` | `true` | File an Urgent fix work item for a failed deploy. |
+| `deploy.file_fix` | `true` | File an Urgent fix work item for a failed deploy, which alone may merge over the red `main` it left. |
 | `ideate.max_open` | 5 | The most proposals open at once. |
 | `ideate.interval_hours` | 24 | The least time between passes. |
+| `feature.question_rounds` | 3 | Rounds of questions before a request is handed back. |
+| `feature.review_rounds` | 3 | Reviews of a PRD, a specification or a breakdown before it is handed back. |
+| `feature.max_per_pass` | 3 | Requests one pass takes a step on. |
+| `feature.max_tasks` | 10 | The most tasks of one specification. |
+| `feature.max_record_chars` | 30000 | The longest record posted. |
 
-`[ideate]` also needs `linear.proposed` in `config.json`.
+`[ideate]` also needs `linear.proposed` in `config.json`. `[feature]` needs the five feature statuses and
+`linear.states.handedBack` there, and a `[notify]` section (see [Running the feature loop](../guide/loops/feature.md)).
 
 ## `[implement]`
 
@@ -117,7 +123,7 @@ How a station's Claude run is built and bounded. A loop that runs a station refu
 
 ## `[sandbox]`
 
-Required while `[implement]`, `[intake]` or `[ideate]` is enabled. Paths are absolute or start with `~/`. The secret files
+Required while `[implement]`, `[intake]`, `[ideate]` or `[feature]` is enabled. Paths are absolute or start with `~/`. The secret files
 must be non-empty, mode 0600 or 0400, and outside every folder a sandbox mounts.
 
 | Key | Default | Meaning |
@@ -162,7 +168,7 @@ All in seconds, each above 0 and at most 86400 (`lock_retry_max` is a count, at 
 | `lock_retry_secs` | 30 |
 | `lock_retry_max` | 20 |
 | `deadline_deploy_secs` | 1800 |
-| `deadline_merge_secs`, `deadline_intake_secs`, `deadline_plan_secs`, `deadline_ideate_secs` | 3600 |
+| `deadline_merge_secs`, `deadline_intake_secs`, `deadline_plan_secs`, `deadline_ideate_secs`, `deadline_feature_secs` | 3600 |
 | `deadline_implement_secs` | 7200 |
 
 ## `[hooks]`

@@ -66,6 +66,8 @@ pub struct RunSummary {
     pub status: String,
     /// `None` while the run has none.
     pub conclusion: Option<String>,
+    /// The commit the run is of.
+    pub head_sha: String,
     pub url: String,
 }
 
@@ -197,7 +199,7 @@ mod tests {
             Ok((vec![CheckLine { bucket: "pass".into(), name: "CI".into(), link: String::new() }], String::new()))
         }
         fn postsubmit_latest(&self) -> Result<RunSummary, String> {
-            Ok(RunSummary { id: 1, status: "completed".into(), conclusion: Some("success".into()), url: String::new() })
+            Ok(RunSummary { id: 1, status: "completed".into(), conclusion: Some("success".into()), head_sha: HEAD.into(), url: String::new() })
         }
         fn failed_log(&self, _run: u64) -> Result<String, String> {
             Ok(String::new())

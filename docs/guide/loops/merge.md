@@ -14,7 +14,8 @@ the records and hand-backs to Linear.
 - A batch is dispatched only once the deploy of the one before is recorded, as the skill says. A merged work item with a
   trusted `handed back (deploy)` record and no `deployFailed` label (a failure a person cleared) counts as acknowledged and
   does not hold the batch; while the label is on, it does, and so do an open stop, an incomplete read and a `main` whose newest
-  Postsubmit run is not green; an integration PR left
+  Postsubmit run is not green, except for the open fix of the failed deploy that made it red (see
+  [A failed deploy](deploy.md#a-failed-deploy)); an integration PR left
   open by an earlier pass is resumed (or closed, when nothing in it is approved now) instead of a new batch. A batch whose CI is still running is not waited on: the pass ends with `waiting for CI on #<B>` (a status line,
   no error), and the next pass reads GitHub again and resumes it. A batch that was interrupted is resumed the same way.
   Kiln does either only to an integration PR its database records it opened. Any other is left alone, whoever opened it,
@@ -87,6 +88,25 @@ sqlite3 <db_path> "UPDATE merge_stops SET cleared_at = unixepoch() WHERE cleared
 
 The next merge pass dispatches again. `SELECT repo, step, reason FROM merge_stops WHERE cleared_at IS NULL;` lists what is
 open.
+
+Kiln also notes each integration PR it merged over a red `main` (the `merge_over_red` table), so that a second red commit in a
+row waits for a person (see [A failed deploy](deploy.md#a-failed-deploy)). A pass forgets one that GitHub has closed without a
+merge. When GitHub can no longer say what became of one, every fix over a red `main` is held back with `the merges over a red
+main could not be read`. `SELECT repo, pr FROM merge_over_red WHERE merge_sha IS NULL;` lists those still in question. Find out
+whether the pull request merged:
+
+- **It did not merge.** Delete its note:
+
+  ```
+  sqlite3 <db_path> "DELETE FROM merge_over_red WHERE repo = '<owner/name>' AND pr = <number>;"
+  ```
+
+- **It merged, but GitHub could not say so.** Do not delete the note, or Kiln forgets that the commit was merged over a red
+  `main`. Fill in its merge commit (the full sha) instead:
+
+  ```
+  sqlite3 <db_path> "UPDATE merge_over_red SET merge_sha = '<merge commit>' WHERE repo = '<owner/name>' AND pr = <number>;"
+  ```
 
 Unproven until the first live pass: `batch.py` run by Kiln; `just db` (Docker) from a launchd or cron environment;
 `npm ci`; the `gh` shapes of `pr checks --json`, `run list` and `api .../reviews`; `gh pr merge` as the person from a

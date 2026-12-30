@@ -102,7 +102,7 @@ paused = false
 
 # Per-station overrides of the [runner] values, optional: a station without one gets the shared values. Keys: model,
 # memory, timeout_seconds. Stations: triage, planner, test_writer, implement, writer, reviewer, capture, evidence_check,
-# merge, product_owner, walkthrough. The merge station is meant to run on Opus:
+# merge, product_owner, walkthrough, feature, feature_review, breakdown. The merge station is meant to run on Opus:
 # [runner.stations.merge]
 # model = "claude-opus-5"
 # timeout_seconds = 3600
@@ -121,9 +121,10 @@ paused = false
 # How long after a merge its deploy may take to appear and finish, in minutes (1 or more). Past it the deploy has failed:
 # the batch is handed back and one Urgent fix work item is filed for it. Default 120.
 # timeout_minutes = 120
-# Whether a failed deploy files an Urgent fix work item (in the intake state) and a Done fix closes its batch. Default true.
+# Whether a failed deploy files an Urgent fix work item (in the intake state), the open fix alone may merge over the red
+# main its batch left, and a Done fix closes its batch. Default true.
 # false is the off switch for this behaviour of the live loop: a failed deploy is handed back and held, and nothing is
-# filed, waited for or closed by a fix.
+# filed, waited for, merged over a red main or closed by a fix.
 # file_fix = true
 
 # The intake loop. Optional: the daemon runs it only when enabled is true here. It triages
@@ -143,8 +144,38 @@ paused = false
 # posted earlier are not held. Leave out to hold no plan. Only a person approves: Kiln's own user (the Linear key's) never
 # does, so the key must belong to a dedicated Kiln user.
 # The plan loop's sweep also releases the wait labels of a work item a person moved out of Handed Back, and sends the
-# reminders of [notify]. Unless this loop is enabled, neither happens: with `linear.states.handedBack` set, turn it on.
+# reminders of [notify] for Plan Review, In Review and Handed Back (the feature loop's pass sends those of Needs answers and
+# Spec review itself). Unless this loop is enabled, no label is released and those three get no reminder but from
+# `kiln-runtime notify once`: with `linear.states.handedBack` set, turn it on.
 # require_approval_from = "2026-12-28T00:00:00Z"
+
+# The feature loop. Optional: the daemon runs it only when enabled is true here. It turns a request (an issue a trusted
+# person creates in the Ideating state) into questions, a PRD and a specification, and, once a person approves the
+# specification, into tasks in the intake state. Every key but `enabled` has a default; unknown keys are refused.
+# Needs `linear.states.ideating`, `needsAnswers`, `specReview`, `specApproved` and `inDelivery` in the factory's
+# config.json (for example "Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"), all of them,
+# `linear.states.handedBack`, and a [notify] section, since its waits are a person's. The five, `linear.intake`,
+# `linear.fallback`, `linear.states.working`, `review`, `done`, `planReview` and `handedBack`, and the tracker's closed states
+# must all have different names (`linear.proposed` is not compared: keep it different too). The people who answer and approve
+# must be in `allowed_authors`, and the Linear key must belong to a dedicated Kiln user, whose own comments and moves never
+# count as an answer, an approval or a release. It runs stations, so it needs [runner] and [sandbox] too. See
+# docs/guide/loops/feature.md.
+# [feature]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+# How many rounds of questions a request may have before it is handed back (1 or more), counted from the last time a
+# person moved it to Ideating. Default 3.
+# question_rounds = 3
+# How many reviews a PRD, a specification or a breakdown may have before it is handed back (1 or more), counted the same
+# way. Default 3.
+# review_rounds = 3
+# How many feature work items one pass takes a step on (1 or more). Default 3.
+# max_per_pass = 3
+# The most tasks one specification may be broken into (1 or more). Default 10.
+# max_tasks = 10
+# The longest record, in characters, Kiln posts (1 or more); a longer draft hands the work item back. Default 30000,
+# below Linear's comment limit.
+# max_record_chars = 30000
 
 # The merge loop. Optional, and every key has a default: the daemon runs it only when
 # enabled is true here.
@@ -226,7 +257,8 @@ paused = false
 # comment; one already assigned keeps its assignee, who is mentioned as well. The plan loop's sweep sends the reminders (so
 # `[plan] enabled` must be on); `kiln-runtime notify once` sends them by hand. Emails are resolved to users on first use,
 # not when the settings are checked.
-# Without a `[notify]` section nobody is told and nothing changes: no assignment, no mention, no hand-back.
+# Without a `[notify]` section nobody is told and nothing changes: no assignment, no mention, no hand-back. The feature loop
+# is refused without one, and sends the reminders of its own two statuses itself.
 # With one, a gate with no person (no owner and no key of its own) hands the work item back with the reason
 # "no person configured". Unknown keys are refused.
 # [notify]
@@ -242,8 +274,9 @@ paused = false
 # At most this many reminders for one stay in a state, so an ignored work item does not become noise. Default 3.
 # escalate_max_reminders = 3
 
-# The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
-# or [ideate] is enabled; a live daemon refuses the loops that make sandboxes while the table is missing or bad. The three secret files must be regular, not empty and
+# The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while the implement,
+# intake, ideate or feature loop is enabled; a live daemon refuses the loops that make sandboxes while this table is
+# missing or bad. The three secret files must be regular, not empty and
 # usable by their owner only (mode 0600 or 0400). Paths are absolute, or start with ~/.
 # [sandbox]
 # The toolchain image every sandbox runs, built by crates/kiln-runtime/sandbox/build-image.sh. Default "kiln-toolchain:3".
@@ -285,13 +318,14 @@ paused = false
 # How long to wait for another run's lock, and how many times to try. Defaults 30 and 20.
 # lock_retry_secs = 30
 # lock_retry_max = 20
-# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600, 3600, 7200 and 3600.
+# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600, 3600, 7200, 3600 and 3600.
 # deadline_deploy_secs = 1800
 # deadline_merge_secs = 3600
 # deadline_intake_secs = 3600
 # deadline_plan_secs = 3600
 # deadline_implement_secs = 7200
 # deadline_ideate_secs = 3600
+# deadline_feature_secs = 3600
 
 # The webhook receiver. Optional: leave it out and the daemon runs on its sweep alone. It always listens on 127.0.0.1 (there is
 # no listen setting); a tunnel carries public_host to it. The two secret files hold the webhook secrets, each in a file with

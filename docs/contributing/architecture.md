@@ -29,6 +29,7 @@ One folder per feature. New code goes in the folder of the feature that owns it.
 | `intake/` | The intake and plan loops and their rules. |
 | `implement/` | The implement loop, the import of station commits, evidence. |
 | `ideate/` | The ideate loop. |
+| `feature/` | The feature loop: a request to a specification and its tasks. |
 | `merge/` | The merge loop: preparing, batching, merging, SonarCloud. |
 | `deploy/` | The deploy loop. |
 | `notify/` | Telling and reminding the person. |

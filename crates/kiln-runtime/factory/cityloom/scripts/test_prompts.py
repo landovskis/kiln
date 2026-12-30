@@ -77,3 +77,13 @@ def test_every_recipe_named_is_one_of_cityloom() -> None:
     recipes = set(re.findall(r"^([a-z][a-z0-9-]*)(?:[ \t][^\n]*?)?:(?!=)", justfile, re.MULTILINE))
     unknown = {(path.name, name) for path in [*AGENTS, CAPTURE] for name in RECIPE.findall(path.read_text(encoding="utf-8"))}
     assert sorted((file, name) for file, name in unknown if name not in recipes) == []
+
+
+def test_a_breakdowns_tasks_are_independent_of_each_other() -> None:
+    """Kiln files the tasks at once and builds them in any order: an order the list states would be lost."""
+    breakdown = (FACTORY / "agents" / "breakdown.md").read_text(encoding="utf-8")
+    review = (FACTORY / "agents" / "feature-review.md").read_text(encoding="utf-8")
+    assert "a chain of dependent changes is one task" in breakdown
+    assert "any order" in breakdown and "any order" in review
+    for allowed in ("the task it must follow", "in the order to build them", "the order is the list's"):
+        assert allowed not in breakdown + review, allowed

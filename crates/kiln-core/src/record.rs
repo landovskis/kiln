@@ -90,6 +90,52 @@ pub enum RecordKind {
     DeployFix {
         fix: String,
     },
+    /// A feature work item's request, copied from its description once.
+    Request,
+    /// The questions of round `round`, numbered in the body.
+    Questions {
+        round: u32,
+    },
+    /// The station's answer that nothing is missing.
+    Ready,
+    /// A draft of the PRD.
+    Prd {
+        draft: u32,
+    },
+    /// A draft of the specification.
+    Spec {
+        draft: u32,
+    },
+    /// Review `k` of PRD draft `draft`.
+    PrdReview {
+        draft: u32,
+        k: u32,
+        verdict: Verdict,
+    },
+    /// Review `k` of specification draft `draft`.
+    SpecReview {
+        draft: u32,
+        k: u32,
+        verdict: Verdict,
+    },
+    /// A draft of the tasks the approved specification is to be split into; none of them exists yet.
+    BreakdownDraft {
+        draft: u32,
+    },
+    /// Review `k` of breakdown draft `draft`.
+    BreakdownReview {
+        draft: u32,
+        k: u32,
+        verdict: Verdict,
+    },
+    /// The identifiers of the tasks made from the specification, one per line.
+    Breakdown {
+        tasks: Vec<String>,
+    },
+    /// Posted on a task: the feature work item it was made for.
+    Task {
+        feature: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +185,32 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
             RecordKind::HandedBack { station: station.to_string() }
         }
         "deploy-fix" => RecordKind::DeployFix { fix: tail.split_whitespace().next()?.to_string() },
+        "request" => RecordKind::Request,
+        "ready" => RecordKind::Ready,
+        "questions" => RecordKind::Questions { round: numbered(tail, "round")? },
+        "prd" => RecordKind::Prd { draft: numbered(tail, "draft")? },
+        "spec" => RecordKind::Spec { draft: numbered(tail, "draft")? },
+        "prd review" => {
+            let (draft, k, verdict) = draft_review(tail)?;
+            RecordKind::PrdReview { draft, k, verdict }
+        }
+        "spec review" => {
+            let (draft, k, verdict) = draft_review(tail)?;
+            RecordKind::SpecReview { draft, k, verdict }
+        }
+        "breakdown draft" => RecordKind::BreakdownDraft { draft: numbered(tail, "draft")? },
+        "breakdown review" => {
+            let (draft, k, verdict) = draft_review(tail)?;
+            RecordKind::BreakdownReview { draft, k, verdict }
+        }
+        "breakdown" => {
+            let tasks: Vec<String> = lines.map(str::trim).skip_while(|l| l.is_empty()).map_while(identifier).map(str::to_string).collect();
+            if tasks.is_empty() {
+                return None;
+            }
+            RecordKind::Breakdown { tasks }
+        }
+        "task" => RecordKind::Task { feature: identifier(tail)?.to_string() },
         "reminder" => {
             let state = tail.strip_prefix('(')?.strip_suffix(')')?;
             if state.is_empty() {
@@ -178,6 +250,34 @@ fn flow_of(line: Option<&str>) -> Flow {
 /// other non-blank line ends them.
 fn fixes_rejection<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<u32> {
     lines.map(str::trim).filter(|l| !l.is_empty()).map_while(|l| number(l.strip_prefix("Fixes rejection: ")?)).collect()
+}
+
+/// `(<word> N)`, the whole of a header's tail.
+fn numbered(tail: &str, word: &str) -> Option<u32> {
+    word_number(tail.strip_prefix('(')?.strip_suffix(')')?, word)
+}
+
+/// `<word> N`.
+fn word_number(s: &str, word: &str) -> Option<u32> {
+    number(s.strip_prefix(word)?.strip_prefix(' ')?)
+}
+
+/// `(draft N) k: pass` or `(draft N) k: findings`, the whole of a review header's tail.
+fn draft_review(tail: &str) -> Option<(u32, u32, Verdict)> {
+    let (draft, rest) = tail.strip_prefix('(')?.split_once(") ")?;
+    let (k, verdict) = rest.split_once(": ")?;
+    let verdict = match verdict {
+        "pass" => Verdict::Pass,
+        "findings" => Verdict::Findings,
+        _ => return None,
+    };
+    Some((word_number(draft, "draft")?, number(k)?, verdict))
+}
+
+/// A line that is one work item identifier alone, such as `CLM-12`.
+fn identifier(line: &str) -> Option<&str> {
+    let (team, n) = line.split_once('-')?;
+    (!team.is_empty() && team.bytes().all(|b| b.is_ascii_alphanumeric()) && number(n).is_some()).then_some(line)
 }
 
 fn number(s: &str) -> Option<u32> {
@@ -357,5 +457,105 @@ mod tests {
         assert_eq!(parse("**Factory \u{b7} reminder** (Plan Review)\nstill waiting"), Some(RecordKind::Reminder { state: s("Plan Review") }));
         assert_eq!(parse("**Factory \u{b7} reminder**"), None);
         assert_eq!(parse("**Factory \u{b7} reminder** ()"), None);
+    }
+
+    #[test]
+    fn the_feature_headers_parse_with_their_numbers_and_verdicts() {
+        assert_eq!(parse("**Factory \u{b7} request**\nBuild a thing."), Some(RecordKind::Request));
+        assert_eq!(parse("**Factory \u{b7} questions** (round 2)\n1. Why?"), Some(RecordKind::Questions { round: 2 }));
+        assert_eq!(parse("**Factory \u{b7} ready**"), Some(RecordKind::Ready));
+        assert_eq!(parse("**Factory \u{b7} prd** (draft 3)\n# PRD"), Some(RecordKind::Prd { draft: 3 }));
+        assert_eq!(parse("**Factory \u{b7} spec** (draft 1)\n# Spec"), Some(RecordKind::Spec { draft: 1 }));
+        assert_eq!(parse("**Factory \u{b7} prd review** (draft 2) 1: pass"), Some(RecordKind::PrdReview { draft: 2, k: 1, verdict: Verdict::Pass }));
+        assert_eq!(
+            parse("**Factory \u{b7} prd review** (draft 2) 3: findings\n- a finding"),
+            Some(RecordKind::PrdReview { draft: 2, k: 3, verdict: Verdict::Findings })
+        );
+        assert_eq!(parse("**Factory \u{b7} spec review** (draft 4) 2: pass"), Some(RecordKind::SpecReview { draft: 4, k: 2, verdict: Verdict::Pass }));
+        assert_eq!(
+            parse("**Factory \u{b7} spec review** (draft 4) 1: findings\n- a finding"),
+            Some(RecordKind::SpecReview { draft: 4, k: 1, verdict: Verdict::Findings })
+        );
+        assert_eq!(parse("**Factory \u{b7} breakdown**\nCLM-1\nCLM-2\n"), Some(RecordKind::Breakdown { tasks: vec![s("CLM-1"), s("CLM-2")] }));
+        assert_eq!(parse("**Factory \u{b7} task** CLM-9"), Some(RecordKind::Task { feature: s("CLM-9") }));
+        assert_eq!(parse("**Factory \u{b7} task** CLM-9\nwhy"), Some(RecordKind::Task { feature: s("CLM-9") }));
+    }
+
+    #[test]
+    fn a_breakdowns_draft_and_review_are_not_the_breakdown_itself() {
+        assert_eq!(parse("**Factory \u{b7} breakdown draft** (draft 2)\nCLM-1"), Some(RecordKind::BreakdownDraft { draft: 2 }));
+        assert_eq!(
+            parse("**Factory \u{b7} breakdown review** (draft 2) 1: findings\n1. One."),
+            Some(RecordKind::BreakdownReview { draft: 2, k: 1, verdict: Verdict::Findings })
+        );
+        assert_eq!(
+            parse("**Factory \u{b7} breakdown review** (draft 3) 1: pass"),
+            Some(RecordKind::BreakdownReview { draft: 3, k: 1, verdict: Verdict::Pass })
+        );
+        for bad in ["breakdown draft**", "breakdown draft** (draft x)", "breakdown review** (draft 1)", "breakdown review** (draft 1) 1: maybe"] {
+            assert_eq!(parse(&format!("**Factory \u{b7} {bad}")), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_task_record_names_one_work_item_and_nothing_else() {
+        // It exempts a work item's plan from approval, so a header that is not exactly Kiln's is no record.
+        for tail in ["", " CLM", " CLM-", " CLM-x", " CLM-9 and more", " CLM-9 CLM-10", " <feature id>", " `CLM-9`"] {
+            assert_eq!(parse(&format!("**Factory \u{b7} task**{tail}")), None, "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn a_breakdown_names_its_tasks_one_per_line_and_stops_at_the_first_other_line() {
+        assert_eq!(parse("**Factory \u{b7} breakdown**\n\nCLM-1\n  CLM-2  \n"), Some(RecordKind::Breakdown { tasks: vec![s("CLM-1"), s("CLM-2")] }));
+        assert_eq!(parse("**Factory \u{b7} breakdown**\nCLM-1\nthree tasks in all\nCLM-3"), Some(RecordKind::Breakdown { tasks: vec![s("CLM-1")] }));
+        for not_an_identifier in ["-5", "CLM-", "CLM-x", "CL M-1", "CLM_1-1", "CLM-1 and CLM-2", "CLM"] {
+            assert_eq!(
+                parse(&format!("**Factory \u{b7} breakdown**\nCLM-1\n{not_an_identifier}\nCLM-2")),
+                Some(RecordKind::Breakdown { tasks: vec![s("CLM-1")] }),
+                "{not_an_identifier}"
+            );
+        }
+        // A breakdown naming no task says nothing the loop can use.
+        assert_eq!(parse("**Factory \u{b7} breakdown**"), None);
+        assert_eq!(parse("**Factory \u{b7} breakdown**\nnothing to do"), None);
+    }
+
+    #[test]
+    fn prd_review_and_spec_review_are_not_the_generic_review() {
+        assert_eq!(parse("**Factory \u{b7} prd review** (draft 1) 1: pass `abc123`"), None, "not a code review with a sha either");
+        // And the generic header is still the generic one, whatever words follow.
+        assert_eq!(parse("**Factory \u{b7} review 1: pass** `abc123`"), Some(RecordKind::Review { k: 1, verdict: Verdict::Pass, sha: s("abc123") }));
+        assert_eq!(parse("**Factory \u{b7} review 1: pass** (draft 1)"), None, "the generic review needs its sha");
+    }
+
+    #[test]
+    fn a_bad_feature_header_is_not_a_record() {
+        for body in [
+            "**Factory \u{b7} questions**",
+            "**Factory \u{b7} questions** (round x)",
+            "**Factory \u{b7} questions** (round )",
+            "**Factory \u{b7} questions** (round -1)",
+            "**Factory \u{b7} questions** round 1",
+            "**Factory \u{b7} questions** (draft 1)",
+            "**Factory \u{b7} prd**",
+            "**Factory \u{b7} prd** (draft x)",
+            "**Factory \u{b7} prd** (draft 99999999999)",
+            "**Factory \u{b7} prd** (round 1)",
+            "**Factory \u{b7} spec** (draft )",
+            "**Factory \u{b7} spec** draft 1",
+            "**Factory \u{b7} prd review** (draft x) 1: pass",
+            "**Factory \u{b7} prd review** (draft 1) x: pass",
+            "**Factory \u{b7} prd review** (draft 1) 1: maybe",
+            "**Factory \u{b7} prd review** (draft 1)",
+            "**Factory \u{b7} prd review** 1: pass",
+            "**Factory \u{b7} spec review** (draft 1) 1:pass",
+            "**Factory \u{b7} spec review** (draft ) 1: pass",
+            "**Factory \u{b7} spec review** (draft 1) : pass",
+            "**Factory \u{b7} task**",
+            "**Factory \u{b7} prd review** (draft 1) 1: pass `abc123`",
+        ] {
+            assert_eq!(parse(body), None, "{body:?}");
+        }
     }
 }

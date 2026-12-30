@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::linear::LinearClient;
 use crate::shared::source::SourceError;
-use kiln_core::tracker::{FixFiled, FixRequest};
+use kiln_core::tracker::{FixFiled, WorkItemRequest};
 pub use kiln_core::tracker::{ProposalWriter, WorkItemCreator as IssueCreator, WorkItemWriter as IssueWriter};
 
 /// A list of `{ id name }` nodes; `hasNextPage` is asked so a cut list is seen.
@@ -422,11 +422,11 @@ impl IssueCreator for LinearClient {
         self.create_in(&target, project_id, &title, &description, related_to)
     }
 
-    fn create_fix(&self, req: &FixRequest) -> Result<FixFiled, SourceError> {
+    fn create_work_item(&self, req: &WorkItemRequest) -> Result<FixFiled, SourceError> {
         let title = bug_title(req.title, self.secret())?;
         let description = bug_description(req.description, self.secret());
         let Some((first, others)) = req.related_to.split_first() else {
-            return Err(SourceError::Malformed("a fix needs a work item to relate to".to_string()));
+            return Err(SourceError::Malformed("a new work item needs one to relate to".to_string()));
         };
         // Everything is resolved before anything is created: an unknown work item files nothing.
         let target = self.target_in(req.team, first, req.state)?;
@@ -471,6 +471,10 @@ impl IssueCreator for LinearClient {
             }
         }
         Ok(unrelated)
+    }
+
+    fn looks_in(&self, state: &str) -> bool {
+        self.filed_states().contains(&state)
     }
 
     /// Searches in the source issue's team; `file_bug_once` searches in the team it files in.
@@ -537,6 +541,14 @@ mod tests {
     fn recording(held: Value) -> (String, Writes) {
         let (url, writes, _) = fake(lookup(held), ok);
         (url, writes)
+    }
+
+    #[test]
+    fn filed_work_items_are_looked_for_in_triage_and_the_fix_state_only() {
+        let plain = LinearClient::new(String::new(), crate::shared::source::SecretString::new("k".into()));
+        assert!(plain.looks_in("Triage") && !plain.looks_in("Todo"));
+        let with = plain.with_fix_state("Todo".to_string());
+        assert!(with.looks_in("Triage") && with.looks_in("Todo") && !with.looks_in("Done"));
     }
 
     #[test]
@@ -912,8 +924,8 @@ mod filing_tests {
         assert_eq!(st.ops[1].1, json!({"input": {"teamId": "team-1", "stateId": "st-triage", "title": TITLE, "description": "the description"}}));
     }
 
-    fn fix_request<'a>(related_to: &'a [String]) -> kiln_core::tracker::FixRequest<'a> {
-        kiln_core::tracker::FixRequest {
+    fn work_item_request<'a>(related_to: &'a [String]) -> kiln_core::tracker::WorkItemRequest<'a> {
+        kiln_core::tracker::WorkItemRequest {
             team: "Cityloom",
             project_id: "proj-1",
             state: "Todo",
@@ -925,10 +937,10 @@ mod filing_tests {
     }
 
     #[test]
-    fn create_fix_sends_priority_1_and_the_intake_state() {
+    fn create_work_item_sends_the_priority_and_the_state_asked_for() {
         let (c, state) = fake();
         let related = ["CLM-95".to_string()];
-        assert_eq!(c.create_fix(&fix_request(&related)).unwrap(), FixFiled { identifier: "CLM-101".into(), unrelated: vec![] });
+        assert_eq!(c.create_work_item(&work_item_request(&related)).unwrap(), FixFiled { identifier: "CLM-101".into(), unrelated: vec![] });
         let st = state.lock().unwrap();
         let create = st.ops.iter().find(|(n, _, _)| n == "CreateBug").expect("the work item is created");
         assert_eq!(
@@ -938,21 +950,22 @@ mod filing_tests {
     }
 
     #[test]
-    fn create_fix_relates_to_each_work_item() {
+    fn create_work_item_relates_to_each_work_item() {
         let (c, state) = fake();
         let related = ["CLM-95".to_string(), "CLM-96".to_string()];
-        assert_eq!(c.create_fix(&fix_request(&related)).unwrap().identifier, "CLM-101");
+        assert_eq!(c.create_work_item(&work_item_request(&related)).unwrap().identifier, "CLM-101");
         let st = state.lock().unwrap();
         assert_eq!(st.relations, [("uuid-101".to_string(), "uuid-95".to_string()), ("uuid-101".to_string(), "uuid-96".to_string())]);
         assert_eq!(names_of(&st), ["TeamForBug", "IssueId", "CreateBug", "RelateBug", "RelateBug"], "the work items are resolved before anything is created");
     }
 
     #[test]
-    fn create_fix_needs_a_work_item_to_relate_to_and_creates_nothing_for_an_unknown_one() {
+    fn create_work_item_needs_a_work_item_to_relate_to_and_creates_nothing_for_an_unknown_one() {
         let (c, state) = fake();
-        assert!(matches!(c.create_fix(&fix_request(&[])), Err(SourceError::Malformed(_))));
+        let error = c.create_work_item(&work_item_request(&[])).unwrap_err();
+        assert!(matches!(&error, SourceError::Malformed(m) if m == "a new work item needs one to relate to"), "{error:?}");
         let related = ["CLM-95".to_string(), "CLM-404".to_string()];
-        let error = c.create_fix(&fix_request(&related)).unwrap_err();
+        let error = c.create_work_item(&work_item_request(&related)).unwrap_err();
         assert!(matches!(&error, SourceError::Malformed(m) if m.contains("CLM-404")), "{error:?}");
         assert!(!names_of(&state.lock().unwrap()).contains(&"CreateBug".to_string()));
     }
@@ -962,7 +975,7 @@ mod filing_tests {
         let (c, state) = fake();
         state.lock().unwrap().fail_relation_to = vec!["uuid-95".to_string()];
         let related = ["CLM-95".to_string(), "CLM-96".to_string()];
-        let filed = c.create_fix(&fix_request(&related)).unwrap();
+        let filed = c.create_work_item(&work_item_request(&related)).unwrap();
         assert_eq!(filed.identifier, "CLM-101", "the fix exists, and is answered");
         let [(item, why)] = filed.unrelated.as_slice() else { panic!("{filed:?}") };
         assert!(item == "CLM-95" && why.contains("CLM-101") && why.contains("CLM-95") && why.contains("Todo"), "{filed:?}");
@@ -975,13 +988,13 @@ mod filing_tests {
         let c = c.with_fix_state("Todo".to_string());
         state.lock().unwrap().fail_relation = true;
         let related = ["CLM-95".to_string()];
-        let filed = c.create_fix(&fix_request(&related)).unwrap();
+        let filed = c.create_work_item(&work_item_request(&related)).unwrap();
         assert_eq!(filed.unrelated.len(), 1);
         assert_eq!(c.find_filed("CLM-95", TITLE).unwrap(), Some("CLM-101".to_string()), "the fix hangs off nothing, in the intake state");
         // Without the intake state the search looks in Triage alone, and misses it.
         let (plain, state) = fake();
         state.lock().unwrap().fail_relation = true;
-        plain.create_fix(&fix_request(&related)).unwrap();
+        plain.create_work_item(&work_item_request(&related)).unwrap();
         assert_eq!(plain.find_filed("CLM-95", TITLE).unwrap(), None);
     }
 
@@ -989,7 +1002,7 @@ mod filing_tests {
     fn relate_fix_relates_only_what_is_missing() {
         let (c, state) = fake();
         let related = ["CLM-95".to_string(), "CLM-96".to_string(), "CLM-97".to_string()];
-        c.create_fix(&FixRequest { related_to: &related[..1], ..fix_request(&related) }).unwrap();
+        c.create_work_item(&WorkItemRequest { related_to: &related[..1], ..work_item_request(&related) }).unwrap();
         assert_eq!(state.lock().unwrap().relations.len(), 1);
         assert_eq!(c.relate_fix("CLM-101", &related).unwrap(), vec![]);
         let relations = state.lock().unwrap().relations.clone();

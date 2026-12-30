@@ -12,6 +12,7 @@ pub fn loop_name(l: Loop) -> &'static str {
         Loop::Implement => "implement",
         Loop::Merge => "merge",
         Loop::Deploy => "deploy",
+        Loop::Feature => "feature",
         Loop::None => "—",
     }
 }
@@ -82,6 +83,20 @@ pub fn last_merge_pass_line(last: Option<&MergePass>, stop: Option<&MergeStop>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loops_are_named_as_the_factory_prints_them() {
+        for (l, name) in [
+            (Loop::Intake, "intake"),
+            (Loop::Implement, "implement"),
+            (Loop::Merge, "merge"),
+            (Loop::Deploy, "deploy"),
+            (Loop::Feature, "feature"),
+            (Loop::None, "—"),
+        ] {
+            assert_eq!(loop_name(l), name);
+        }
+    }
 
     #[test]
     fn utc_time_is_civil_time() {

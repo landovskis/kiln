@@ -10,6 +10,11 @@ pub enum PlaceName {
     WatchDeploy,
     WaitingForPerson,
     AwaitPlanApproval,
+    FeatureIdeating,
+    FeatureAwaitAnswers,
+    FeatureAwaitSpecApproval,
+    FeatureBreakdown,
+    FeatureInDelivery,
     InReview,
     RejectedNotBuilt { k: u32 },
     FindingsAtHead,
@@ -33,6 +38,7 @@ pub enum Owner {
     Implement,
     Merge,
     Deploy,
+    Feature,
     None,
 }
 
@@ -81,6 +87,10 @@ pub enum Waiting {
     Approve,
     /// A new plan in Plan Review, to approve by moving the work item out of it.
     ApprovePlan,
+    /// A feature request's questions, to answer in comments.
+    Answer,
+    /// A feature's specification, to approve by moving the request to Spec approved.
+    ApproveSpec,
 }
 
 impl PlaceName {
@@ -97,6 +107,11 @@ impl PlaceName {
             ("WatchDeploy", None) => PlaceName::WatchDeploy,
             ("WaitingForPerson", None) => PlaceName::WaitingForPerson,
             ("AwaitPlanApproval", None) => PlaceName::AwaitPlanApproval,
+            ("FeatureIdeating", None) => PlaceName::FeatureIdeating,
+            ("FeatureAwaitAnswers", None) => PlaceName::FeatureAwaitAnswers,
+            ("FeatureAwaitSpecApproval", None) => PlaceName::FeatureAwaitSpecApproval,
+            ("FeatureBreakdown", None) => PlaceName::FeatureBreakdown,
+            ("FeatureInDelivery", None) => PlaceName::FeatureInDelivery,
             ("InReview", None) => PlaceName::InReview,
             ("FindingsAtHead", None) => PlaceName::FindingsAtHead,
             ("ReviewOwed", None) => PlaceName::ReviewOwed,
@@ -123,6 +138,11 @@ impl PlaceName {
             PlaceName::WatchDeploy => "merged, deploy to watch".to_string(),
             PlaceName::WaitingForPerson => "handed back".to_string(),
             PlaceName::AwaitPlanApproval => "plan awaits approval".to_string(),
+            PlaceName::FeatureIdeating => "request being worked on".to_string(),
+            PlaceName::FeatureAwaitAnswers => "questions await answers".to_string(),
+            PlaceName::FeatureAwaitSpecApproval => "specification awaits approval".to_string(),
+            PlaceName::FeatureBreakdown => "specification to break into tasks".to_string(),
+            PlaceName::FeatureInDelivery => "tasks in delivery".to_string(),
             PlaceName::InReview => "PR in review".to_string(),
             PlaceName::RejectedNotBuilt { k } => format!("rejected {k} times, to build again"),
             PlaceName::FindingsAtHead => "review findings to fix".to_string(),
@@ -156,9 +176,13 @@ impl PlaceName {
             | PlaceName::EvidenceAndPr => Column::Build,
             PlaceName::InReview => Column::Merge,
             PlaceName::WatchDeploy => Column::Deploy,
-            PlaceName::WaitingForPerson | PlaceName::AwaitPlanApproval => Column::HandedBack,
+            PlaceName::WaitingForPerson | PlaceName::AwaitPlanApproval | PlaceName::FeatureAwaitAnswers | PlaceName::FeatureAwaitSpecApproval => {
+                Column::HandedBack
+            }
             PlaceName::Closed => Column::Done,
-            PlaceName::Unplaced | PlaceName::Unknown(_) => Column::Other,
+            PlaceName::FeatureIdeating | PlaceName::FeatureBreakdown | PlaceName::FeatureInDelivery | PlaceName::Unplaced | PlaceName::Unknown(_) => {
+                Column::Other
+            }
         }
     }
 }
@@ -178,6 +202,7 @@ impl Owner {
             "implement" => Owner::Implement,
             "merge" => Owner::Merge,
             "deploy" => Owner::Deploy,
+            "feature" => Owner::Feature,
             _ => Owner::None,
         }
     }
@@ -199,6 +224,8 @@ pub fn waits_for_person(place: &PlaceName, owner: Owner) -> Option<Waiting> {
     match (place, owner) {
         (PlaceName::WaitingForPerson, _) => Some(Waiting::Decide),
         (PlaceName::AwaitPlanApproval, _) => Some(Waiting::ApprovePlan),
+        (PlaceName::FeatureAwaitAnswers, _) => Some(Waiting::Answer),
+        (PlaceName::FeatureAwaitSpecApproval, _) => Some(Waiting::ApproveSpec),
         (PlaceName::InReview, Owner::Merge) => Some(Waiting::Approve),
         _ => None,
     }
@@ -220,6 +247,23 @@ mod tests {
     #[test]
     fn await_plan_approval_round_trips() {
         assert_eq!(PlaceName::parse("AwaitPlanApproval"), PlaceName::AwaitPlanApproval);
+    }
+
+    #[test]
+    fn the_feature_places_round_trip_with_a_phrase_and_a_column() {
+        use PlaceName::*;
+        let cases = [
+            ("FeatureIdeating", FeatureIdeating, "request being worked on", Column::Other),
+            ("FeatureAwaitAnswers", FeatureAwaitAnswers, "questions await answers", Column::HandedBack),
+            ("FeatureAwaitSpecApproval", FeatureAwaitSpecApproval, "specification awaits approval", Column::HandedBack),
+            ("FeatureBreakdown", FeatureBreakdown, "specification to break into tasks", Column::Other),
+            ("FeatureInDelivery", FeatureInDelivery, "tasks in delivery", Column::Other),
+        ];
+        for (text, place, phrase, column) in cases {
+            assert_eq!(PlaceName::parse(text), place);
+            assert_eq!(place.phrase(), phrase);
+            assert_eq!(place.column(), column, "{text}");
+        }
     }
 
     #[test]
@@ -267,6 +311,7 @@ mod tests {
         assert_eq!(Owner::parse("—"), Owner::None);
         assert_eq!(Owner::parse("other"), Owner::None);
         assert_eq!(Owner::parse("plan"), Owner::Plan);
+        assert_eq!(Owner::parse("feature"), Owner::Feature);
     }
 
     #[test]
@@ -320,10 +365,15 @@ mod tests {
 
     #[test]
     fn waits_for_person_table() {
-        let owners = [Owner::Intake, Owner::Plan, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::None];
+        let owners = [Owner::Intake, Owner::Plan, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::Feature, Owner::None];
         for o in owners {
             assert_eq!(waits_for_person(&PlaceName::WaitingForPerson, o), Some(Waiting::Decide));
             assert_eq!(waits_for_person(&PlaceName::AwaitPlanApproval, o), Some(Waiting::ApprovePlan));
+            assert_eq!(waits_for_person(&PlaceName::FeatureAwaitAnswers, o), Some(Waiting::Answer));
+            assert_eq!(waits_for_person(&PlaceName::FeatureAwaitSpecApproval, o), Some(Waiting::ApproveSpec));
+            for p in [PlaceName::FeatureIdeating, PlaceName::FeatureBreakdown, PlaceName::FeatureInDelivery] {
+                assert_eq!(waits_for_person(&p, o), None, "Kiln's turn: {p:?}");
+            }
             let expected = (o == Owner::Merge).then_some(Waiting::Approve);
             assert_eq!(waits_for_person(&PlaceName::InReview, o), expected);
             for p in [PlaceName::Closed, PlaceName::WatchDeploy, PlaceName::Review, PlaceName::Unplaced, PlaceName::Unknown("Banana".into())] {
@@ -340,6 +390,11 @@ mod tests {
             | Place::WatchDeploy
             | Place::WaitingForPerson
             | Place::AwaitPlanApproval
+            | Place::FeatureIdeating
+            | Place::FeatureAwaitAnswers
+            | Place::FeatureAwaitSpecApproval
+            | Place::FeatureBreakdown
+            | Place::FeatureInDelivery
             | Place::InReview
             | Place::RejectedNotBuilt { .. }
             | Place::FindingsAtHead
@@ -359,6 +414,11 @@ mod tests {
             Place::WatchDeploy,
             Place::WaitingForPerson,
             Place::AwaitPlanApproval,
+            Place::FeatureIdeating,
+            Place::FeatureAwaitAnswers,
+            Place::FeatureAwaitSpecApproval,
+            Place::FeatureBreakdown,
+            Place::FeatureInDelivery,
             Place::InReview,
             Place::RejectedNotBuilt { k: 2 },
             Place::FindingsAtHead,

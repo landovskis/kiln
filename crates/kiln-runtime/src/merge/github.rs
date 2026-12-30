@@ -185,6 +185,17 @@ impl<R: GhRunner> MergeReads<R> {
         Ok(branches)
     }
 
+    /// The commit the base branch is at on `origin`, asked of the remote.
+    pub fn base_head(&self) -> Result<String, SourceError> {
+        let name = format!("refs/heads/{}", self.base);
+        let out = self.git(&strings(&["ls-remote", "--heads", "origin", "--", &name]))?;
+        // The pattern also matches a longer name that ends in it (`refs/heads/x/refs/heads/main`).
+        let head = out.lines().filter_map(|l| l.split_once('\t')).find(|(_, n)| *n == name).map(|(sha, _)| sha.to_string());
+        let head = head.ok_or_else(|| SourceError::Malformed(format!("origin has no branch {}", self.base)))?;
+        check_sha(&head)?;
+        Ok(head)
+    }
+
     /// The PRs of the same repository that were closed unmerged with `branch` as head, selected
     /// from the whole closed list by `head.ref` (a `head=<owner>:<branch>` filter would list
     /// nothing under a wrong owner string, and nothing could tell). A PR that is not the App's
@@ -390,7 +401,7 @@ impl<R: GhRunner> MergeReads<R> {
             "--limit",
             "1",
             "--json",
-            "databaseId,status,conclusion,url",
+            "databaseId,status,conclusion,headSha,url",
         ])?;
         let list = json_of(&text)?;
         let run = list
@@ -402,6 +413,7 @@ impl<R: GhRunner> MergeReads<R> {
             id: run.get("databaseId").and_then(Value::as_u64).ok_or_else(|| SourceError::Malformed("a run has no databaseId".into()))?,
             status: text_of(run, "status")?.to_string(),
             conclusion: run.get("conclusion").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string),
+            head_sha: text_of(run, "headSha")?.to_string(),
             url: text_of(run, "url")?.to_string(),
         })
     }
@@ -971,6 +983,26 @@ mod tests {
     }
 
     #[test]
+    fn base_head_is_the_remotes_and_not_the_last_fetch() {
+        let root = tempfile::tempdir().unwrap();
+        let clone = clone_with_main(root.path());
+        let r = reads_in(Rec::new(|_| unreachable!()), &clone);
+        let old = git(&clone, &["rev-parse", "origin/main"]);
+        assert_eq!(r.base_head().unwrap(), old);
+        git(&clone, &["push", "-q", "origin", "HEAD:refs/heads/a/refs/heads/main"]);
+        git(&clone, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+        git(&clone, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        git(&clone, &["update-ref", "refs/remotes/origin/main", &old]);
+        assert_eq!(r.base_head().unwrap(), git(&clone, &["rev-parse", "HEAD"]));
+        // No such branch, and a remote that cannot be read.
+        git(&clone, &["push", "-q", "origin", "HEAD:refs/heads/other"]);
+        git(&root.path().join("bare.git"), &["update-ref", "-d", "refs/heads/main"]);
+        assert!(r.base_head().unwrap_err().to_string().contains("no branch main"));
+        git(&clone, &["remote", "set-url", "origin", root.path().join("gone.git").to_str().unwrap()]);
+        assert!(r.base_head().is_err());
+    }
+
+    #[test]
     fn ls_remote_puts_double_dash_before_the_pattern() {
         assert_eq!(ls_remote_args(), ["ls-remote", "--heads", "origin", "--", "refs/heads/integration/*"]);
     }
@@ -1243,19 +1275,33 @@ mod tests {
     #[test]
     fn postsubmit_latest_reads_status_and_conclusion() {
         let argv = |r: &MergeReads<Rec>| r.runner.calls.borrow()[0].clone();
-        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":99,"status":"completed","conclusion":"success","url":"https://x/runs/99"}]"#.into())));
+        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":99,"status":"completed","conclusion":"success","headSha":"abc1","url":"https://x/runs/99"}]"#.into())));
         assert_eq!(
             r.postsubmit_latest().unwrap(),
-            RunSummary { id: 99, status: "completed".into(), conclusion: Some("success".into()), url: "https://x/runs/99".into() }
+            RunSummary { id: 99, status: "completed".into(), conclusion: Some("success".into()), head_sha: "abc1".into(), url: "https://x/runs/99".into() }
         );
         assert_eq!(
             argv(&r),
-            ["run", "list", "--repo", "o/r", "--branch", "main", "--workflow", "postsubmit.yml", "--limit", "1", "--json", "databaseId,status,conclusion,url"]
+            [
+                "run",
+                "list",
+                "--repo",
+                "o/r",
+                "--branch",
+                "main",
+                "--workflow",
+                "postsubmit.yml",
+                "--limit",
+                "1",
+                "--json",
+                "databaseId,status,conclusion,headSha,url"
+            ]
         );
-        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":100,"status":"in_progress","conclusion":"","url":"u"}]"#.into())));
+        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":100,"status":"in_progress","conclusion":"","headSha":"abc1","url":"u"}]"#.into())));
         assert_eq!(r.postsubmit_latest().unwrap().conclusion, None);
         // No run is not a green main.
-        for bad in ["[]", "{}", r#"[{"status":"completed"}]"#] {
+        let no_sha = r#"[{"databaseId":99,"status":"completed","conclusion":"failure","url":"u"}]"#;
+        for bad in ["[]", "{}", r#"[{"status":"completed"}]"#, no_sha] {
             assert!(reads(Rec::new(move |_| Ok(bad.into()))).postsubmit_latest().is_err(), "{bad}");
         }
     }
@@ -1285,7 +1331,7 @@ mod tests {
 
     /// Every public method of `MergeReads`, as the test below exercises it. A method added
     /// without an entry here, and a call in the test, fails `every_public_method_is_exercised`.
-    const EXERCISED: [&str; 19] = [
+    const EXERCISED: [&str; 20] = [
         "new",
         "merged_batches",
         "kept_integration_branches",
@@ -1301,6 +1347,7 @@ mod tests {
         "postsubmit_latest",
         "fetch_base",
         "base",
+        "base_head",
         "pr_author",
         "pr_url",
         "head_in_main_said",
@@ -1369,7 +1416,7 @@ mod tests {
                 ["pr", "list", ..] => open_list(&[(21, "integration/20261203-0900", false), (1, "alex/clm-1-a", false)]),
                 ["pr", "view", ..] => view.clone(),
                 ["pr", "checks", ..] => checks.clone(),
-                ["run", "list", ..] => r#"[{"databaseId":1,"status":"completed","conclusion":"success","url":"u"}]"#.to_string(),
+                ["run", "list", ..] => r#"[{"databaseId":1,"status":"completed","conclusion":"success","headSha":"abc1","url":"u"}]"#.to_string(),
                 ["run", "view", ..] => r#"{"attempt":1}"#.to_string(),
                 _ => panic!("unexpected call {args:?}"),
             })
@@ -1377,6 +1424,7 @@ mod tests {
         let r = reads_in(runner, &clone);
         assert_eq!(r.merged_batches().unwrap().len(), 1);
         assert_eq!(r.kept_integration_branches().unwrap(), ["integration/20261201-1000"]);
+        assert_eq!(r.base_head().unwrap(), head);
         assert_eq!(r.closed_unmerged_for("integration/20261202-0900").unwrap().len(), 1);
         assert_eq!(r.open_integration(), OpenIntegration::One(21));
         assert_eq!(r.pr_view(7).unwrap().head, head);
@@ -1756,7 +1804,7 @@ mod tests {
     #[test]
     fn postsubmit_latest_is_an_error_when_no_run_exists() {
         assert!(IGh::postsubmit_latest(&answering("[]")).is_err());
-        let ok = answering(r#"[{"databaseId":9,"status":"completed","conclusion":"success","url":"https://x/9"}]"#);
+        let ok = answering(r#"[{"databaseId":9,"status":"completed","conclusion":"success","headSha":"abc1","url":"https://x/9"}]"#);
         assert_eq!(IGh::postsubmit_latest(&ok).unwrap().id, 9);
         assert!(IGh::postsubmit_latest(&failing()).is_err());
     }

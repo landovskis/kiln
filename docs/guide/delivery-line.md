@@ -66,20 +66,23 @@ escalate_after_hours = 4
 escalate_max_reminders = 3
 ```
 
-When a loop moves a work item into `Plan Review`, `In Review` or `Handed Back` it assigns the work item to the gate's person
+When a loop moves a work item into `Plan Review`, `In Review` or `Handed Back` (or a feature request into `Needs answers` or
+`Spec review`: see [Running the feature loop](loops/feature.md) for who is told) it assigns the work item to the gate's person
 if it has no assignee, and posts a comment that mentions them (`@[name](id)`); a work item already assigned to someone else
 keeps its assignee, who is mentioned too. People are Linear users named by email, and the email is resolved to a user on first
 use: a wrong or ambiguous email shows as a notification failure in the pass's errors, not when the settings are checked.
 A notification follows the move it tells of and never fails it.
 
-- **Without `[notify]`, nobody is told and nothing changes.** With it, a plan or pull request gate that has no person (no
-  `owner` and no key of its own) hands the work item back with the reason `no person configured`. Unknown keys are
-  refused, and a `[notify]` with a problem refuses the loops that notify.
-- **Reminders.** A work item that has waited `escalate_after_hours` (default 4) in one of the three states is mentioned
+- **Without `[notify]`, nobody is told and nothing changes**, but for the feature loop, which is refused. With it, a plan or
+  pull request gate that has no person (no `owner` and no key of its own) hands the work item back with the reason `no person
+  configured`, naming the status to move it back to once there is one. The person is mentioned even when the work item could
+  not be assigned to them. Unknown keys are refused, and a `[notify]` with a problem refuses the loops that notify.
+- **Reminders.** A work item that has waited `escalate_after_hours` (default 4) in one of these states is mentioned
   again with `**Factory · reminder** (<state>)`, then once each period after the last one, at most `escalate_max_reminders`
   (default 3) times for one stay. The time in the state is read from the work item's history, so a restart does not reset it.
   A work item whose history or comments cannot be read is skipped, never reminded on a guess.
-- **Who sends them.** The plan loop's sweep (so `[plan] enabled` must be on), and `kiln-runtime notify once [--dry-run]
+- **Who sends them.** The plan loop's sweep (so `[plan] enabled` must be on), the [feature loop](loops/feature.md)'s pass for
+  its own two statuses, and `kiln-runtime notify once [--dry-run]
   --config <kiln.toml> [--root <repository>]` by hand: it takes `notify.lock` beside the database, prints one line per work
   item reminded, skipped (with the reason) or failed, and exits 0 (1 when a reminder failed, 2 when refused). A dry run
   sends nothing.

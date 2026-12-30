@@ -8,7 +8,7 @@
 use std::fmt;
 
 use crate::facts::RawIssue;
-use crate::history::HistoryEvent;
+use crate::history::{Actor, HistoryEvent};
 use crate::record::Comment;
 
 /// An issue in a state the queue reads, with what the rules need of it.
@@ -140,6 +140,11 @@ pub struct WorkItemText {
 pub trait WorkItemReader {
     /// One work item by its identifier (for example `ABC-12`), with every comment.
     fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError>;
+    /// Who created the work item. A tracker that cannot tell a person from an app answers [`ActorKind::Unknown`]; a
+    /// creator it cannot read is an error, never a guess.
+    ///
+    /// [`ActorKind::Unknown`]: crate::history::ActorKind::Unknown
+    fn creator(&self, identifier: &str) -> Result<Actor, SourceError>;
 }
 
 /// A work item in the working state, with what the in-flight count needs.
@@ -185,7 +190,7 @@ pub trait WorkItemWriter {
 
 /// A work item Kiln files itself, in a state it names, related to every work item it was filed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FixRequest<'a> {
+pub struct WorkItemRequest<'a> {
     pub team: &'a str,
     /// Empty for a work item in no project.
     pub project_id: &'a str,
@@ -207,8 +212,8 @@ pub struct FixFiled {
     pub unrelated: Vec<(String, String)>,
 }
 
-/// Files a bug found while building a work item, in the team's Triage, related to that work item; and a fix for a failed
-/// deploy, in the intake state.
+/// Files a bug found while building a work item, in the team's Triage, related to that work item; and a work item
+/// of Kiln's own, such as the fix for a failed deploy, in the intake state.
 pub trait WorkItemCreator {
     /// Files the bug in the team's Triage state, in the project, and relates it to
     /// `related_to` (a full identifier). Returns the new work item's identifier.
@@ -216,10 +221,15 @@ pub trait WorkItemCreator {
     fn create_in_triage(&self, team: &str, project_id: &str, title: &str, description: &str, related_to: &str) -> Result<String, SourceError>;
     /// The identifier of the bug of that title Kiln already filed for `related_to`, if any.
     fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError>;
+    /// Whether [`find_filed`] also finds a work item in this state whose relation was never made. One filed in a state that
+    /// is not looked in is filed again after a pass that was cut short.
+    ///
+    /// [`find_filed`]: WorkItemCreator::find_filed
+    fn looks_in(&self, state: &str) -> bool;
     /// Files the work item in `req.state` with `req.priority` and relates it to every work item of `req.related_to`.
     /// An error means nothing was created. A relation that failed after the work item was created does not undo it: the
     /// work item is answered, with the relations that failed.
-    fn create_fix(&self, req: &FixRequest) -> Result<FixFiled, SourceError>;
+    fn create_work_item(&self, req: &WorkItemRequest) -> Result<FixFiled, SourceError>;
     /// Relates the fix to each of `related_to` it is not yet related to; the relations that failed, each with why.
     fn relate_fix(&self, fix: &str, related_to: &[String]) -> Result<Vec<(String, String)>, SourceError>;
 }
@@ -262,11 +272,17 @@ pub trait Notifier {
     /// Posts `text` as a comment that mentions the person, after the text. A tracker that cannot make a mention it
     /// knows to work writes nothing and answers an error.
     fn mention(&self, id: &str, person_email: &str, text: &str) -> Result<(), SourceError>;
+    /// The email of the active user with this id, as the history and [`WorkItemReader::creator`] name people: one the other
+    /// methods find them by. [`SourceError::NotFound`] when it is known that they have none; any other error says nothing of them.
+    fn email_of(&self, user_id: &str) -> Result<String, SourceError> {
+        Err(SourceError::NotFound(format!("this tracker gives no email of the user {user_id}")))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::ActorKind;
     use std::cell::RefCell;
 
     /// A tracker held in memory: one team, its work items, and every write recorded.
@@ -292,6 +308,12 @@ mod tests {
     impl WorkItemReader for Memory {
         fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError> {
             Err(not_found(identifier))
+        }
+        fn creator(&self, identifier: &str) -> Result<Actor, SourceError> {
+            match identifier {
+                "T-1" => Ok(Actor { id: "u1".into(), kind: ActorKind::Person }),
+                _ => Err(not_found(identifier)),
+            }
         }
     }
     impl QueueSource for Memory {
@@ -331,13 +353,16 @@ mod tests {
         }
     }
     impl WorkItemCreator for Memory {
+        fn looks_in(&self, _state: &str) -> bool {
+            true
+        }
         fn create_in_triage(&self, _team: &str, _project_id: &str, _title: &str, _description: &str, _related_to: &str) -> Result<String, SourceError> {
             Ok("T-2".into())
         }
         fn find_filed(&self, _related_to: &str, _title: &str) -> Result<Option<String>, SourceError> {
             Ok(None)
         }
-        fn create_fix(&self, _req: &FixRequest) -> Result<FixFiled, SourceError> {
+        fn create_work_item(&self, _req: &WorkItemRequest) -> Result<FixFiled, SourceError> {
             Ok(FixFiled { identifier: "T-4".into(), unrelated: vec![] })
         }
         fn relate_fix(&self, _fix: &str, _related_to: &[String]) -> Result<Vec<(String, String)>, SourceError> {
@@ -396,6 +421,13 @@ mod tests {
         let tracker: &dyn Tracker = &memory;
         hand_back(tracker, "T-1").unwrap();
         assert_eq!(*memory.writes.borrow(), ["T-1: +needs-review", "T-1: comment **Factory · handed back**"]);
+    }
+
+    #[test]
+    fn the_reader_answers_who_created_a_work_item_or_an_error() {
+        let reader: &dyn WorkItemReader = &Memory::default();
+        assert_eq!(reader.creator("T-1").unwrap(), Actor { id: "u1".into(), kind: ActorKind::Person });
+        assert_eq!(reader.creator("T-9").unwrap_err(), not_found("T-9"));
     }
 
     #[test]

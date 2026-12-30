@@ -9,6 +9,7 @@ pub enum LoopKind {
     Plan,
     Implement,
     Ideate,
+    Feature,
 }
 
 impl LoopKind {
@@ -20,6 +21,7 @@ impl LoopKind {
             LoopKind::Plan => "plan",
             LoopKind::Implement => "implement",
             LoopKind::Ideate => "ideate",
+            LoopKind::Feature => "feature",
         }
     }
 
@@ -31,13 +33,14 @@ impl LoopKind {
             "plan" => Some(LoopKind::Plan),
             "implement" => Some(LoopKind::Implement),
             "ideate" => Some(LoopKind::Ideate),
+            "feature" => Some(LoopKind::Feature),
             _ => None,
         }
     }
 
-    /// Deploy, merge and ideate run once for every project.
+    /// Deploy, merge, ideate and feature run once for every project.
     pub fn is_global(self) -> bool {
-        matches!(self, LoopKind::Deploy | LoopKind::Merge | LoopKind::Ideate)
+        matches!(self, LoopKind::Deploy | LoopKind::Merge | LoopKind::Ideate | LoopKind::Feature)
     }
 }
 
@@ -200,6 +203,13 @@ mod tests {
         assert_eq!(LoopKind::parse("ideate"), Some(LoopKind::Ideate));
         assert_eq!(LoopKind::Ideate.name(), "ideate");
         assert!(LoopKind::Ideate.is_global());
+    }
+
+    #[test]
+    fn feature_parses_and_names_itself() {
+        assert_eq!(LoopKind::parse("feature"), Some(LoopKind::Feature));
+        assert_eq!(LoopKind::Feature.name(), "feature");
+        assert!(LoopKind::Feature.is_global());
     }
 
     #[test]

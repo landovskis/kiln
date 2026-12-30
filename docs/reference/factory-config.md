@@ -34,7 +34,8 @@ The shared prompts still name CityLoom and its build, so another product replace
 | `linear.proposed` | ideate | The state proposals are created in. |
 | `linear.states.working`, `review`, `done` | yes | State names. |
 | `linear.states.planReview` | no | Turns [plan approval](../guide/delivery-line.md#plan-review) on. |
-| `linear.states.handedBack` | no | Turns the [Handed Back](../guide/delivery-line.md#handed-back) status on. |
+| `linear.states.handedBack` | no | Turns the [Handed Back](../guide/delivery-line.md#handed-back) status on; feature needs it. |
+| `linear.states.ideating`, `needsAnswers`, `specReview`, `specApproved`, `inDelivery` | feature | The [feature loop](../guide/loops/feature.md)'s five statuses. |
 | `linear.labels.feasible`, `needsReview`, `needsSetup`, `deployFailed`, `blocked` | yes | Label names. |
 | `linear.labels.bug` | no | A bug, which `metrics` counts as a failed change. |
 | `github.repo` | yes | `owner/name`. |
@@ -44,4 +45,5 @@ The shared prompts still name CityLoom and its build, so another product replace
 | `rounds.accept` | yes | Product-owner rejection rounds. |
 | `rounds.red`, `green`, `review`, `evidence` | implement | Retry rounds of each step. |
 
-A configured state that the Linear team does not have refuses the loop's pass.
+A configured state that the Linear team does not have refuses the loop's pass; a missing feature status refuses only the
+feature loop's.

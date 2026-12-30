@@ -532,7 +532,7 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
     let prs = GitHub::new(cfg.repo.clone(), ShellGh { shell });
     let facts = GitFacts::new(cfg.worktrees.clone());
     let accept_gates = HostAccept { main: live.root.to_path_buf(), factory: cfg.factory_dir.clone(), parent_env: std::env::vars().collect(), shell };
-    crate::shared::states::refuse_missing_states(live.linear, cfg)?;
+    crate::shared::states::refuse_missing_states(live.linear, cfg, false)?;
     let notify = crate::notify::live_env(cfg, &trust, live.linear)?;
     let env = ImplementEnv {
         notify: Some(&notify),
@@ -749,10 +749,13 @@ impl IssueWriter for Idle {
 }
 
 impl IssueCreator for Idle {
+    fn looks_in(&self, _: &str) -> bool {
+        false
+    }
     fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }
-    fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+    fn create_work_item(&self, _: &kiln_core::tracker::WorkItemRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }
 
@@ -942,6 +945,37 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------------------------------- refusals
+
+    #[test]
+    fn a_missing_feature_status_does_not_refuse_the_implement_pass() {
+        struct NothingStale;
+        impl StaleInfra for NothingStale {
+            fn sweep(&self) -> Swept {
+                Swept { removed: vec![], problems: vec![] }
+            }
+        }
+        let mut f = Fixture::new();
+        f.cfg.sandbox = Ok(Some(crate::sandbox::runner_testkit::sandbox_settings(&f.base())));
+        std::fs::create_dir_all(f.cfg.db_path.parent().unwrap()).unwrap();
+        let url = crate::shared::states::testkit::a_team_without_the_feature_statuses(&mut f.cfg);
+        let linear = LinearClient::new(url, SecretString::new("lin_api_SECRET".into()));
+        crate::shared::states::testkit::assert_only_its_own_statuses_are_asked_for(f.cfg.clone(), |cfg| {
+            let (shell, store) = (Recorder::new(vec![]), Store::open(&cfg.db_path).unwrap());
+            let live = Live {
+                cfg,
+                root: &f.root,
+                shell: &shell,
+                linear: &linear,
+                store: &store,
+                secrets: &[],
+                opts: &opts(false),
+                now: &|| 0,
+                interrupted: &|| false,
+            };
+            let sandbox = crate::sandbox::runner_testkit::Fake::answering(Err(kiln_core::sandbox::SandboxError::Failed("no station runs".into())));
+            live_pass(&live, &f.root.join("kiln.toml"), &sandbox, &NothingStale).expect_err("refused")
+        });
+    }
 
     #[test]
     fn a_refused_command_is_exit_2_and_creates_nothing_and_reads_no_key() {

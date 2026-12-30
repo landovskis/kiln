@@ -55,6 +55,12 @@ pub enum Station {
     Ideate,
     /// Writes the guided walkthrough of a PR; read-only.
     Walkthrough,
+    /// Asks, writes and revises a feature's PRD and specification; read-only.
+    Feature,
+    /// Reviews a feature's PRD, specification or breakdown; read-only.
+    FeatureReview,
+    /// Splits an approved specification into tasks; read-only.
+    Breakdown,
 }
 
 /// How a provider's run ended. A gate failure is the workflow's to judge, not
@@ -83,7 +89,8 @@ pub trait Provider {
 }
 
 /// The capabilities a provider needs to serve `station`: the four every
-/// station needs, and a guard for `Implement`.
+/// station needs, and a guard for `Implement`, the only one that writes code. The feature stations only read, like the
+/// reviewer and ideate, so they need no guard.
 pub fn required_for(station: Station) -> Vec<Capability> {
     let mut required = vec![Capability::Unattended, Capability::SafeSignIn, Capability::EnforceablePermissions, Capability::DetectableFailures];
     if station == Station::Implement {
@@ -167,6 +174,9 @@ mod tests {
             Station::ProductOwner,
             Station::Ideate,
             Station::Walkthrough,
+            Station::Feature,
+            Station::FeatureReview,
+            Station::Breakdown,
         ] {
             assert_eq!(qualifies(&p, s), Ok(()), "{s:?}");
         }
@@ -186,6 +196,14 @@ mod tests {
         assert!(required_for(Station::Implement).contains(&Capability::Guard));
         assert!(!required_for(Station::Merge).contains(&Capability::Guard));
         assert_eq!(required_for(Station::Merge), REQUIRED.to_vec());
+    }
+
+    #[test]
+    fn the_feature_stations_only_read_so_they_need_no_guard() {
+        for station in [Station::Feature, Station::FeatureReview, Station::Breakdown] {
+            assert_eq!(required_for(station), REQUIRED.to_vec(), "{station:?}");
+            assert_eq!(qualifies(&FakeProvider::new(REQUIRED, "limit"), station), Ok(()), "{station:?}");
+        }
     }
 
     #[test]

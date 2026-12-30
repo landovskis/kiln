@@ -77,6 +77,8 @@ catalogue! {
     METRICS_REQUEST = "metrics_request": "{count} request", "{count} demande";
     METRICS_REQUESTS = "metrics_requests": "{count} requests", "{count} demandes";
     METRICS_LEAD = "metrics_lead": "Lead time: median {median}, 90th percentile {p90}", "D\u{e9}lai de livraison\u{a0}: m\u{e9}diane {median}, 90e centile {p90}";
+    METRICS_FEATURE_LEAD_ONE = "metrics_feature_lead_one": "Feature lead time: {median} (1 feature, request to done)", "D\u{e9}lai de livraison d\u{2019}une fonctionnalit\u{e9}\u{a0}: {median} (1 fonctionnalit\u{e9}, de la demande \u{e0} la fin)";
+    METRICS_FEATURE_LEAD = "metrics_feature_lead": "Feature lead time: median {median} ({count} features, request to done)", "D\u{e9}lai de livraison des fonctionnalit\u{e9}s\u{a0}: m\u{e9}diane {median} ({count} fonctionnalit\u{e9}s, de la demande \u{e0} la fin)";
     METRICS_WAIT = "metrics_wait": "Waiting for a person: {share} of lead time", "Attente d\u{2019}une personne\u{a0}: {share} du d\u{e9}lai de livraison";
     METRICS_FAILURE = "metrics_failure": "Changes that failed: {share} of {count} deployed batches", "Changements en \u{e9}chec\u{a0}: {share} des {count} lots d\u{e9}ploy\u{e9}s";
     METRICS_FAILURE_ONE = "metrics_failure_one": "Changes that failed: {share} of 1 deployed batch", "Changements en \u{e9}chec\u{a0}: {share} du lot d\u{e9}ploy\u{e9}";

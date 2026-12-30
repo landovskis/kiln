@@ -106,7 +106,7 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
    ```
 
 4. Fill in `[sandbox]` in `kiln.toml` with those paths and `policy_dir` (`crates/kiln-runtime/sandbox/policy`, or a copy of it that
-   you edit). The table is required while `[implement]`, `[intake]` or `[ideate]` is enabled, and a loop that makes a sandbox
+   you edit). The table is required while `[implement]`, `[intake]`, `[ideate]` or `[feature]` is enabled, and a loop that makes a sandbox
    refuses without it.
 
 Before stations run, Kiln checks the isolation of a sandbox made like theirs: no credential folder, main checkout, token, SSH

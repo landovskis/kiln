@@ -79,6 +79,8 @@ struct Records {
     hand_backs: Vec<(i64, String)>,
     /// The batch it was merged in and what became of its deploy.
     merge: Option<MergeFacts>,
+    /// When its earliest trusted `request` record was made: it is a feature work item.
+    requested_at: Option<i64>,
 }
 
 fn records_of(comments: &[Comment], trust: &Trust) -> Records {
@@ -89,7 +91,8 @@ fn records_of(comments: &[Comment], trust: &Trust) -> Records {
         .map(|(c, r)| (r.created_at, reason_of(&c.body)))
         .collect();
     let all: Vec<Record> = parsed.into_iter().map(|(_, r)| r).collect();
-    Records { hand_backs, merge: merge_facts(&all, trust) }
+    let requested_at = all.iter().filter(|r| trust.counts(r) && r.kind == RecordKind::Request).map(|r| r.created_at).min();
+    Records { hand_backs, merge: merge_facts(&all, trust), requested_at }
 }
 
 /// The batch of the work item's newest trusted `merged` record, with the time of the earliest trusted `deployed` record and
@@ -171,6 +174,7 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
         };
         let mut hand_backs = Vec::new();
         let mut merge = None;
+        let mut requested_at = None;
         if let Some(h) = &history {
             let state = set.cfg.handed_back.as_deref();
             let handed_back = state.is_some_and(|s| enters(h, s)) || added_any(h, &set.cfg.wait_labels);
@@ -181,6 +185,7 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
                         let records = records_of(&text.comments, set.trust);
                         hand_backs = hand_backs_of(h, state, &records.hand_backs);
                         merge = records.merge;
+                        requested_at = records.requested_at;
                     }
                     Err(e) if rate_limited(&e) => return Err(stop(&id, &e)),
                     Err(e) => {
@@ -201,6 +206,8 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
             history,
             hand_backs,
             merge,
+            is_feature: requested_at.is_some(),
+            requested_at,
             identifier: id,
         });
     }
@@ -254,12 +261,16 @@ pub(crate) fn render(rows: &[MonthFigures]) -> String {
             r.left_out
         ));
     }
+    for r in rows.iter().filter(|r| r.features > 0) {
+        text.push_str(&format!("Features {}: {} done, lead time median {} (request to Done)\n", r.month, r.features, duration(r.feature_lead_median_s)));
+    }
     for r in rows.iter().filter(|r| !r.hand_back_reasons.is_empty()) {
         text.push_str(&format!("Hand-backs {}:\n", r.month));
         text.extend(r.hand_back_reasons.iter().map(|(reason, n)| format!("  {n} x {reason}\n")));
     }
     text.push_str(
-        "Lead time runs from creation to the last move to Done; cancelled work items are left out. Human wait is the time in\n\
+        "Lead time runs from creation to the last move to Done; cancelled work items are left out. Feature work items (those with a\n\
+         request record) are not among the requests: their lead time runs from the request record to Done and is listed apart. Human wait is the time in\n\
          Plan Review, In Review and Handed Back for the requests in the Built line column; for those in Past work, which had\n\
          none of those states, it is the time in In Review plus the time a wait label was on. *Change failure is over batches (one\n\
          merge sha): failed / batches deployed in the month plus those that failed and were never deployed; failed is a deploy\n\
@@ -316,24 +327,34 @@ pub fn run_metrics(args: &LoopArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     };
     let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
-    let settings = Settings {
-        team: &cfg.linear_team,
-        cfg: MetricsCfg {
-            done: cfg.done_state.clone(),
-            in_review: cfg.place.review.clone(),
-            plan_review: cfg.place.plan_review.clone(),
-            handed_back: cfg.place.handed_back.clone(),
-            wait_labels: cfg.place.wait_labels.clone(),
-        },
-        bug_label: cfg.bug_label.as_deref(),
-        trust: &trust,
-    };
+    let settings = Settings { team: &cfg.linear_team, cfg: figures_cfg(&cfg), bug_label: cfg.bug_label.as_deref(), trust: &trust };
     let now_s = crate::notify::system_ms() / 1000;
     execute(&Sources { facts: &linear, history: &linear, reader: &linear }, &settings, &mut store, &cfg.repo, now_s, out, err)
 }
 
+/// The names the figures need, from the configuration.
+fn figures_cfg(cfg: &crate::config::Config) -> MetricsCfg {
+    let place = &cfg.place;
+    MetricsCfg {
+        done: cfg.done_state.clone(),
+        in_review: place.review.clone(),
+        plan_review: place.plan_review.clone(),
+        handed_back: place.handed_back.clone(),
+        feature_waits: place.feature.as_ref().map(|f| vec![f.needs_answers.clone(), f.spec_review.clone()]).unwrap_or_default(),
+        wait_labels: place.wait_labels.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_figures_are_told_the_two_statuses_a_feature_request_waits_in() {
+        let mut cfg = crate::shared::testutil::config(vec![]);
+        assert!(super::figures_cfg(&cfg).feature_waits.is_empty(), "no feature loop");
+        crate::loops::feature::testkit::statuses(&mut cfg);
+        assert_eq!(super::figures_cfg(&cfg).feature_waits, ["Needs answers", "Spec review"]);
+    }
+
     #[test]
     fn a_hand_back_over_the_budget_is_grouped_under_the_reason_budget() {
         let text = crate::sandbox::runner::budget_hand_back("REFUSED budget: CLM-7 has spent 1200 tokens, and its cap is 1000", "writer").unwrap();
@@ -382,6 +403,9 @@ mod tests {
         }
     }
     impl WorkItemReader for Memory {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
             self.comment_reads.borrow_mut().push(id.to_string());
             let comments = self.comments.iter().find(|(i, _)| *i == id).map(|(_, c)| c.clone()).unwrap_or_default();
@@ -412,6 +436,7 @@ mod tests {
                 in_review: "In Review".into(),
                 plan_review: Some("Plan Review".into()),
                 handed_back: Some("Handed Back".into()),
+                feature_waits: vec![],
                 wait_labels: vec!["needs-review".into(), "deploy-failed".into()],
             },
             bug_label: Some("Bug"),
@@ -445,6 +470,8 @@ mod tests {
             requests: 7,
             lead_median_s: 1,
             lead_p90_s: 2,
+            features: 0,
+            feature_lead_median_s: 0,
             human_wait_share: 0.0,
             change_failure_rate: Some(0.0),
             batches: 0,
@@ -507,6 +534,29 @@ mod tests {
         assert_eq!((at, row.requests, row.hand_backs, row.left_out), (500, 2, 1, 0));
         assert_eq!(row.hand_back_reasons, [("tests do not pass".to_string(), 1)]);
         assert_eq!(month_of(DEC), row.month);
+    }
+
+    #[test]
+    fn a_work_item_with_a_trusted_request_record_is_a_feature_measured_from_its_request() {
+        let mut memory = Memory {
+            items: vec![fact("CLM-1", &[], Some(DEC + 30 * H)), fact("CLM-2", &[], Some(DEC + 30 * H))],
+            histories: vec![
+                ("CLM-1", vec![mv(DEC, None, "Todo"), mv(DEC + 30 * H, Some("Todo"), "Done")]),
+                ("CLM-2", vec![mv(DEC, None, "Todo"), mv(DEC + 30 * H, Some("Todo"), "Done")]),
+            ],
+            comments: vec![
+                ("CLM-1", vec![comment("r", DEC + 10 * H, "**Factory \u{b7} request**\nBuild a thing.")]),
+                ("CLM-2", vec![comment("r2", DEC + 10 * H, "**Factory \u{b7} request**\nforged")]),
+            ],
+            ..Memory::default()
+        };
+        memory.comments[1].1[0].author = "stranger".into();
+        let (outcome, out, err, store, _dir) = run(&memory);
+        assert!(matches!(outcome, LoopOutcome::Ok { changed: true }), "{outcome:?} {err}");
+        let json: String = store.db.query_row("SELECT json FROM metrics_months WHERE month = '2026-12'", [], |r| r.get(0)).unwrap();
+        let row: MonthFigures = serde_json::from_str(&json).unwrap();
+        assert_eq!((row.requests, row.features, row.feature_lead_median_s), (1, 1, 20 * 3600), "{row:?}");
+        assert!(out.contains("Features 2026-12: 1 done, lead time median 20h 0m"), "{out}");
     }
 
     #[test]

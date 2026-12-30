@@ -95,7 +95,7 @@ fn intake_in_primary(
 }
 
 fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, phase: Phase, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    match intake_pass_once(args, cfg, phase, opts, out, err) {
+    match intake_pass_once(args, cfg, LINEAR_URL, phase, opts, out, err) {
         Ok(IntakeEnd::LockBusy) => LoopOutcome::LockBusy,
         Ok(IntakeEnd::Done { ok: true, changed }) => LoopOutcome::Ok { changed },
         Ok(IntakeEnd::Done { ok: false, changed }) => LoopOutcome::Errors { changed },
@@ -106,6 +106,7 @@ fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, phase: Phase
 fn intake_pass_once(
     args: &LoopArgs,
     cfg: crate::config::Config,
+    linear_url: &str,
     phase: Phase,
     opts: &IntakeOpts,
     out: &mut dyn Write,
@@ -117,7 +118,7 @@ fn intake_pass_once(
     }
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
-    let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
+    let linear = LinearClient::new(linear_url.to_string(), token).with_repo(cfg.repo.clone());
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
 
     // A dry run opens no database and takes no lock: it leaves nothing behind. A live pass takes the lock, then
@@ -157,7 +158,7 @@ fn intake_pass_once(
     let faults: &dyn kiln_core::faults::FaultsCheck = gate.as_ref().map_or(&idle, |g| g);
 
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
-    crate::shared::states::refuse_missing_states(&linear, &cfg)?;
+    crate::shared::states::refuse_missing_states(&linear, &cfg, false)?;
     let notify = crate::notify::live_env(&cfg, &trust, &linear)?;
     let env = pass::IntakeEnv {
         notify: Some(&notify),
@@ -297,6 +298,21 @@ mod tests {
             LoopOutcome::Ok { changed: true }
         });
         (out, passes)
+    }
+
+    #[test]
+    fn a_missing_feature_status_does_not_refuse_intake_or_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = LoopArgs::new(dir.path().join("kiln.toml"), dir.path().into());
+        let mut cfg = crate::shared::testutil::config(vec![]);
+        cfg.tracker_token_file = crate::shared::testutil::token_file(dir.path());
+        let url = crate::shared::states::testkit::a_team_without_the_feature_statuses(&mut cfg);
+        let opts = IntakeOpts { dry_run: true, ..Default::default() };
+        for phase in [Phase::Intake, Phase::Plan] {
+            crate::shared::states::testkit::assert_only_its_own_statuses_are_asked_for(cfg.clone(), |cfg| {
+                intake_pass_once(&args, cfg.clone(), &url, phase, &opts, &mut Vec::new(), &mut Vec::new()).err().expect("refused")
+            });
+        }
     }
 
     #[test]

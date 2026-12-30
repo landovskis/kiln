@@ -51,6 +51,7 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
             wait_labels: vec!["S-needs-review".to_string()],
             plan_review: None,
             handed_back: None,
+            feature: None,
         },
         caps_in_flight: 5,
         caps_awaiting_approval: 3,
@@ -74,6 +75,7 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         intake: Err(Vec::new()),
         plan: Err(Vec::new()),
         ideate: Err(Vec::new()),
+        feature: Err(Vec::new()),
         notify: Ok(crate::notify::config::NotifyConfig::default()),
         merge: Err(Vec::new()),
         rounds_red: 3,
@@ -89,6 +91,15 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         hooks: Ok(None),
         sandbox: Ok(None),
     }
+}
+
+/// A key file in `dir` that only its owner reads.
+pub fn token_file(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let token = dir.join("token");
+    std::fs::write(&token, "lin_api_SECRET").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    token
 }
 
 pub fn issue(n: u32, state: &str, project_id: Option<&str>) -> RawIssue {

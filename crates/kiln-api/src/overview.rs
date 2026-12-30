@@ -110,6 +110,12 @@ pub struct MetricsRow {
     /// Lead time, creation to the last Done, in seconds.
     pub lead_median_s: i64,
     pub lead_p90_s: i64,
+    /// Feature work items done in the month, whose lead time (their `request` record to their last Done) is apart from the
+    /// requests': they are not among `requests`. Older JSON without it reads as 0.
+    #[serde(default)]
+    pub features: u32,
+    #[serde(default)]
+    pub feature_lead_median_s: i64,
     /// Time waiting for a person, as a share (0 to 1) of lead time.
     pub human_wait_share: f64,
     /// The share (0 to 1) of the month's deployed batches that failed: `failed_batches` of `batches`. `None` when no batch

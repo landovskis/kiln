@@ -1,5 +1,6 @@
 //! The deploy and merge loops as plain functions the daemon calls. Output goes to the writers given.
 
+pub(crate) mod feature;
 pub(crate) mod ideate;
 pub(crate) mod work;
 
@@ -75,6 +76,12 @@ pub(crate) fn merge_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
         Ok(_) => Err("the pass is refused: [merge] enabled is not true in the configuration".to_string()),
         Err(problems) => Err(format!("the pass is refused: the [merge] section has problems: {}", problems.join("; "))),
     }
+}
+
+/// The Linear client of a loop that files work items (the deploy loop's fixes, the feature loop's tasks): it looks for those
+/// it filed in the state they are filed in too, or one cut short would be filed twice.
+pub(crate) fn filing_client(cfg: &Config, url: &str, token: SecretString) -> linear::LinearClient {
+    linear::LinearClient::new(url.to_string(), token).with_repo(cfg.repo.clone()).with_fix_state(cfg.place.intake.clone())
 }
 
 /// Where a finished merge pass is recorded and read back, with the stop a status line shows: the `Store`, or a fake
@@ -222,7 +229,7 @@ impl Drop for Scratch {
 pub(crate) struct NoIntegrate;
 
 impl pass::IntegrateRunner for NoIntegrate {
-    fn run(&self, _: crate::merge::plan::Dispatch, _: &[crate::merge::plan::ApprovedPr]) -> integrate::Progress {
+    fn run(&self, _: crate::merge::plan::Dispatch, _: &[crate::merge::plan::ApprovedPr], _: &crate::merge::plan::FailedDeploys) -> integrate::Progress {
         integrate::Progress::Idle { why: "a dry run runs no integration".to_string() }
     }
 }
@@ -280,7 +287,17 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
     let reads = merge_github::MergeReads::new(cfg.repo.clone(), BASE.to_string(), (deps.gh)(), main_dir.clone()).map_err(|e| e.to_string())?;
     let batch = batch_cmd::BatchPy { shell: deps.shell, scripts_dir, checkout: main_dir.clone() };
     let prs = github::GitHub::new(cfg.repo.clone(), (deps.gh)());
-    let sources = pass::LiveSources { reads, batch: &batch, issues: &linear, prs: &prs, cfg, main_dir: main_dir.clone(), scratch: scratch.0.clone(), now };
+    let sources = pass::LiveSources {
+        reads,
+        batch: &batch,
+        issues: &linear,
+        reader: &linear,
+        prs: &prs,
+        cfg,
+        main_dir: main_dir.clone(),
+        scratch: scratch.0.clone(),
+        now,
+    };
     let real = pass::RealIntegrate {
         shell: deps.shell,
         gh: &sources.reads,
@@ -299,7 +316,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
     };
     let runner: &dyn pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };
     let trust = kiln_core::trust::Trust::new(cfg.allowed_authors.iter().cloned());
-    crate::shared::states::refuse_missing_states(&linear, cfg)?;
+    crate::shared::states::refuse_missing_states(&linear, cfg, false)?;
     let notify = crate::notify::live_env(cfg, &trust, &linear)?;
     let env = pass::MergeEnv {
         notify: Some(&notify),
@@ -460,7 +477,7 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     };
     let site_url = deploy_site(&cfg)?;
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
-    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone()).with_fix_state(cfg.place.intake.clone());
+    let linear = filing_client(&cfg, linear::LINEAR_URL, token);
     // A dry run takes no lock and opens no database. A live pass takes the lock first, then opens the database, then
     // checks that its key may write.
     let (_lock, store) = if dry_run {
@@ -584,6 +601,30 @@ mod tests {
             paused_projects: vec![],
             repos: vec![crate::config::ProductRepo { repo: repo.into(), site: site.map(str::to_string), sonar_project_key: None, sonar_pull_requests: None }],
         }
+    }
+
+    #[test]
+    fn a_missing_feature_status_does_not_refuse_the_merge_pass() {
+        let w = World::new(false);
+        let mut cfg = crate::config::load(&w.args.root, &w.args.config).unwrap();
+        std::fs::create_dir_all(cfg.factory_dir.join("scripts")).unwrap();
+        std::fs::write(cfg.factory_dir.join("scripts/batch.py"), "").unwrap();
+        cfg.place.plan_review = None;
+        let url = crate::shared::states::testkit::a_team_without_the_feature_statuses(&mut cfg);
+        crate::shared::states::testkit::assert_only_its_own_statuses_are_asked_for(cfg, |cfg| {
+            let shell = shell::Recorder::new(vec![shell::Recorder::ok(&format!("worktree {}\n", w.args.root.display()))]);
+            let deps = MergeDeps {
+                linear_url: &url,
+                gh: &|| |_: &[String]| -> Result<String, crate::shared::source::SourceError> { unreachable!("refused before GitHub is read") },
+                shell: &shell,
+                install_handlers: &|| {},
+                interrupted: &|| false,
+                sleep: &|_| {},
+                now: &|| 0,
+                tmp: w.dir.path(),
+            };
+            merge_pass_once(cfg, &w.args.root, true, &deps, &mut Vec::new(), &mut Vec::new()).expect_err("refused")
+        });
     }
 
     #[test]

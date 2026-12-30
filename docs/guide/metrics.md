@@ -12,7 +12,10 @@ when it finished, 1 when a read or the store failed, 2 when it was refused (conf
 
 - **Lead time**: from the work item's creation to its last move to Done (a reopened work item counts to its last Done), in
   the UTC month it ended in. Cancelled work items are left out. The table gives the median and the 90th percentile.
-- **Human wait**: time in `Plan Review`, `In Review` and `Handed Back` as a share of lead time. Past work, which never had
+  A feature work item (one with a trusted `request` record) is not among the requests: its lead time runs from that record to
+  its Done, and the table and the card give its median apart.
+- **Human wait**: time in `Plan Review`, `In Review` and `Handed Back`, and for a feature request in `Needs answers` and
+  `Spec review`, as a share of lead time. Past work, which never had
   `Plan Review` or `Handed Back`, counts the time in `In Review` plus the time a wait label was on. The table's "Built line"
   and "Past work" columns, and the card, say how many of the month's requests each rule measured.
 - **Change failure** (a share of deployed batches, as the PRD defines it): a batch is what the merge loop merges together and

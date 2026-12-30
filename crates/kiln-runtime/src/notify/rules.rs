@@ -4,6 +4,10 @@ use super::config::Gate;
 
 const HOUR_MS: i64 = 3_600_000;
 
+/// How long after a feature item entered a person's status its notification is taken for lost: the pass that moved it there
+/// sends one within seconds, and was cut short when there is still none.
+pub const UNTOLD_AFTER_MS: i64 = 10 * 60 * 1000;
+
 /// Whether a reminder is due: the work item entered its state at `entered_at`, and `sent_since_entry` reminders went
 /// out since, the newest at `last_sent_at`. The first is due one period after the entry, each next one one period after
 /// the previous one (so a late reminder is not followed by a burst of overdue ones), and none after `max`. Reminders
@@ -22,6 +26,8 @@ pub fn wait_text(gate: Gate) -> &'static str {
         Gate::Plan => "A plan is waiting for your approval.",
         Gate::Pull => "A pull request is waiting for your review.",
         Gate::HandBack => "The factory handed this work item back and waits for your decision.",
+        Gate::Answers => "The factory has questions about this request and waits for your answers.",
+        Gate::Spec => "A specification is waiting for your approval.",
     }
 }
 
@@ -74,8 +80,10 @@ mod tests {
 
     #[test]
     fn each_gate_has_its_own_text() {
-        let texts = [wait_text(Gate::Plan), wait_text(Gate::Pull), wait_text(Gate::HandBack)];
+        let texts = [wait_text(Gate::Plan), wait_text(Gate::Pull), wait_text(Gate::HandBack), wait_text(Gate::Answers), wait_text(Gate::Spec)];
         assert!(texts.iter().all(|t| !t.is_empty()));
-        assert!(texts[0] != texts[1] && texts[1] != texts[2] && texts[0] != texts[2]);
+        for (i, a) in texts.iter().enumerate() {
+            assert!(texts[i + 1..].iter().all(|b| a != b), "{a} is used twice");
+        }
     }
 }

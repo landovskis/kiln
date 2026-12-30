@@ -21,16 +21,20 @@ use super::LinearClient;
 use super::write::COMMENT;
 use crate::shared::source::SourceError;
 
+/// The query and its argument are in Linear's published schema (read on 2026-12-29); `email` and `active` are taken from the
+/// schema as known. No user was looked up live.
+const USER_BY_ID: &str = "query($id: String!) { user(id: $id) { email active } }";
+
 const USER: &str = "query($email: String!) { users(first: 2, filter: { email: { eq: $email } }) { nodes { id displayName } pageInfo { hasNextPage } } }";
 
 impl LinearClient {
-    /// The one user with that email: `(id, displayName)`. None or several is an error.
+    /// The one user with that email: `(id, displayName)`. None or several is [`SourceError::NotFound`].
     fn user_by_email(&self, email: &str) -> Result<(String, String), SourceError> {
         let data = self.query(USER, json!({ "email": email }))?;
         let nodes = data.pointer("/users/nodes").and_then(Value::as_array).ok_or_else(|| SourceError::Malformed("users: missing".to_string()))?;
         let more = data.pointer("/users/pageInfo/hasNextPage").and_then(Value::as_bool).unwrap_or(false);
         match (nodes.as_slice(), more) {
-            ([], _) => Err(SourceError::NotFound("no Linear user has the configured email".to_string())),
+            ([], _) => Err(SourceError::NotFound("no Linear user has that email".to_string())),
             ([user], false) => {
                 let field = |k: &str| user.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
                 match (field("id"), field("displayName")) {
@@ -38,7 +42,7 @@ impl LinearClient {
                     _ => Err(SourceError::Malformed("users: a user without an id or a display name".to_string())),
                 }
             }
-            _ => Err(SourceError::Malformed("more than one Linear user has the configured email".to_string())),
+            _ => Err(SourceError::NotFound("more than one Linear user has that email, so it names nobody".to_string())),
         }
     }
 }
@@ -65,6 +69,19 @@ impl Notifier for LinearClient {
         let data = self.lookup(id, "", "")?;
         let body = format!("{text}\n\n@[{name}]({user_id})");
         self.mutate(COMMENT, json!({ "issueId": LinearClient::issue_id(&data), "body": body }), "commentCreate")
+    }
+
+    fn email_of(&self, user_id: &str) -> Result<String, SourceError> {
+        let data = self.query(USER_BY_ID, json!({ "id": user_id }))?;
+        let user = data.get("user").filter(|u| u.get("active") == Some(&Value::Bool(true)));
+        let email = user.and_then(|u| u.get("email")).and_then(Value::as_str).filter(|e| !e.is_empty());
+        let email = email.ok_or_else(|| SourceError::NotFound("no active Linear user with an email has that id".to_string()))?;
+        // A notification names people by email, so one that does not lead back to them is of no use.
+        let (named, _) = self.user_by_email(email)?;
+        if named != user_id {
+            return Err(SourceError::NotFound("their email is another Linear user's".to_string()));
+        }
+        Ok(email.to_string())
     }
 }
 
@@ -137,7 +154,8 @@ mod tests {
     fn an_unknown_email_is_an_error() {
         let (url, seen) = server(json!([]), Value::Null);
         assert!(matches!(client(url.clone()).assign_if_unassigned("CLM-1", "x@example.com"), Err(SourceError::NotFound(_))));
-        assert!(matches!(client(url).mention("CLM-1", "x@example.com", "hi"), Err(SourceError::NotFound(_))));
+        let why = client(url).mention("CLM-1", "x@example.com", "hi").unwrap_err();
+        assert!(matches!(&why, SourceError::NotFound(m) if m.starts_with("no Linear user")), "{why}");
         assert!(mutations(&seen, "issueUpdate").is_empty() && mutations(&seen, "commentCreate").is_empty());
     }
 
@@ -154,6 +172,35 @@ mod tests {
     #[test]
     fn two_users_with_the_email_are_an_error() {
         let (url, _) = server(json!([{"id": "a", "displayName": "a"}, {"id": "b", "displayName": "b"}]), Value::Null);
-        assert!(matches!(client(url).assign_if_unassigned("CLM-1", "ada@example.com"), Err(SourceError::Malformed(_))));
+        assert!(matches!(client(url).assign_if_unassigned("CLM-1", "ada@example.com"), Err(SourceError::NotFound(_))));
+    }
+
+    #[test]
+    fn an_active_users_email_is_found_by_their_id_when_it_names_them_alone() {
+        let ask = |user: Value, named: Value| {
+            let url = serve(move |_, req| {
+                if req["query"].as_str().unwrap().contains("users(") {
+                    assert_eq!(req["variables"], json!({"email": "ada@example.com"}));
+                    return (200, json!({"data": {"users": {"nodes": named, "pageInfo": {"hasNextPage": false}}}}).to_string());
+                }
+                assert_eq!(req["variables"], json!({"id": "u-ada"}));
+                (200, json!({"data": {"user": user}}).to_string())
+            });
+            client(url).email_of("u-ada")
+        };
+        let active = || json!({"email": "ada@example.com", "active": true});
+        assert_eq!(ask(active(), ada()).unwrap(), "ada@example.com");
+        for user in
+            [json!(null), json!({"email": "ada@example.com", "active": false}), json!({"email": "ada@example.com"}), json!({"email": "", "active": true})]
+        {
+            assert!(matches!(ask(user.clone(), ada()), Err(SourceError::NotFound(_))), "{user}");
+        }
+        // An email that a notification could not find them by is none: nobody has it, somebody else has, or several have.
+        let bo = json!({"id": "u-bo", "displayName": "bo"});
+        for named in [json!([]), json!([bo]), json!([ada()[0], bo])] {
+            assert!(matches!(ask(active(), named.clone()), Err(SourceError::NotFound(_))), "{named}");
+        }
+        // Not read is not the same as nobody.
+        assert!(matches!(ask(active(), json!(null)), Err(SourceError::Malformed(_))));
     }
 }

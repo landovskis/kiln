@@ -214,7 +214,7 @@ fn a_notification_that_fails_after_the_move_to_review_is_reported_and_leaves_the
     assert_eq!(report.handed_back, 0, "{report:?}");
     assert_eq!(rig.w.s.borrow().state, "In Review");
     let writes = rig.w.written();
-    assert_eq!(writes.last().unwrap(), &review_state(), "{writes:?}");
+    assert_eq!(writes[writes.len() - 2..], [review_state(), "mention ada@example.com".to_string()], "the person is told all the same: {writes:?}");
 }
 
 #[test]

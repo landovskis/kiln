@@ -10,7 +10,9 @@ legend right
   A box marked "status" is a real tracker status; one marked "place" is not: `place` derives it from
   the work item's records, its worktree and its pull request, while the tracker shows In Progress
   (the working state). Deploy failed is a label. Needs revision is no status: it is a reason of
-  Handed Back. Ideation (stage 2) and Bug review (stage 3) are not built.
+  Handed Back. The five states of a feature request are all statuses; one that is handed back goes
+  again to the status its record names. A task of an approved specification skips Plan review.
+  Bug review (stage 3) is not built.
 endlegend
 
 package "Linear: Triage or Backlog\nJira: To Do" as todo {
@@ -20,11 +22,11 @@ package "Linear: Triage or Backlog\nJira: To Do" as todo {
 }
 
 package "Linear: Started\nJira: In Progress (feature requests)" as feature {
-    rectangle "Ideating\n<size:10>stage 2; read by Ideation</size>" as f1
-    rectangle "Needs answers\n<size:10>stage 2; a person answers</size>" as f2 <<human>>
-    rectangle "Spec review\n<size:10>stage 2; a person approves</size>" as f3 <<human>>
-    rectangle "Spec approved\n<size:10>stage 2; read by Ideation</size>" as f4
-    rectangle "In delivery\n<size:10>stage 2; its tasks are in the line</size>" as f5
+    rectangle "Ideating\n<size:10>status; read by Feature</size>" as f1
+    rectangle "Needs answers\n<size:10>status; a person answers</size>" as f2 <<human>>
+    rectangle "Spec review\n<size:10>status; a person approves</size>" as f3 <<human>>
+    rectangle "Spec approved\n<size:10>status; read by Feature</size>" as f4
+    rectangle "In delivery\n<size:10>status; read by Feature, its tasks are in the line</size>" as f5
 }
 
 package "Linear: Started\nJira: In Progress (delivery)" as delivery {

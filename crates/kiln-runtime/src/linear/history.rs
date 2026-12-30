@@ -67,7 +67,7 @@ fn events_of(node: &Value) -> Result<Vec<HistoryEvent>, SourceError> {
         return Ok(Vec::new());
     }
     let at = parse_time(node.get("createdAt").and_then(Value::as_str).ok_or_else(|| missing("history createdAt"))?)?;
-    let actor = actor_of(node);
+    let actor = actor_of(node, "actor");
     let mut out = Vec::new();
     let mut push = |change| out.push(HistoryEvent { at, actor: actor.clone(), change });
     if let Some(to) = to {
@@ -78,13 +78,25 @@ fn events_of(node: &Value) -> Result<Vec<HistoryEvent>, SourceError> {
     Ok(out)
 }
 
-/// Who made the change; a person only when Linear says the user is no app and no integration acted.
-fn actor_of(node: &Value) -> Actor {
+impl LinearClient {
+    /// Who created the issue, told as a history actor is (`creator` is the user, `botActor` an integration). Checked against
+    /// Linear's public GraphQL schema as known, not introspected: `Issue.creator` and `Issue.botActor`.
+    pub(super) fn read_creator(&self, identifier: &str) -> Result<Actor, SourceError> {
+        let query = "query($id: String!) { issue(id: $id) { creator { id app } botActor { id } } }";
+        let data = self.query(query, json!({ "id": identifier }))?;
+        let issue = data.get("issue").filter(|i| !i.is_null()).ok_or_else(|| SourceError::NotFound(format!("no work item {identifier}")))?;
+        Ok(actor_of(issue, "creator"))
+    }
+}
+
+/// Who made the change (`user` names the node's user field); a person only when Linear says the user is no app and no
+/// integration acted.
+fn actor_of(node: &Value, user: &str) -> Actor {
     let id_of = |v: &Value| v.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     if let Some(bot) = node.get("botActor").filter(|b| !b.is_null()) {
         return Actor { id: id_of(bot), kind: ActorKind::Bot };
     }
-    match node.get("actor").filter(|a| !a.is_null()) {
+    match node.get(user).filter(|a| !a.is_null()) {
         Some(user) => {
             let kind = match user.get("app").and_then(Value::as_bool) {
                 Some(true) => ActorKind::App,
@@ -102,6 +114,7 @@ mod tests {
     use super::*;
     use crate::shared::source::SecretString;
     use crate::shared::testutil::serve;
+    use kiln_core::tracker::WorkItemReader;
 
     fn client(url: String) -> LinearClient {
         LinearClient::new(url, SecretString::new("lin_api_SECRET".into()))
@@ -225,5 +238,30 @@ mod tests {
     fn a_missing_issue_is_not_found() {
         let url = serve(|_, _| (200, json!({"data": {"issue": null}}).to_string()));
         assert!(matches!(client(url).history("CLM-1"), Err(SourceError::NotFound(_))));
+    }
+
+    #[test]
+    fn the_creator_is_read_with_its_kind_in_a_read_only_query() {
+        let answer = |issue: Value| {
+            serve(move |_, req| {
+                let query = req["query"].as_str().unwrap();
+                assert!(query.trim_start().starts_with("query") && !query.contains("mutation"), "{query}");
+                assert!(query.contains("creator { id app }") && query.contains("botActor { id }"), "{query}");
+                assert_eq!(req["variables"]["id"], "CLM-1");
+                (200, json!({"data": {"issue": issue.clone()}}).to_string())
+            })
+        };
+        let read = |issue: Value| client(answer(issue)).creator("CLM-1");
+        assert_eq!(read(json!({"creator": {"id": "u1", "app": false}, "botActor": null})), Ok(Actor { id: "u1".into(), kind: ActorKind::Person }));
+        assert_eq!(read(json!({"creator": {"id": "u2", "app": true}, "botActor": null})), Ok(Actor { id: "u2".into(), kind: ActorKind::App }));
+        assert_eq!(read(json!({"creator": {"id": "u3"}, "botActor": null})), Ok(Actor { id: "u3".into(), kind: ActorKind::Unknown }));
+        assert_eq!(read(json!({"creator": {"id": "u4", "app": false}, "botActor": {"id": "b1"}})), Ok(Actor { id: "b1".into(), kind: ActorKind::Bot }));
+        assert_eq!(read(json!({"creator": null, "botActor": null})), Ok(Actor { id: String::new(), kind: ActorKind::Unknown }));
+    }
+
+    #[test]
+    fn the_creator_of_a_missing_issue_is_not_found() {
+        let url = serve(|_, _| (200, json!({"data": {"issue": null}}).to_string()));
+        assert!(matches!(client(url).creator("CLM-1"), Err(SourceError::NotFound(_))));
     }
 }

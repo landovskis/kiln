@@ -21,7 +21,7 @@ const sidebars = {
         {
           type: 'category',
           label: 'The loops',
-          items: ['guide/loops/intake', 'guide/loops/plan', 'guide/loops/implement', 'guide/loops/merge', 'guide/loops/deploy', 'guide/loops/ideate'],
+          items: ['guide/loops/intake', 'guide/loops/plan', 'guide/loops/implement', 'guide/loops/merge', 'guide/loops/deploy', 'guide/loops/ideate', 'guide/loops/feature'],
         },
         'guide/workbench',
         'guide/budget',

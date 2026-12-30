@@ -19,6 +19,8 @@ flowchart TD
     M -. approve the pull request .-> H
     B -. hand-back .-> H
     ID[Ideate] -. proposals .-> T
+    F[Feature] -. tasks .-> T
+    F -. answer, approve the specification .-> H
 ```
 
 Today the tracker is Linear, the code host is GitHub and the served product is

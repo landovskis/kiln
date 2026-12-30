@@ -29,7 +29,8 @@ Runs the loops `kiln.toml` enables until it is stopped. See [Running the daemon]
 
 ### `notify once`
 
-Sends the reminders for work items that have waited, as the plan loop's sweep does. See
+Sends the reminders for work items that have waited, as the plan loop's sweep and, for its own two
+statuses, the feature loop's pass do. See
 [Telling the person](../guide/delivery-line.md#telling-the-person-notify).
 
 | Exit | Meaning |

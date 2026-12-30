@@ -36,7 +36,7 @@ site = "https://site.example.com"
   recover, have an allowed author post a new plan comment: the header line `**Factory · plan**`, a blank line, then
   `Repo: owner/name` naming a listed repository as the plan's first line, then the plan. The newest counting plan wins.
 - What runs for what: intake and plan once per product, in its primary clone; implement, merge and deploy once per repository
-  of the product; ideate once per product. The daemon keeps a worker for each loop and product, and the wake queue, back-off,
+  of the product; ideate and feature once per product, in its primary clone. The daemon keeps a worker for each loop and product, and the wake queue, back-off,
   in-flight slot and pass lock ([`<kind>-<product>.lock`](#lock-files)) are for each loop and product, so
   one product's slow or backed-off pass leaves the others alone. Without products the root repository is the one unit. A hung
   run still restarts the whole daemon; only that product's loop is then backed off.
@@ -52,11 +52,11 @@ site = "https://site.example.com"
   it reads are current. A clone that is detached, has uncommitted changes, cannot fast-forward or is not the top of its own git
   checkout is refused (that repository is skipped). Both use the host's git credentials, so set them up once, for example with `gh auth setup-git`. A clone whose
   `origin` is another repository is refused. Kiln never deletes or resets anything in a clone.
-- In workspace mode `--root` is ignored by the loops, which run once per repository, except that intake and plan run once
-  per product, in its primary's clone. A repository whose clone fails is skipped with a line on stderr; the daemon refuses
+- In workspace mode `--root` is ignored by the loops, which run once per repository, except that intake, plan, ideate and
+  feature run once per product, in its primary's clone. A repository whose clone fails is skipped with a line on stderr; the daemon refuses
   to start only if every repository failed.
-- Each repository's `config.json` is read from its `factory_dir`. The loop switches (`[deploy]`, `[intake]`, `[plan]`, `[merge]`
-  and `[implement]` `enabled`) are in the one `kiln.toml`, so they apply to every paired repository alike.
+- Each repository's `config.json` is read from its `factory_dir`. The loop switches (`[deploy]`, `[intake]`, `[plan]`, `[merge]`,
+  `[implement]`, `[ideate]` and `[feature]` `enabled`) are in the one `kiln.toml`, so they apply to every paired repository alike.
 - The webhook receiver accepts deliveries for every paired repository, and the daemon serves all of them. The receiver
   learns a Linear project created after start-up only at the next daemon start; the sweep still covers it.
 - Each repository has a source clone of its own for the stations, `<dir>/<owner>/<repo>/source`, fetched from

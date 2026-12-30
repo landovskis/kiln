@@ -55,6 +55,8 @@ pub struct MetricsMonth {
     /// "4 requests".
     pub requests: String,
     pub lead: String,
+    /// The lead time of the month's features, apart from the requests'; said only when some were done.
+    pub feature_lead: Option<String>,
     pub human_wait: String,
     pub change_failure: String,
     /// Which kind of work the waiting time covers.
@@ -79,6 +81,11 @@ fn month_of(row: &MetricsRow) -> MetricsMonth {
         month: row.month.clone(),
         requests: strings::plural(row.requests, strings::METRICS_REQUEST, strings::METRICS_REQUESTS).fill("count", &count(row.requests)),
         lead: strings::METRICS_LEAD.fill_all(&[("median", &duration(row.lead_median_s)), ("p90", &duration(row.lead_p90_s))]),
+        feature_lead: match row.features {
+            0 => None,
+            1 => Some(strings::METRICS_FEATURE_LEAD_ONE.fill("median", &duration(row.feature_lead_median_s))),
+            n => Some(strings::METRICS_FEATURE_LEAD.fill_all(&[("median", &duration(row.feature_lead_median_s)), ("count", &count(n))])),
+        },
         human_wait: strings::METRICS_WAIT.fill("share", &percent(row.human_wait_share)),
         change_failure: match row.change_failure_rate.filter(|_| row.batches > 0) {
             Some(rate) if row.batches == 1 => strings::METRICS_FAILURE_ONE.fill("share", &percent(rate)),
@@ -153,6 +160,8 @@ impl OverviewVm {
                         Waiting::Decide => "Decide",
                         Waiting::Approve => "Approve",
                         Waiting::ApprovePlan => "Approve plan",
+                        Waiting::Answer => "Answer",
+                        Waiting::ApproveSpec => "Approve specification",
                     },
                     detail: row.detail.clone(),
                     approve_note: (row.what == Waiting::Approve).then_some(APPROVE_ON_GITHUB),

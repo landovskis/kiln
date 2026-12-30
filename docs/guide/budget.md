@@ -25,7 +25,9 @@ command that runs a station, rather than letting them run without the cap.
   and the work item is handed back: a `handed back` record whose reason is `budget` (the first line of its text), the
   `needsReview` label and, when configured, the move to Handed Back. This holds for every station that runs for a work item:
   triage, the planner (its plan and the tests flow's replan), the writer, the test-writers, the implementer, the reviewer, the
-  evidence check, the walkthrough, the product owner and the merge station. Ideation has no work item. The one-off
+  evidence check, the walkthrough, the product owner, the merge station and the
+  [feature loop](loops/feature.md)'s three (the feature station, its review and the breakdown), whose request is handed back
+  with no label. Ideation has no work item. The one-off
   `kiln-runtime triage` command only reports the refusal. Without `[budget]` nothing reads the proxy.
 - **When the count cannot be read** (the proxy is down), the station is refused with `REFUSED budget unreadable: ...`: Kiln
   does not start a station it cannot hold to the cap. That does not hand the work item back, for nothing says it is over;

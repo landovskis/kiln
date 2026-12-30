@@ -457,7 +457,8 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
 }
 
 /// How the tracker has a deploy's fix.
-enum FixState {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FixState {
     /// Done, with the run its own trusted `deployed` record names, if it has one.
     Done(Option<String>),
     /// Closed, but not done: Canceled, Duplicate.
@@ -469,7 +470,7 @@ enum FixState {
     Unreadable(String),
 }
 
-fn fix_state(cfg: &Config, trust: &Trust, reader: &dyn IssueReader, fix: &str) -> FixState {
+pub(crate) fn fix_state(cfg: &Config, trust: &Trust, reader: &dyn IssueReader, fix: &str) -> FixState {
     match reader.work_item(fix) {
         Ok(item) if item.state == cfg.done_state => {
             let deployed = item
@@ -781,7 +782,7 @@ mod tests {
     use crate::shared::testutil::{FakeIssues, FakeOthers, config, issue, project};
     use kiln_core::facts::{PrFacts, RawIssue};
     use kiln_core::record::Comment;
-    use kiln_core::tracker::{FixFiled, FixRequest};
+    use kiln_core::tracker::{FixFiled, WorkItemRequest};
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -950,13 +951,16 @@ mod tests {
     }
 
     impl IssueCreator for Recorder {
+        fn looks_in(&self, _: &str) -> bool {
+            true
+        }
         fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
             unreachable!("the deploy loop files no bug")
         }
         fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError> {
             Ok(self.filed.borrow().iter().find(|f| f.title == title && f.related_to.iter().any(|r| r == related_to)).map(|f| f.key.clone()))
         }
-        fn create_fix(&self, req: &FixRequest) -> Result<FixFiled, SourceError> {
+        fn create_work_item(&self, req: &WorkItemRequest) -> Result<FixFiled, SourceError> {
             self.note(
                 "create",
                 "fix",
@@ -998,6 +1002,9 @@ mod tests {
     }
 
     impl IssueReader for FakeReader {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, identifier: &str) -> Result<kiln_core::tracker::WorkItemText, SourceError> {
             match self.states.get(identifier) {
                 Some(Ok(state)) => Ok(kiln_core::tracker::WorkItemText {
@@ -1244,8 +1251,13 @@ mod tests {
         merge_loop_clear_with(w, "success")
     }
 
-    /// The same, with the newest Postsubmit run on `main` ended `conclusion`.
+    /// The same, with the newest Postsubmit run on `main` ended `conclusion` and nothing approved.
     fn merge_loop_clear_with(w: &World, conclusion: &str) -> Result<(), String> {
+        merge_loop_clear_for(w, conclusion, &[])
+    }
+
+    /// The same, for a dispatch of the pull requests of these work items.
+    fn merge_loop_clear_for(w: &World, conclusion: &str, dispatch: &[&str]) -> Result<(), String> {
         let trust = Trust::new(["u1".to_string()]);
         let merged: Vec<crate::merge::plan::MergedIssue> = raws(w)
             .iter()
@@ -1254,8 +1266,13 @@ mod tests {
                 crate::merge::plan::merged_issue_of(&raw.key.identifier, &records, &raw.labels, &trust, &w.cfg.deploy_failed_label, false)
             })
             .collect();
-        let newest = crate::merge::plan::PostsubmitRun { status: "completed".into(), conclusion: Some(conclusion.into()) };
-        crate::merge::plan::deploy_clear(true, &merged, Some(&newest))
+        let newest = crate::merge::plan::PostsubmitRun { status: "completed".into(), conclusion: Some(conclusion.into()), head_sha: SHA.into() };
+        let fixes: Vec<String> = merged.iter().filter_map(|m| m.deploy_fix.clone()).collect();
+        let open_fixes = fixes.into_iter().filter(|f| fix_state(&w.cfg, &trust, &w.reader, f) == FixState::Open).collect();
+        let failed =
+            crate::merge::plan::FailedDeploys { deploy_enabled: true, file_fix: files_fixes(&w.cfg), merged, open_fixes, merged_over_red: Some(Vec::new()) };
+        let prs = failed.with_dispatch(Some(SHA), dispatch.iter().map(|id| Some(*id)).collect());
+        crate::merge::plan::deploy_clear(true, &failed.merged, Some(&newest), &prs)
     }
 
     #[test]
@@ -1504,13 +1521,19 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_deploy_job_keeps_the_merge_loop_held_by_the_red_main_even_when_the_failure_is_cleared() {
-        // Known limit, pinned: the newest Postsubmit run on `main` is the failed one, and `deploy_clear` wants it green.
+    fn after_a_failed_deploy_job_the_red_main_lets_only_the_open_fix_merge_once_the_failure_is_cleared() {
         let mut w = batch_world(failed_run());
         w.reader.states.insert(FIX.into(), Ok("In Progress".into()));
         deploy_once(&w.reads(), &w.writes(), false, NOW);
         replay(&mut w);
+        assert!(merge_loop_clear_for(&w, "failure", &[FIX]).unwrap_err().contains("waiting for a person"), "the label holds the fix too");
         clear_the_label(&mut w);
+        // The records the deploy loop wrote are what lets the fix through, and only the fix, and only while it is open.
+        assert_eq!(merge_loop_clear_for(&w, "failure", &[FIX]), Ok(()));
+        assert!(merge_loop_clear_for(&w, "failure", &[FIX, "CLM-30"]).is_err());
+        w.reader.states.insert(FIX.into(), Ok("Done".into()));
+        assert!(merge_loop_clear_for(&w, "failure", &[FIX]).is_err());
+        w.reader.states.insert(FIX.into(), Ok("In Progress".into()));
         let error = merge_loop_clear_with(&w, "failure").unwrap_err();
         assert!(error.contains("main is red or its deploy failed"), "{error}");
         assert_eq!(merge_loop_clear_with(&w, "success"), Ok(()), "it is the red run alone that holds it, not the acknowledged failure");

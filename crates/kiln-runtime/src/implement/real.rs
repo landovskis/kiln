@@ -313,7 +313,7 @@ impl MergeRunner for ClaudeImplementStations<'_> {
     }
 }
 
-fn agent_name(station: Station) -> &'static str {
+pub(crate) fn agent_name(station: Station) -> &'static str {
     match station {
         Station::Writer => "writer",
         Station::Reviewer => "reviewer",
@@ -327,6 +327,9 @@ fn agent_name(station: Station) -> &'static str {
         Station::Capture => "capture",
         Station::Ideate => "ideate",
         Station::Walkthrough => "walkthrough",
+        Station::Feature => "feature",
+        Station::FeatureReview => "feature-review",
+        Station::Breakdown => "breakdown",
     }
 }
 
@@ -782,6 +785,9 @@ mod tests {
             Station::Merge,
             Station::Ideate,
             Station::Walkthrough,
+            Station::Feature,
+            Station::FeatureReview,
+            Station::Breakdown,
         ] {
             let name = agent_name(station);
             let text = std::fs::read_to_string(agents.join(format!("{name}.md"))).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -801,6 +807,9 @@ mod tests {
             (Station::EvidenceCheck, "evidence-check"),
             (Station::Planner, "planner"),
             (Station::Walkthrough, "walkthrough"),
+            (Station::Feature, "feature"),
+            (Station::FeatureReview, "feature-review"),
+            (Station::Breakdown, "breakdown"),
         ] {
             assert_eq!(agent_name(station), name);
         }

@@ -196,11 +196,12 @@ fn stop_signals() -> u32 {
 // ---------------------------------------------------------------------------------------------------------------
 // The real runner
 
-type IdeateLoopFn = fn(&LoopArgs, Mode, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
+/// A loop that takes no restriction: ideate and feature.
+type WholeLoopFn = fn(&LoopArgs, Mode, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
 
 type WorkLoopFn = fn(&LoopArgs, Mode, &Restrict, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
 
-/// The six loop entry points, so the mapping from a wake-up to a call is testable without running a loop.
+/// The seven loop entry points, so the mapping from a wake-up to a call is testable without running a loop.
 #[derive(Clone, Copy)]
 pub struct Loops {
     deploy: fn(&LoopArgs, Mode, bool, &mut dyn Write, &mut dyn Write) -> LoopOutcome,
@@ -208,7 +209,8 @@ pub struct Loops {
     intake: WorkLoopFn,
     plan: WorkLoopFn,
     implement: WorkLoopFn,
-    ideate: IdeateLoopFn,
+    ideate: WholeLoopFn,
+    feature: WholeLoopFn,
 }
 
 impl Loops {
@@ -219,6 +221,7 @@ impl Loops {
         plan: work::run_plan_loop,
         implement: work::run_implement_loop,
         ideate: loops::ideate::run_ideate_loop,
+        feature: loops::feature::run_feature_loop,
     };
 }
 
@@ -250,6 +253,8 @@ impl Runner for RealRunner {
             LoopKind::Implement => (self.loops.implement)(&args, self.mode, &restrict, &mut out, &mut err),
             // Ideate is whole-loop too: it proposes for the whole product, whatever project or issue woke it.
             LoopKind::Ideate => (self.loops.ideate)(&args, self.mode, &mut out, &mut err),
+            // So is feature: it takes a step on each feature request, whatever woke it.
+            LoopKind::Feature => (self.loops.feature)(&args, self.mode, &mut out, &mut err),
         };
         if let LoopOutcome::Refused(message) = &outcome {
             eprintln!("{}", refused_line(kind, &wake.product, message));
@@ -267,7 +272,7 @@ pub type Prepare = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 /// Whether a pass of the loop makes sandboxes (its stations', its gates', the self-check's).
 fn makes_sandboxes(kind: LoopKind) -> bool {
-    matches!(kind, LoopKind::Intake | LoopKind::Plan | LoopKind::Implement | LoopKind::Ideate)
+    matches!(kind, LoopKind::Intake | LoopKind::Plan | LoopKind::Implement | LoopKind::Ideate | LoopKind::Feature)
 }
 
 /// Wraps a runner: before a pass that makes sandboxes, makes sure of their infrastructure, since the proxy or the database
@@ -513,8 +518,8 @@ impl Runner for NotingRunner {
     fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
         let outcome = self.inner.run(kind, wake);
         let looked = matches!(outcome, LoopOutcome::Ok { .. } | LoopOutcome::Errors { .. });
-        // Ideate's proposals are not caused by a webhook, so its sweeps say nothing about whether deliveries stopped.
-        if looked && kind != LoopKind::Ideate && matches!(wake.reason, Reason::Sweep | Reason::Start) {
+        // No webhook wakes ideate or feature, so their sweeps say nothing about whether deliveries stopped.
+        if looked && !matches!(kind, LoopKind::Ideate | LoopKind::Feature) && matches!(wake.reason, Reason::Sweep | Reason::Start) {
             let noted = Store::open(&self.db_path).and_then(|store| {
                 silent::note_sweep_result(&store, silent::outcome_found_changes(&outcome), (self.now)(), self.started_at, &self.cfg, &mut std::io::stderr())
             });
@@ -997,7 +1002,7 @@ mod tests {
         // Infrastructure that cannot be made sure of: the pass is refused before it starts.
         healthy.store(false, Ordering::SeqCst);
         events.lock().unwrap().clear();
-        for kind in [LoopKind::Intake, LoopKind::Plan, LoopKind::Implement, LoopKind::Ideate] {
+        for kind in [LoopKind::Intake, LoopKind::Plan, LoopKind::Implement, LoopKind::Ideate, LoopKind::Feature] {
             let outcome = runner.run(kind, &wake(kind));
             assert!(matches!(&outcome, LoopOutcome::Refused(m) if m.contains("kiln-proxy does not answer")), "{kind:?}: {outcome:?}");
         }
@@ -1297,7 +1302,7 @@ mod tests {
         let runner = RealRunner {
             args: LoopArgs::new("c".into(), ".".into()),
             mode: Mode::Live,
-            loops: Loops { deploy, merge: whole, intake: restricted, plan: restricted, implement: restricted, ideate: whole },
+            loops: Loops { deploy, merge: whole, intake: restricted, plan: restricted, implement: restricted, ideate: whole, feature: whole },
         };
         for kind in ALL {
             runner.run(kind, &Wake { product: kind.name().to_string(), ..wake_of(kind, Reason::Sweep) });
@@ -1353,16 +1358,21 @@ mod tests {
             note(format!("ideate {m:?}"));
             LoopOutcome::Ok { changed: false }
         }
-        let fakes = Loops { deploy, merge, intake, plan, implement, ideate };
+        fn feature(_: &LoopArgs, m: Mode, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("feature {m:?}"));
+            LoopOutcome::Ok { changed: false }
+        }
+        let fakes = Loops { deploy, merge, intake, plan, implement, ideate, feature };
         let args = LoopArgs::new("c.toml".into(), ".".into());
         let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), product: UNIT.to_string(), reason: Reason::Linear };
 
         // With no loop enabled, a dry run still makes all five eligible.
         let run = start::eligible_loops(&testutil::config(vec![]), true).run;
-        assert_eq!(run, ALL[..5].to_vec(), "ideate is not scheduled while it is off");
+        assert_eq!(run, ALL[..5].to_vec(), "ideate and feature are not scheduled while they are off");
 
         let dry = RealRunner { args: args.clone(), mode: Mode::DryRun, loops: fakes };
-        for kind in &run {
+        // Each loop there is has an entry point of its own.
+        for kind in &ALL {
             dry.run(*kind, &wake(*kind));
         }
         let live = RealRunner { args, mode: Mode::Live, loops: fakes };
@@ -1377,6 +1387,8 @@ mod tests {
                 "implement DryRun Some(\"p1\") Some(\"CLM-7\")",
                 "intake DryRun Some(\"p1\") Some(\"CLM-7\")",
                 "plan DryRun Some(\"p1\") Some(\"CLM-7\")",
+                "ideate DryRun",
+                "feature DryRun",
                 "deploy Live apply=true",
                 "intake Live None None",
             ]
@@ -1627,6 +1639,19 @@ mod tests {
         daemon.stop_and_join();
     }
 
+    #[test]
+    fn a_sweep_of_a_loop_no_webhook_wakes_says_nothing_about_the_webhooks() {
+        for (kind, silent) in [(LoopKind::Merge, true), (LoopKind::Ideate, false), (LoopKind::Feature, false)] {
+            let rig = Rig::new();
+            std::fs::create_dir_all(rig.db().parent().unwrap()).unwrap();
+            let inner = Recorder::new(|_, _| LoopOutcome::Ok { changed: true });
+            let cfg = hooks_cfg(rig.dir.path(), "g", "l");
+            NotingRunner { inner, db_path: rig.db(), cfg, started_at: 0, now: real_now }.run(kind, &wake_of(kind, Reason::Sweep));
+            let store = Store::open(&rig.db()).unwrap();
+            assert_eq!(store.hook_source(kiln_core::hooks::Source::Linear).unwrap().silent, silent, "{kind:?}");
+        }
+    }
+
     // --- the process-wide hook
 
     /// Runs `body` in a child copy of this test binary (it replaces the process's panic hook, or its output is read).
@@ -1663,7 +1688,8 @@ mod tests {
                 refuse(a, m, out, err)
             }
             let args = LoopArgs::new("c".into(), ".".into());
-            let loops = Loops { deploy: refuse_deploy, merge: refuse, intake: refuse_work, plan: refuse_work, implement: refuse_work, ideate: refuse };
+            let loops =
+                Loops { deploy: refuse_deploy, merge: refuse, intake: refuse_work, plan: refuse_work, implement: refuse_work, ideate: refuse, feature: refuse };
             let wake = |kind, product: &str| Wake { product: product.into(), ..wake_of(kind, Reason::Sweep) };
             RealRunner { args: args.clone(), mode: Mode::Live, loops }.run(LoopKind::Merge, &wake(LoopKind::Merge, "Shop"));
             InfraFirst::new(Recorder::ok(), Arc::new(|| Err("no proxy".into()))).run(LoopKind::Plan, &wake(LoopKind::Plan, "Docs"));
@@ -1710,7 +1736,7 @@ mod tests {
             let runner = RealRunner {
                 args: LoopArgs::new("c".into(), ".".into()),
                 mode: Mode::Live,
-                loops: Loops { deploy, merge, intake: other, plan: other, implement: other, ideate },
+                loops: Loops { deploy, merge, intake: other, plan: other, implement: other, ideate, feature: ideate },
             };
             let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Sweep };
             runner.run(LoopKind::Merge, &wake);

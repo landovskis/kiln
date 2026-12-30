@@ -801,6 +801,9 @@ mod tests {
         assert!(ok(Station::ProductOwner, Default, app_role, true).is_ok());
         assert!(ok(Station::Reviewer, Default, None, false).is_ok());
         assert!(ok(Station::TestWriter, Default, None, false).is_ok());
+        for station in [Station::Feature, Station::FeatureReview, Station::Breakdown] {
+            assert!(ok(station, Default, None, false).is_ok(), "{station:?}");
+        }
         // Every other pairing is refused before any sandbox exists.
         let refused = [
             (Station::Implement, Default, None, true),
@@ -813,6 +816,9 @@ mod tests {
             (Station::Reviewer, Default, gate_role, true),
             (Station::Reviewer, Default, None, true),
             (Station::Triage, Default, app_role, true),
+            (Station::Feature, Default, gate_role, true),
+            (Station::FeatureReview, Default, app_role, true),
+            (Station::Breakdown, Default, None, true),
         ];
         for (station, mode, role, with_settings) in refused {
             assert!(ok(station, mode, role, with_settings).is_err(), "{station:?} {mode:?} {role:?} {with_settings}");

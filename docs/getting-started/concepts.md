@@ -29,6 +29,7 @@ A flow is a pipeline of **phases**, and each phase has a **loop**. One pass of a
 | [Merge](../guide/loops/merge.md) | Merges the pull requests a person approved, as one batch. No model is involved. |
 | [Deploy](../guide/loops/deploy.md) | Waits for the deploy, probes the site, closes the work items. |
 | [Ideate](../guide/loops/ideate.md) | Proposes new work items into a state no other loop reads. |
+| [Feature](../guide/loops/feature.md) | Turns a person's request into questions, a PRD, a specification to approve, and tasks for the other loops. |
 
 ## Stations, gates and guards
 
@@ -48,6 +49,9 @@ A **station** is one agent's job, such as the planner or the reviewer. It runs a
 | Product owner | `product_owner` |
 | Ideate | `ideate` |
 | Walkthrough | `walkthrough` |
+| Feature (questions, PRD, specification) | `feature` |
+| Feature review | `feature_review` |
+| Breakdown into tasks | `breakdown` |
 
 A loop is an ordered list of **tasks**. A task is done when its **gates** pass. A gate is never a model: it reads facts (a
 record, a pull request's state, a branch) or runs a fixed program such as `gate.py green`. A task run by a station also
@@ -69,5 +73,5 @@ Where a work item is follows from its tracker state, labels, records, worktree a
 ## Where a person comes in
 
 A tracker status exists only where a person acts: the intake state, `Plan Review`, `In Review`, `Handed Back`, Done and
-Cancelled. A **hand-back** is the factory's safety valve: when it cannot go on safely, it says why and waits. A **stop**
+Cancelled. A feature request is the exception: its [five statuses](../guide/loops/feature.md) also show Kiln's turn. A **hand-back** is the factory's safety valve: when it cannot go on safely, it says why and waits. A **stop**
 is the merge loop's: no batch merges until a person clears it. See [The delivery line](../guide/delivery-line.md).

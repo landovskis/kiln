@@ -750,7 +750,7 @@ fn plan_gate(env: &ImplementEnv, id: &str, facts: &IssueFacts) -> Result<(), End
     let trusted = |who: &str| env.trust.allows(who);
     let (review, working) = (env.cfg.place.plan_review.as_deref().unwrap_or_default(), env.cfg.place.working.as_str());
     let decide = |events: &[kiln_core::history::HistoryEvent]| {
-        plan_approval::decide(record.created_at, plan_cfg.require_approval_from, events, review, working, &trusted)
+        plan_approval::decide(record.created_at, plan_cfg.require_approval_from, &facts.records, events, review, working, &trusted)
     };
     // With no events the rule answers `NotRequired` exactly when the plan needs no approval: nothing is read for such a plan.
     let approval = match decide(&[]) {

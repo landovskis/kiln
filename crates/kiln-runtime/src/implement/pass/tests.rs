@@ -412,6 +412,9 @@ impl IssueSource for World {
 }
 
 impl IssueReader for World {
+    fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+        Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+    }
     fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
         let s = self.s.borrow();
         if s.read_fail {
@@ -517,6 +520,9 @@ impl kiln_core::tracker::Notifier for World {
 }
 
 impl IssueCreator for World {
+    fn looks_in(&self, _: &str) -> bool {
+        true
+    }
     fn create_in_triage(&self, _: &str, _: &str, title: &str, _: &str, related_to: &str) -> Result<String, SourceError> {
         assert_eq!(related_to, ID);
         self.write(&format!("bug {title}")).map_err(SourceError::Command)?;
@@ -526,7 +532,7 @@ impl IssueCreator for World {
         Ok(key)
     }
 
-    fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+    fn create_work_item(&self, _: &kiln_core::tracker::WorkItemRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
         unreachable!("the implement loop files no fix")
     }
 
@@ -1336,7 +1342,8 @@ fn a_failed_notification_leaves_the_hand_back_intact_and_is_reported() {
     let report = second.run();
     assert_eq!(report.handed_back, 1, "{report:?}");
     let writes = second.w.written();
-    assert_eq!(writes.last().unwrap(), "state Handed Back", "the hand-back is intact and nothing follows: {writes:?}");
+    let after = writes.iter().rposition(|w| w == "state Handed Back").expect("the hand-back is intact") + 1;
+    assert_eq!(writes[after..], ["mention ada@example.com"], "the person is told all the same: {writes:?}");
     assert!(report.errors.iter().any(|e| e.contains("could not be assigned")), "{:?}", report.errors);
 }
 
@@ -1771,6 +1778,9 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
         }
     }
     impl IssueReader for Two<'_> {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
             assert_ne!(identifier, "CLM-8", "the second issue was read after the interrupt");
             self.0.w.work_item(identifier)

@@ -11,6 +11,7 @@ pub struct Deadlines {
     pub plan: u64,
     pub implement: u64,
     pub ideate: u64,
+    pub feature: u64,
 }
 
 /// The daemon's settings (`[daemon]`); every key has a default.
@@ -34,7 +35,7 @@ impl Default for DaemonConfig {
             grace_secs: 60,
             lock_retry_secs: 30,
             lock_retry_max: 20,
-            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, plan: 3600, implement: 7200, ideate: 3600 },
+            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, plan: 3600, implement: 7200, ideate: 3600, feature: 3600 },
         }
     }
 }
@@ -52,7 +53,7 @@ pub struct HooksConfig {
     pub capture: bool,
 }
 
-const DAEMON_KEYS: [&str; 12] = [
+const DAEMON_KEYS: [&str; 13] = [
     "sweep_secs",
     "merge_window_secs",
     "merge_window_cap_secs",
@@ -65,6 +66,7 @@ const DAEMON_KEYS: [&str; 12] = [
     "deadline_plan_secs",
     "deadline_implement_secs",
     "deadline_ideate_secs",
+    "deadline_feature_secs",
 ];
 
 const HOOKS_KEYS: [&str; 11] = [
@@ -160,6 +162,7 @@ pub fn parse_daemon(section: Option<&toml::Value>) -> Result<DaemonConfig, Vec<S
         plan: w("deadline_plan_secs", d.deadlines.plan),
         implement: w("deadline_implement_secs", d.deadlines.implement),
         ideate: w("deadline_ideate_secs", d.deadlines.ideate),
+        feature: w("deadline_feature_secs", d.deadlines.feature),
     };
     let lock_retry_max = u32::try_from(lock_retry_max).unwrap_or_else(|_| {
         problems.push("daemon.lock_retry_max must be a whole number above 0".to_string());
@@ -283,12 +286,13 @@ mod tests {
             grace_secs: 60,
             lock_retry_secs: 30,
             lock_retry_max: 20,
-            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, plan: 3600, implement: 7200, ideate: 3600 },
+            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, plan: 3600, implement: 7200, ideate: 3600, feature: 3600 },
         };
         assert_eq!(parse_daemon(None).unwrap(), want);
         assert_eq!(parse_daemon(Some(&table(""))).unwrap(), want);
         let set = parse_daemon(Some(&table("sweep_secs = 5\nlock_retry_max = 2\ndeadline_merge_secs = 9\n"))).unwrap();
         assert_eq!((set.sweep_secs, set.lock_retry_max, set.deadlines.merge, set.deadlines.deploy), (5, 2, 9, 1800));
+        assert_eq!(parse_daemon(Some(&table("deadline_feature_secs = 11\n"))).unwrap().deadlines.feature, 11);
         let hooks = parse_hooks(Some(&table(GOOD_HOOKS)), Path::new("/r")).unwrap().unwrap();
         assert_eq!((hooks.listen_port, hooks.silent_secs, hooks.default_branch.as_str(), hooks.capture), (8731, 1800, "main", false));
     }

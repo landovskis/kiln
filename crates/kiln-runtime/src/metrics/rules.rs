@@ -3,8 +3,8 @@
 //! Definitions (the design's "Measuring"): a request starts when its work item is created and ends at the work item's
 //! last move to Done; Cancelled work items are left out; a work item whose history could not be read is left out and
 //! counted. A request belongs to the (UTC) month it ended in. Human wait is the time in `Plan Review`, `In Review` and
-//! `Handed Back`; past work has no `Plan Review` or `Handed Back`, so its wait is the time in `In Review` plus the time a
-//! wait label was on.
+//! `Handed Back`, and for a feature request in `Needs answers` and `Spec review`; past work has none of these but `In
+//! Review`, so its wait is the time in `In Review` plus the time a wait label was on.
 //!
 //! Change failure is over **deployed batches**, as the PRD defines it, not over requests. A batch is what the merge loop
 //! merges together and the deploy loop deploys together; its identity is its merge sha, which every work item of the batch
@@ -37,6 +37,9 @@ pub struct MetricsCfg {
     pub in_review: String,
     pub plan_review: Option<String>,
     pub handed_back: Option<String>,
+    /// The statuses in which a feature request waits for a person: its questions and its specification. Empty without a
+    /// feature loop.
+    pub feature_waits: Vec<String>,
     /// The labels that say a work item waits for a person.
     pub wait_labels: Vec<String>,
 }
@@ -66,6 +69,11 @@ pub struct WorkItemFacts {
     pub hand_backs: Vec<HandBack>,
     /// The batch it was merged in; `None` with no trusted `merged` record, or when its comments were not read.
     pub merge: Option<MergeFacts>,
+    /// Whether it carries a trusted `request` record: a feature work item, whose lead time is reported apart.
+    pub is_feature: bool,
+    /// Milliseconds since the Unix epoch of its trusted `request` record, the start of a feature's lead time; `None` makes
+    /// the creation stand in for it.
+    pub requested_at: Option<i64>,
 }
 
 /// What a work item's trusted records of its newest merge say of the batch it was merged in.
@@ -122,8 +130,10 @@ fn ended_at(item: &WorkItemFacts, cfg: &MetricsCfg) -> Option<i64> {
 /// past work's `In Review` and wait labels did).
 fn human_wait(history: &[HistoryEvent], cfg: &MetricsCfg, until: i64) -> (i64, bool) {
     let visits = |state: &Option<String>| state.as_deref().is_some_and(|s| history.iter().any(|e| matches!(&e.change, Change::State { to, .. } if to == s)));
-    if visits(&cfg.plan_review) || visits(&cfg.handed_back) {
-        let states: Vec<&str> = [cfg.plan_review.as_deref(), Some(cfg.in_review.as_str()), cfg.handed_back.as_deref()].into_iter().flatten().collect();
+    let feature = cfg.feature_waits.iter().any(|s| visits(&Some(s.clone())));
+    if feature || visits(&cfg.plan_review) || visits(&cfg.handed_back) {
+        let own = [cfg.plan_review.as_deref(), Some(cfg.in_review.as_str()), cfg.handed_back.as_deref()];
+        let states: Vec<&str> = own.into_iter().flatten().chain(cfg.feature_waits.iter().map(String::as_str)).collect();
         (time_in_states(history, &states, until), true)
     } else {
         let labels: Vec<&str> = cfg.wait_labels.iter().map(String::as_str).collect();
@@ -184,6 +194,7 @@ fn p90(sorted: &[i64]) -> i64 {
 #[derive(Default)]
 struct Month {
     leads_ms: Vec<i64>,
+    feature_leads_ms: Vec<i64>,
     wait_ms: i64,
     batches: u32,
     failed_batches: u32,
@@ -193,7 +204,7 @@ struct Month {
     past_work: u32,
 }
 
-/// The figures of every month that has a request, a batch, a left-out work item or a hand-back, oldest month first.
+/// The figures of every month that has a request, a feature, a batch, a left-out work item or a hand-back, oldest month first.
 pub fn months(items: &[WorkItemFacts], cfg: &MetricsCfg) -> Vec<MonthFigures> {
     let mut by_month: std::collections::BTreeMap<String, Month> = std::collections::BTreeMap::new();
     for item in items.iter().filter(|i| !i.cancelled) {
@@ -202,6 +213,10 @@ pub fn months(items: &[WorkItemFacts], cfg: &MetricsCfg) -> Vec<MonthFigures> {
         }
         let Some(done) = ended_at(item, cfg) else { continue };
         let month = by_month.entry(month_of(done)).or_default();
+        if item.is_feature {
+            month.feature_leads_ms.push((done - item.requested_at.unwrap_or(item.created_at)).max(0));
+            continue;
+        }
         let Some(history) = &item.history else {
             month.left_out += 1;
             continue;
@@ -225,6 +240,8 @@ pub fn months(items: &[WorkItemFacts], cfg: &MetricsCfg) -> Vec<MonthFigures> {
             let requests = m.leads_ms.len() as u32;
             let mut leads: Vec<i64> = m.leads_ms.iter().map(|ms| ms / 1000).collect();
             leads.sort_unstable();
+            let mut feature_leads: Vec<i64> = m.feature_leads_ms.iter().map(|ms| ms / 1000).collect();
+            feature_leads.sort_unstable();
             let lead_total: i64 = m.leads_ms.iter().sum();
             let mut reasons: Vec<(String, u32)> = Vec::new();
             for r in &m.hand_backs {
@@ -239,6 +256,8 @@ pub fn months(items: &[WorkItemFacts], cfg: &MetricsCfg) -> Vec<MonthFigures> {
                 requests,
                 lead_median_s: median(&leads),
                 lead_p90_s: p90(&leads),
+                features: feature_leads.len() as u32,
+                feature_lead_median_s: median(&feature_leads),
                 human_wait_share: if lead_total > 0 { m.wait_ms as f64 / lead_total as f64 } else { 0.0 },
                 batches: m.batches,
                 failed_batches: m.failed_batches,
@@ -268,6 +287,7 @@ mod tests {
             in_review: "In Review".into(),
             plan_review: Some("Plan Review".into()),
             handed_back: Some("Handed Back".into()),
+            feature_waits: vec!["Needs answers".into(), "Spec review".into()],
             wait_labels: vec!["needs-review".into()],
         }
     }
@@ -291,6 +311,8 @@ mod tests {
             related_to: vec![],
             hand_backs: vec![],
             merge: None,
+            is_feature: false,
+            requested_at: None,
         }
     }
 
@@ -309,6 +331,40 @@ mod tests {
     fn lead_time_runs_from_creation_to_the_last_done() {
         let m = one(&[done_in("A-1", 10)]);
         assert_eq!((m.month.as_str(), m.requests, m.lead_median_s, m.lead_p90_s), ("2026-12", 1, 10 * 3600, 10 * 3600));
+    }
+
+    /// A feature work item: created at `DEC`, its `request` record `request_h` hours later, done `hours` after the creation.
+    fn feature(id: &str, request_h: i64, hours: i64) -> WorkItemFacts {
+        WorkItemFacts { is_feature: true, requested_at: Some(DEC + request_h * H), ..done_in(id, hours) }
+    }
+
+    #[test]
+    fn feature_items_are_left_out_of_the_per_request_figures() {
+        let m = one(&[done_in("A-1", 10), feature("F-1", 0, 100)]);
+        assert_eq!((m.requests, m.lead_median_s, m.lead_p90_s, m.left_out, m.built_line, m.past_work), (1, 10 * 3600, 10 * 3600, 0, 0, 1));
+        assert_eq!(m.human_wait_share, 0.0);
+    }
+
+    #[test]
+    fn a_features_lead_time_runs_from_the_request_to_its_done() {
+        let m = one(&[feature("F-1", 2, 10), feature("F-2", 0, 20), feature("F-3", 1, 31)]);
+        assert_eq!((m.requests, m.features, m.feature_lead_median_s), (0, 3, 20 * 3600));
+        // With no `request` time known, the creation stands in for it.
+        let m = one(&[WorkItemFacts { requested_at: None, ..feature("F-1", 0, 6) }]);
+        assert_eq!((m.features, m.feature_lead_median_s), (1, 6 * 3600));
+    }
+
+    #[test]
+    fn a_cancelled_feature_is_left_out() {
+        let m = one(&[feature("F-1", 0, 10), WorkItemFacts { cancelled: true, ..feature("F-2", 0, 50) }]);
+        assert_eq!((m.features, m.feature_lead_median_s, m.left_out), (1, 10 * 3600, 0));
+    }
+
+    #[test]
+    fn a_feature_not_done_has_no_lead_time() {
+        let mut f = feature("F-1", 0, 10);
+        f.done_at = None;
+        assert!(months(&[f], &cfg()).is_empty());
     }
 
     #[test]
@@ -349,6 +405,22 @@ mod tests {
         ];
         let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)]);
         assert!((m.human_wait_share - 0.4).abs() < 1e-9, "{}", m.human_wait_share);
+    }
+
+    #[test]
+    fn a_feature_requests_human_wait_is_its_time_in_needs_answers_and_spec_review() {
+        for state in ["Needs answers", "Spec review"] {
+            let history = vec![
+                mv(DEC, None, "Ideating"),
+                mv(DEC + H, Some("Ideating"), state),
+                // Handed back's label is on all the while: it is the past's measure, and is not added.
+                ev(DEC + H, Change::LabelAdded("needs-review".into())),
+                mv(DEC + 4 * H, Some(state), "Ideating"),
+                mv(DEC + 10 * H, Some("Ideating"), "Done"),
+            ];
+            let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)]);
+            assert!((m.human_wait_share - 0.3).abs() < 1e-9, "{state}: {}", m.human_wait_share);
+        }
     }
 
     #[test]
