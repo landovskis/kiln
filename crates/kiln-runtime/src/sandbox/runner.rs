@@ -20,7 +20,7 @@ use crate::intake::triage;
 use kiln_core::claude::{StreamResult, classify_redacting, parse_stream};
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
-use kiln_core::redact::redact_reason;
+use kiln_core::redact::redact;
 use serde_json::Value;
 
 use crate::config::RunnerConfig;
@@ -366,7 +366,7 @@ pub(crate) fn describe(error: &SandboxError) -> String {
 }
 
 pub(crate) fn clip(text: &str, secrets: &[String]) -> String {
-    redact_reason(text, secrets).chars().take(DETAIL_MAX_CHARS).collect()
+    redact(text, secrets).chars().take(DETAIL_MAX_CHARS).collect()
 }
 
 /// Removes the sandbox when dropped, unless `remove` already did. This is the net under a panic that gets past
@@ -607,8 +607,6 @@ fn claude_argv(command: &StationCommand, timeout_seconds: u64) -> Vec<String> {
     ["timeout".to_string(), backstop, "env".to_string()].into_iter().chain(unset).chain(command.argv.iter().cloned()).collect()
 }
 
-/// Creates the sandbox and makes the restricted user in it. The error is the reason (redacted, clipped) and the fixed
-/// detail for the attempt row.
 /// The reason of a run that Kiln's own interrupt ended.
 pub(crate) const INTERRUPTED_REASON: &str = "the station was interrupted";
 
@@ -622,6 +620,8 @@ pub(crate) fn work_item<'a>(job: &'a StationJob) -> Option<&'a str> {
     (job.station != Station::Ideate).then_some(job.issue.identifier.as_str())
 }
 
+/// Creates the sandbox and makes the restricted user in it. The error is the reason (redacted, clipped) and the fixed
+/// detail for the attempt row.
 pub(crate) fn provision(sandbox: &dyn Sandbox, cfg: &RunnerConfig, name: &str, secrets: &[String]) -> Result<(), (String, String)> {
     provision_from(sandbox, cfg, &cfg.source_repo, Caller::station(None, "selfcheck"), name, secrets)
 }
