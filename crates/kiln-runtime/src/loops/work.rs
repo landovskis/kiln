@@ -6,6 +6,7 @@ use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiln_core::trust::Trust;
+use kiln_core::wake::LoopKind;
 
 use crate::git::github::ShellGh;
 use crate::implement::cmd::{self, ImplementDeps, ImplementEnd};
@@ -124,8 +125,8 @@ fn intake_pass_once(
     let (mut _lock, mut store) = (None, None);
     if !opts.dry_run {
         let lock = match phase {
-            Phase::Intake => crate::lock_path(&cfg.db_path),
-            Phase::Plan => crate::plan_lock_path(&cfg.db_path),
+            Phase::Intake => crate::daemon::start::loop_lock_path(LoopKind::Intake, &cfg.db_path, cfg.unit()),
+            Phase::Plan => crate::daemon::start::loop_lock_path(LoopKind::Plan, &cfg.db_path, cfg.unit()),
         };
         match crate::begin_live_pass_with(&lock, &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st)),

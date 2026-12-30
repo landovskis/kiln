@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use kiln_core::wake::LoopKind;
 
 use crate::config::Config;
+use crate::daemon::units::lock_slug;
 use crate::shared::lock::{self, PassLock};
 
 /// The loops the daemon runs, and the ones it leaves alone with the reason.
@@ -69,24 +70,19 @@ fn refusal(kind: LoopKind, cfg: &Config) -> Result<(), String> {
     }
 }
 
-/// The lock file of a loop's pass, beside the database.
-pub fn loop_lock_path(kind: LoopKind, db_path: &Path) -> PathBuf {
-    match kind {
-        LoopKind::Deploy => lock::deploy_lock_path(db_path),
-        LoopKind::Merge => crate::loops::merge_lock_path(db_path),
-        LoopKind::Intake => crate::lock_path(db_path),
-        LoopKind::Plan => crate::plan_lock_path(db_path),
-        LoopKind::Implement => lock::implement_lock_path(db_path),
-        LoopKind::Ideate => crate::loops::ideate::ideate_lock_path(db_path),
-    }
+/// The lock file of a loop's pass for one unit, beside the database: each (loop, unit) has its own.
+pub fn loop_lock_path(kind: LoopKind, db_path: &Path, unit: &str) -> PathBuf {
+    db_path.with_file_name(format!("{}-{}.lock", kind.name(), lock_slug(unit)))
 }
 
-/// The loops whose pass lock another process holds right now (each lock is tried once and released at once).
-pub fn warn_held_locks(db_path: &Path, loops: &[LoopKind]) -> Result<Vec<LoopKind>, String> {
+/// The (loop, unit) pairs whose pass lock another process holds right now (each lock is tried once and released at once).
+pub fn warn_held_locks(db_path: &Path, loops: &[LoopKind], units: &[String]) -> Result<Vec<(LoopKind, String)>, String> {
     let mut held = Vec::new();
     for &kind in loops {
-        if lock::try_lock(&loop_lock_path(kind, db_path))?.is_none() {
-            held.push(kind);
+        for unit in units {
+            if lock::try_lock(&loop_lock_path(kind, db_path, unit))?.is_none() {
+                held.push((kind, unit.clone()));
+            }
         }
     }
     Ok(held)
@@ -202,7 +198,7 @@ mod tests {
         assert_eq!(got.run.last(), Some(&LoopKind::Ideate));
         let all = eligible_loops(&ideate_on(true), true);
         assert_eq!(all.run.last(), Some(&LoopKind::Ideate));
-        assert_eq!(loop_lock_path(LoopKind::Ideate, Path::new("/v/db")), PathBuf::from("/v/ideate.lock"));
+        assert_eq!(loop_lock_path(LoopKind::Ideate, Path::new("/v/db"), "CityLoom"), PathBuf::from("/v/ideate-cityloom.lock"));
     }
 
     #[test]
@@ -232,7 +228,7 @@ mod tests {
         assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake]);
         assert_eq!(got.skipped.len(), 1);
         assert!(got.skipped[0].1.contains("[plan] enabled"), "{:?}", got.skipped);
-        assert_eq!(loop_lock_path(LoopKind::Plan, Path::new("/v/db")), PathBuf::from("/v/plan.lock"));
+        assert_eq!(loop_lock_path(LoopKind::Plan, Path::new("/v/db"), "CityLoom"), PathBuf::from("/v/plan-cityloom.lock"));
     }
 
     #[test]
@@ -301,5 +297,43 @@ mod tests {
         let cfg = cfg_with(&Sections { merge: false, ..ALL_ON });
         let one = eligible_loops_all(&[(PathBuf::from("a"), cfg.clone())], false);
         assert_eq!(one, eligible_loops(&cfg, false));
+    }
+
+    #[test]
+    fn lock_paths_differ_by_kind_and_by_unit() {
+        let db = Path::new("/v/db");
+        let kinds = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake, LoopKind::Plan, LoopKind::Implement, LoopKind::Ideate];
+        let mut seen = std::collections::HashSet::new();
+        for kind in kinds {
+            for unit in ["CityLoom", "Other"] {
+                assert!(seen.insert(loop_lock_path(kind, db, unit)), "{kind:?} {unit} shares a lock");
+            }
+        }
+        assert_eq!(loop_lock_path(LoopKind::Implement, db, "CityLoom"), PathBuf::from("/v/implement-cityloom.lock"));
+    }
+
+    #[test]
+    fn the_same_kind_and_unit_always_give_the_same_path() {
+        let db = Path::new("/v/db");
+        assert_eq!(loop_lock_path(LoopKind::Merge, db, "A b"), loop_lock_path(LoopKind::Merge, db, "A b"));
+        assert_eq!(loop_lock_path(LoopKind::Merge, db, "A b"), PathBuf::from("/v/merge-a-b.lock"));
+    }
+
+    #[test]
+    fn a_pass_of_one_unit_finds_its_lock_busy_while_another_unit_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("kiln.db");
+        let a = loop_lock_path(LoopKind::Implement, &db, "a");
+        let b = loop_lock_path(LoopKind::Implement, &db, "b");
+        let held = lock::try_lock(&a).unwrap().unwrap();
+        assert!(lock::try_lock(&a).unwrap().is_none(), "the same unit's pass finds it busy");
+        assert!(lock::try_lock(&b).unwrap().is_some(), "another unit's pass runs beside it");
+        drop(held);
+        assert_eq!(warn_held_locks(&db, &[LoopKind::Implement], &["a".into(), "b".into()]).unwrap(), vec![]);
+        let _held = lock::try_lock(&b).unwrap().unwrap();
+        assert_eq!(
+            warn_held_locks(&db, &[LoopKind::Implement, LoopKind::Merge], &["a".into(), "b".into()]).unwrap(),
+            vec![(LoopKind::Implement, "b".to_string())]
+        );
     }
 }

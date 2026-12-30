@@ -16,8 +16,9 @@ use crate::sandbox::db::{Db, WorkItemDatabases};
 use crate::shared::source::SecretString;
 use crate::{
     git::github, linear, merge::batch_cmd, merge::github as merge_github, merge::integrate, merge::pass, open_store, render_pass, sandbox, shadow::status,
-    shared::lock, shared::shell, store,
+    shared::shell, store,
 };
+use kiln_core::wake::LoopKind;
 
 /// Whether a run acts or only looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +75,6 @@ pub(crate) fn merge_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
         Ok(_) => Err("the pass is refused: [merge] enabled is not true in the configuration".to_string()),
         Err(problems) => Err(format!("the pass is refused: the [merge] section has problems: {}", problems.join("; "))),
     }
-}
-
-/// The merge loop's lock sits beside the database, next to the intake loop's.
-pub(crate) fn merge_lock_path(db_path: &Path) -> PathBuf {
-    db_path.with_file_name("merge.lock")
 }
 
 /// Where a finished merge pass is recorded and read back, with the stop a status line shows: the `Store`, or a fake
@@ -249,7 +245,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
     // the lock, then opens the database, then checks that its key may write, then installs the handlers.
     let (mut _lock, mut store) = (None, None);
     if !dry_run {
-        match crate::begin_live_pass_with(&merge_lock_path(&cfg.db_path), &cfg.db_path, out)? {
+        match crate::begin_live_pass_with(&crate::daemon::start::loop_lock_path(LoopKind::Merge, &cfg.db_path, cfg.unit()), &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st.scoped(&cfg.repo).map_err(|e| e.to_string())?)),
             None => return Ok(MergeEnd::LockBusy),
         }
@@ -470,7 +466,7 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     let (_lock, store) = if dry_run {
         (None, open_store(&cfg.db_path, true)?)
     } else {
-        match crate::begin_live_pass_with(&lock::deploy_lock_path(&cfg.db_path), &cfg.db_path, out)? {
+        match crate::begin_live_pass_with(&crate::daemon::start::loop_lock_path(LoopKind::Deploy, &cfg.db_path, cfg.unit()), &cfg.db_path, out)? {
             Some((l, st)) => (Some(l), Some(st)),
             None => return Ok(DeployEnd::LockBusy),
         }
@@ -566,6 +562,12 @@ mod tests {
         fn state(&self) -> PathBuf {
             self.dir.path().join("state")
         }
+
+        /// The lock file the loop's pass takes here.
+        fn lock(&self, kind: LoopKind) -> PathBuf {
+            let cfg = crate::linear::team_projects::load_resolved(&std::fs::canonicalize(&self.args.root).unwrap(), &self.args.config).unwrap();
+            crate::daemon::start::loop_lock_path(kind, &self.state().join("kiln.db"), cfg.unit())
+        }
     }
 
     fn refused(outcome: LoopOutcome) -> String {
@@ -645,7 +647,7 @@ mod tests {
     fn merge_loop_reports_lock_busy_when_the_lock_is_held() {
         let w = World::new(true);
         std::fs::create_dir_all(w.state()).unwrap();
-        let held = crate::shared::lock::try_lock(&merge_lock_path(&w.state().join("kiln.db"))).unwrap().unwrap();
+        let held = crate::shared::lock::try_lock(&w.lock(LoopKind::Merge)).unwrap().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(run_merge_loop(&w.args, Mode::Live, &mut out, &mut err), LoopOutcome::LockBusy);
         assert_eq!(String::from_utf8(out).unwrap(), "another pass is running\n");
@@ -669,7 +671,7 @@ mod tests {
     fn deploy_loop_reports_lock_busy_when_the_lock_is_held() {
         let w = World::new(true);
         std::fs::create_dir_all(w.state()).unwrap();
-        let held = lock::try_lock(&lock::deploy_lock_path(&w.state().join("kiln.db"))).unwrap().unwrap();
+        let held = crate::shared::lock::try_lock(&w.lock(LoopKind::Deploy)).unwrap().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(run_deploy_loop(&w.args, Mode::Live, true, &mut out, &mut err), LoopOutcome::LockBusy);
         assert_eq!(String::from_utf8(out).unwrap(), "another pass is running\n");
@@ -683,9 +685,10 @@ mod tests {
         // The pass stops at the missing configuration, which a dry run reaches whatever holds the lock; it never
         // answers LockBusy and never creates the database.
         let w = World::new(true);
+        let lock = w.lock(LoopKind::Deploy);
         std::fs::remove_file(crate::shared::testutil::factory_of(&w.args.root).join("config.json")).unwrap();
         std::fs::create_dir_all(w.state()).unwrap();
-        let _held = lock::try_lock(&lock::deploy_lock_path(&w.state().join("kiln.db"))).unwrap().unwrap();
+        let _held = crate::shared::lock::try_lock(&lock).unwrap().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let outcome = run_deploy_loop(&w.args, Mode::DryRun, false, &mut out, &mut err);
         assert!(matches!(outcome, LoopOutcome::Refused(_)), "{outcome:?}");

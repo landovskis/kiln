@@ -642,9 +642,9 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
     store.record_daemon_start(started, &version, pid)?;
     drop(store);
 
-    let held = start::warn_held_locks(&db_path, &kinds).map_err(StartError::Other)?;
-    for kind in held {
-        log(&format!("the {} loop's lock is held by another process; its first runs are put back until it is free", kind.name()));
+    let held = start::warn_held_locks(&db_path, &kinds, &units).map_err(StartError::Other)?;
+    for (kind, unit) in held {
+        log(&format!("the {} loop's lock for {unit} is held by another process; its first runs are put back until it is free", kind.name()));
     }
     if let Some(prepare) = infra.filter(|_| kinds.iter().any(|k| makes_sandboxes(*k))) {
         match prepare() {
@@ -1324,14 +1324,14 @@ mod tests {
         std::fs::create_dir_all(rig.db().parent().unwrap()).unwrap();
         let db = rig.db();
         // Another process is running the merge loop: it holds the loop's lock.
-        let held = lock::try_lock(&start::loop_lock_path(LoopKind::Merge, &db)).unwrap().unwrap();
+        let held = lock::try_lock(&start::loop_lock_path(LoopKind::Merge, &db, UNIT)).unwrap().unwrap();
         // The daemon's runner takes the same lock the loop takes, and answers LockBusy while it is held.
         let ran = Arc::new(AtomicUsize::new(0));
         let tried = Arc::new(AtomicUsize::new(0));
         let (r2, t2, db2) = (ran.clone(), tried.clone(), db.clone());
         let runner = Recorder::new(move |kind, _| {
             t2.fetch_add(1, Ordering::SeqCst);
-            match lock::try_lock(&start::loop_lock_path(kind, &db2)) {
+            match lock::try_lock(&start::loop_lock_path(kind, &db2, UNIT)) {
                 Ok(Some(_pass)) => {
                     r2.fetch_add(1, Ordering::SeqCst);
                     LoopOutcome::Ok { changed: false }
@@ -1340,7 +1340,7 @@ mod tests {
             }
         });
         let daemon = start(&rig, &[LoopKind::Merge], runner);
-        assert!(rig.log().contains("merge loop's lock is held"), "{}", rig.log());
+        assert!(rig.log().contains("merge loop's lock for"), "{}", rig.log());
         wait_until("the first busy answer", || tried.load(Ordering::SeqCst) >= 1);
         assert_eq!(ran.load(Ordering::SeqCst), 0, "the daemon ran the loop beside the lock holder");
         let store = Store::open_read_only(&db).unwrap();

@@ -1,7 +1,8 @@
 //! The ideate loop as a plain function, which the daemon calls. It runs once per product, in the clone of the product's primary repository.
 
+use kiln_core::wake::LoopKind;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
@@ -23,11 +24,6 @@ pub(crate) fn ideate_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> 
         Ok(_) => Err("the pass is refused: [ideate] enabled is not true in the configuration".to_string()),
         Err(problems) => Err(format!("the pass is refused: the [ideate] section has problems: {}", problems.join("; "))),
     }
-}
-
-/// The ideate loop's lock sits beside the database, next to the other loops'.
-pub(crate) fn ideate_lock_path(db_path: &Path) -> PathBuf {
-    db_path.with_file_name("ideate.lock")
 }
 
 /// Whether the daemon's ideate pass is due: none ever ran, or the interval has passed since the last one ended.
@@ -216,7 +212,7 @@ fn ideate_pass_once(cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &m
     if !opts.dry_run {
         agent_file = read_agent_file(&cfg.factory_dir)?;
         runner_cfg = Some(crate::station_config_refusal(&cfg)?);
-        match crate::begin_live_pass_with(&ideate_lock_path(&cfg.db_path), &cfg.db_path, out)? {
+        match crate::begin_live_pass_with(&crate::daemon::start::loop_lock_path(LoopKind::Ideate, &cfg.db_path, cfg.unit()), &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
             None => return Ok(End::LockBusy),
         }
@@ -295,10 +291,11 @@ mod tests {
     fn a_held_lock_says_so_and_is_not_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("kiln.db");
-        assert_eq!(ideate_lock_path(&db), dir.path().join("ideate.lock"));
-        let held = crate::begin_live_pass_with(&ideate_lock_path(&db), &db, &mut Vec::new()).unwrap().unwrap();
+        let lock = crate::daemon::start::loop_lock_path(LoopKind::Ideate, &db, "cityloom");
+        assert_eq!(lock, dir.path().join("ideate-cityloom.lock"));
+        let held = crate::begin_live_pass_with(&lock, &db, &mut Vec::new()).unwrap().unwrap();
         let mut out = Vec::new();
-        assert!(crate::begin_live_pass_with(&ideate_lock_path(&db), &db, &mut out).unwrap().is_none());
+        assert!(crate::begin_live_pass_with(&lock, &db, &mut out).unwrap().is_none());
         assert!(String::from_utf8(out).unwrap().contains("another pass is running"));
         // The intake loop's own lock is a different file.
         assert!(crate::begin_live_pass(&db, &mut Vec::new()).unwrap().is_some());

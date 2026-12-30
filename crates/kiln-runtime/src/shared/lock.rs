@@ -7,16 +7,6 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-/// The implement loop's lock sits beside the database, next to the intake and merge loops' own.
-pub fn implement_lock_path(db_path: &Path) -> std::path::PathBuf {
-    db_path.with_file_name("implement.lock")
-}
-
-/// The deploy loop's lock sits beside the database, next to the others.
-pub fn deploy_lock_path(db_path: &Path) -> std::path::PathBuf {
-    db_path.with_file_name("deploy.lock")
-}
-
 /// The daemon's lock sits beside the database: one daemon per database.
 pub fn daemon_lock_path(db_path: &Path) -> std::path::PathBuf {
     db_path.with_file_name("daemon.lock")
@@ -139,23 +129,5 @@ mod tests {
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGKILL) };
         child.wait().unwrap();
         assert!(try_lock(&path).unwrap().is_some(), "the kernel freed it");
-    }
-
-    #[test]
-    fn the_implement_lock_sits_beside_the_database_and_is_not_another_loops() {
-        let db = Path::new("/var/lib/kiln/kiln.db");
-        assert_eq!(implement_lock_path(db), Path::new("/var/lib/kiln/implement.lock"));
-        for other in ["intake.lock", "merge.lock"] {
-            assert_ne!(implement_lock_path(db), db.with_file_name(other));
-        }
-    }
-
-    #[test]
-    fn the_deploy_lock_sits_beside_the_database_and_is_not_another_loops() {
-        let db = Path::new("/var/lib/kiln/kiln.db");
-        assert_eq!(deploy_lock_path(db), Path::new("/var/lib/kiln/deploy.lock"));
-        for other in ["intake.lock", "merge.lock", "implement.lock"] {
-            assert_ne!(deploy_lock_path(db), db.with_file_name(other));
-        }
     }
 }

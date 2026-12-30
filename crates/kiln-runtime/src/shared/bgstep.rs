@@ -6,7 +6,7 @@
 //!
 //! Atomicity: `start` and `restart` read the store and then write it, and the store gives them no transaction over
 //! the two (`Store::begin_step` replaces a row, and the count of heavy steps is read separately). They are safe
-//! only under the pass lock (`implement.lock`), which allows one pass at a time; nothing else may call them.
+//! only under the pass lock (`implement-<unit>.lock`), which allows one pass at a time; nothing else may call them.
 
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, getpgid, getpgrp, getpid, getsid, kill_process_group, setsid, test_kill_process, test_kill_process_group};
