@@ -1129,6 +1129,13 @@ mod tests {
     }
 
     #[test]
+    fn every_loop_kind_has_a_slot_of_its_own() {
+        let mut slots: Vec<usize> = ALL.iter().map(|kind| crate::daemon::worker::slot(*kind)).collect();
+        slots.sort_unstable();
+        assert_eq!(slots, (0..new_slots().lock().unwrap().len()).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn dry_run_runs_every_loop_dry_enabled_or_not() {
         use std::cell::RefCell;
         thread_local! {

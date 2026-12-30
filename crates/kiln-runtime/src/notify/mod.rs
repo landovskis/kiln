@@ -536,6 +536,9 @@ mod tests {
     }
     impl TeamLister for Fake {
         fn list_team_work_items(&self, _: &str) -> Result<Vec<TeamWorkItem>, SourceError> {
+            if self.fails == Some("list") {
+                return Err(SourceError::Status(500));
+            }
             Ok(self
                 .items
                 .iter()
@@ -895,5 +898,23 @@ mod tests {
         let fake = Fake { creator: None, ..waiting("Spec review", vec![told]) };
         let report = run(&fake, &cfg(None), 5 * H, remind_once);
         assert!(fake.calls().is_empty() && report.skipped == ["CLM-1: no person configured for Spec review"], "{report:?}");
+    }
+
+    #[test]
+    fn the_sweep_reads_nothing_when_there_can_be_nobody_to_tell() {
+        // A listing that is made fails, and is a line of the report.
+        let fake = Fake { fails: Some("list"), ..Fake::new() };
+        let without_features = PlaceConfig { feature: None, ..place() };
+        let (owner, nobody, off) = (cfg(Some("ada@example.com")), cfg(None), NotifyConfig::default());
+        for (notify, place, listed, why) in [
+            (&owner, &without_features, true, "the owner is told of the other waits"),
+            (&nobody, &place(), true, "a feature request has a person of its own"),
+            (&nobody, &without_features, false, "nobody to tell"),
+            (&off, &place(), false, "no [notify] section"),
+        ] {
+            let lines = run(&fake, notify, 5 * H, |env| remind_in_sweep(&NotifyEnv { place, failures: RefCell::default(), ..*env }));
+            assert_eq!(lines.len(), usize::from(listed), "{why}: {lines:?}");
+            assert!(lines.iter().all(|line| line.contains("could not be listed")), "{why}: {lines:?}");
+        }
     }
 }
