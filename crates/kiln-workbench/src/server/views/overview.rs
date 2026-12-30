@@ -223,6 +223,8 @@ mod tests {
             requests: 2,
             lead_median_s: 100,
             lead_p90_s: 200,
+            features: 0,
+            feature_lead_median_s: 0,
             human_wait_share: 0.5,
             change_failure_rate: Some(0.0),
             batches: 0,

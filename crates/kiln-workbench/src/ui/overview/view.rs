@@ -120,6 +120,7 @@ fn MetricsMonthView(month: MetricsMonth) -> impl IntoView {
     let detail = move || {
         view! {
             <div>{show(&month.lead)}</div>
+            {month.feature_lead.as_ref().map(|text| view! { <div>{show(text)}</div> })}
             <div>{show(&month.human_wait)}</div>
             <div>{show(&month.change_failure)}</div>
             <div class="muted">{show(&month.kinds)}</div>
@@ -366,6 +367,17 @@ mod tests {
         }
         assert!(text.find("2024-02").unwrap() < text.find("2024-01").unwrap(), "{text}");
         assert_eq!(text.matches("left out").count(), 1, "only the month with some says so: {text}");
+    }
+
+    #[test]
+    fn the_card_shows_the_feature_figure_in_both_languages() {
+        let text = said(&render(&sample::overview()));
+        assert!(text.contains("Feature lead time: median 72 h 00 min"), "{text}");
+        assert_eq!(text.matches("Feature lead time").count(), 1, "only the month with features says so: {text}");
+        for t in [strings::METRICS_FEATURE_LEAD, strings::METRICS_FEATURE_LEAD_ONE] {
+            assert!(t.fr.contains("{median}") && !t.fr.is_empty() && t.fr != t.en, "{t:?}");
+        }
+        assert!(strings::METRICS_FEATURE_LEAD.fr.contains("{count}"));
     }
 
     #[test]

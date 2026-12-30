@@ -617,6 +617,8 @@ mod tests {
             requests,
             lead_median_s: 3600,
             lead_p90_s: 7200,
+            features: 0,
+            feature_lead_median_s: 0,
             human_wait_share: 0.5,
             change_failure_rate: Some(0.25),
             batches: 4,

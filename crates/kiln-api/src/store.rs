@@ -242,8 +242,14 @@ pub const METRICS: &str = "CREATE TABLE IF NOT EXISTS metrics_months (
     month TEXT NOT NULL,
     json TEXT NOT NULL,
     computed_at INTEGER NOT NULL,
+    feature_lead_median_s INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repo, month)
 );";
+
+/// Adds `metrics_months.feature_lead_median_s` to a database made before it, which keeps its rows: guarded by
+/// `pragma_table_info`, so running it again does nothing.
+pub const METRICS_FEATURE_COLUMN_PRESENT: &str = "SELECT COUNT(*) FROM pragma_table_info('metrics_months') WHERE name = 'feature_lead_median_s'";
+pub const METRICS_ADD_FEATURE_COLUMN: &str = "ALTER TABLE metrics_months ADD COLUMN feature_lead_median_s INTEGER NOT NULL DEFAULT 0";
 
 /// Every batch.
 pub const ALL: [&str; 7] = [CATALOG, DECISIONS, PIPELINE, FEEDS, RUNS, DAEMON, METRICS];

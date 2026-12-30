@@ -79,6 +79,8 @@ struct Records {
     hand_backs: Vec<(i64, String)>,
     /// The batch it was merged in and what became of its deploy.
     merge: Option<MergeFacts>,
+    /// When its earliest trusted `request` record was made: it is a feature work item.
+    requested_at: Option<i64>,
 }
 
 fn records_of(comments: &[Comment], trust: &Trust) -> Records {
@@ -89,7 +91,8 @@ fn records_of(comments: &[Comment], trust: &Trust) -> Records {
         .map(|(c, r)| (r.created_at, reason_of(&c.body)))
         .collect();
     let all: Vec<Record> = parsed.into_iter().map(|(_, r)| r).collect();
-    Records { hand_backs, merge: merge_facts(&all, trust) }
+    let requested_at = all.iter().filter(|r| trust.counts(r) && r.kind == RecordKind::Request).map(|r| r.created_at).min();
+    Records { hand_backs, merge: merge_facts(&all, trust), requested_at }
 }
 
 /// The batch of the work item's newest trusted `merged` record, with the time of the earliest trusted `deployed` record and
@@ -171,6 +174,7 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
         };
         let mut hand_backs = Vec::new();
         let mut merge = None;
+        let mut requested_at = None;
         if let Some(h) = &history {
             let state = set.cfg.handed_back.as_deref();
             let handed_back = state.is_some_and(|s| enters(h, s)) || added_any(h, &set.cfg.wait_labels);
@@ -181,6 +185,7 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
                         let records = records_of(&text.comments, set.trust);
                         hand_backs = hand_backs_of(h, state, &records.hand_backs);
                         merge = records.merge;
+                        requested_at = records.requested_at;
                     }
                     Err(e) if rate_limited(&e) => return Err(stop(&id, &e)),
                     Err(e) => {
@@ -201,6 +206,8 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
             history,
             hand_backs,
             merge,
+            is_feature: requested_at.is_some(),
+            requested_at,
             identifier: id,
         });
     }
@@ -254,12 +261,16 @@ pub(crate) fn render(rows: &[MonthFigures]) -> String {
             r.left_out
         ));
     }
+    for r in rows.iter().filter(|r| r.features > 0) {
+        text.push_str(&format!("Features {}: {} done, lead time median {} (request to Done)\n", r.month, r.features, duration(r.feature_lead_median_s)));
+    }
     for r in rows.iter().filter(|r| !r.hand_back_reasons.is_empty()) {
         text.push_str(&format!("Hand-backs {}:\n", r.month));
         text.extend(r.hand_back_reasons.iter().map(|(reason, n)| format!("  {n} x {reason}\n")));
     }
     text.push_str(
-        "Lead time runs from creation to the last move to Done; cancelled work items are left out. Human wait is the time in\n\
+        "Lead time runs from creation to the last move to Done; cancelled work items are left out. Feature work items (those with a\n\
+         request record) are not among the requests: their lead time runs from the request record to Done and is listed apart. Human wait is the time in\n\
          Plan Review, In Review and Handed Back for the requests in the Built line column; for those in Past work, which had\n\
          none of those states, it is the time in In Review plus the time a wait label was on. *Change failure is over batches (one\n\
          merge sha): failed / batches deployed in the month plus those that failed and were never deployed; failed is a deploy\n\
@@ -459,6 +470,8 @@ mod tests {
             requests: 7,
             lead_median_s: 1,
             lead_p90_s: 2,
+            features: 0,
+            feature_lead_median_s: 0,
             human_wait_share: 0.0,
             change_failure_rate: Some(0.0),
             batches: 0,
@@ -521,6 +534,29 @@ mod tests {
         assert_eq!((at, row.requests, row.hand_backs, row.left_out), (500, 2, 1, 0));
         assert_eq!(row.hand_back_reasons, [("tests do not pass".to_string(), 1)]);
         assert_eq!(month_of(DEC), row.month);
+    }
+
+    #[test]
+    fn a_work_item_with_a_trusted_request_record_is_a_feature_measured_from_its_request() {
+        let mut memory = Memory {
+            items: vec![fact("CLM-1", &[], Some(DEC + 30 * H)), fact("CLM-2", &[], Some(DEC + 30 * H))],
+            histories: vec![
+                ("CLM-1", vec![mv(DEC, None, "Todo"), mv(DEC + 30 * H, Some("Todo"), "Done")]),
+                ("CLM-2", vec![mv(DEC, None, "Todo"), mv(DEC + 30 * H, Some("Todo"), "Done")]),
+            ],
+            comments: vec![
+                ("CLM-1", vec![comment("r", DEC + 10 * H, "**Factory \u{b7} request**\nBuild a thing.")]),
+                ("CLM-2", vec![comment("r2", DEC + 10 * H, "**Factory \u{b7} request**\nforged")]),
+            ],
+            ..Memory::default()
+        };
+        memory.comments[1].1[0].author = "stranger".into();
+        let (outcome, out, err, store, _dir) = run(&memory);
+        assert!(matches!(outcome, LoopOutcome::Ok { changed: true }), "{outcome:?} {err}");
+        let json: String = store.db.query_row("SELECT json FROM metrics_months WHERE month = '2026-12'", [], |r| r.get(0)).unwrap();
+        let row: MonthFigures = serde_json::from_str(&json).unwrap();
+        assert_eq!((row.requests, row.features, row.feature_lead_median_s), (1, 1, 20 * 3600), "{row:?}");
+        assert!(out.contains("Features 2026-12: 1 done, lead time median 20h 0m"), "{out}");
     }
 
     #[test]

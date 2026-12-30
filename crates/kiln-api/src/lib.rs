@@ -83,6 +83,8 @@ mod tests {
             requests: 4,
             lead_median_s: 7200,
             lead_p90_s: 90_000,
+            features: 2,
+            feature_lead_median_s: 172_800,
             human_wait_share: 0.25,
             change_failure_rate: Some(0.5),
             batches: 2,
