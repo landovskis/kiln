@@ -373,6 +373,7 @@ mod tests {
             json!({"kind": "failed_request", "method": "GET", "path": "/api", "status": 99}),
             json!({"kind": "failed_request", "method": "GET", "path": "/map.html", "status": 200}),
             json!({"kind": "failed_request", "method": "GET", "path": "/map.html", "status": 399}),
+            json!({"kind": "failed_request", "method": "GET", "path": "/map.html", "status": 600}),
             json!({"kind": "missing_element"}),
         ] {
             let explored = parse_explore(&answer(vec![with(one(), "observation", observation.clone()), one()]), 10).unwrap();

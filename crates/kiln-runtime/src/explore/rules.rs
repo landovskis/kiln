@@ -335,6 +335,20 @@ mod tests {
     }
 
     #[test]
+    fn a_run_is_given_up_only_past_its_interval_once_the_session_is_done() {
+        let mut c = cfg();
+        c.interval_hours = 2;
+        let at = |records: &[RecordKind], minutes| next_step(records, &c, minutes);
+        let replayed = [started(), RecordKind::Crawl, explored(StopReason::Finished)];
+        assert_eq!(at(&replayed, 120), RunStep::NeedReplay, "exactly the interval is not past it");
+        assert_eq!(at(&replayed, 121), RunStep::Finish(StopReason::Interrupted));
+        let deduping = [started(), RecordKind::Crawl, explored(StopReason::Finished), RecordKind::Replay];
+        assert_eq!((at(&deduping, 120), at(&deduping, 121)), (RunStep::NeedDedupe, RunStep::Finish(StopReason::Interrupted)));
+        let filing = [started(), RecordKind::Crawl, explored(StopReason::Finished), RecordKind::Replay, RecordKind::Dedupe { selected: 1, left_out: 0 }];
+        assert_eq!((at(&filing, 120), at(&filing, 121)), (RunStep::File, RunStep::Finish(StopReason::Interrupted)));
+    }
+
+    #[test]
     fn a_run_whose_bugs_are_all_filed_finishes_normally_however_old_it_is() {
         let c = cfg();
         let records = [started(), RecordKind::Crawl, explored(StopReason::Finished), RecordKind::Replay, RecordKind::Dedupe { selected: 1, left_out: 0 }];

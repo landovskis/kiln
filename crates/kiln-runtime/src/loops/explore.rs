@@ -358,6 +358,14 @@ mod tests {
         assert!(why.contains("timeout_seconds") && why.contains("max_minutes"), "{why}");
         c.runner.as_mut().unwrap().timeout_seconds = minutes * 60;
         assert_eq!(explore_refusal(&c), Ok(()), "as long as the session is enough");
+        // The station's own override is the one that counts, in both directions.
+        let over = |seconds: u64| crate::config::StationOverride { model: None, memory: None, timeout_seconds: Some(seconds) };
+        c.runner.as_mut().unwrap().timeout_seconds = 60;
+        c.runner.as_mut().unwrap().per_station.insert("explore".into(), over(minutes * 60));
+        assert_eq!(explore_refusal(&c), Ok(()), "a long override over a short default");
+        c.runner.as_mut().unwrap().timeout_seconds = minutes * 60;
+        c.runner.as_mut().unwrap().per_station.insert("explore".into(), over(60));
+        assert!(explore_refusal(&c).is_err(), "a short override over a long default");
     }
 
     #[test]
