@@ -332,6 +332,7 @@ fn validator(station: Station, mode: StationMode) -> Option<Validator> {
         Station::Feature => Some(|v, raw| reply(v, raw, feature::parse_feature)),
         Station::FeatureReview => Some(|v, raw| reply(v, raw, feature::parse_review)),
         Station::Breakdown => Some(|v, raw| reply(v, raw, feature::parse_breakdown)),
+        Station::Explore => Some(|v, raw| reply(v, raw, crate::explore::answers::validate_explore)),
         Station::Capture => None,
     }
 }
@@ -344,6 +345,7 @@ fn code_schema(station: Station, mode: StationMode) -> Option<&'static str> {
         (Station::Implement, StationMode::Default | StationMode::Red) => Some(code_answers::IMPLEMENT_SCHEMA),
         (Station::ProductOwner, StationMode::Default | StationMode::Red) => Some(OWNER_SCHEMA),
         (Station::TestWriter, StationMode::Red) => Some(code_answers::RED_TEST_WRITER_SCHEMA),
+        (Station::Explore, StationMode::Default | StationMode::Red) => Some(crate::explore::answers::EXPLORE_SCHEMA),
         (Station::TestWriter, StationMode::Default) => None,
         (
             Station::Triage
@@ -545,7 +547,7 @@ fn prepare(sandbox: &dyn Sandbox, cfg: &RunnerConfig, job: &StationJob, started_
     // the app's; no other station is provisioned, and settings without a role are a mistake.
     let role = match (job.station, job.mode) {
         (Station::Implement, _) | (Station::TestWriter, StationMode::Red) => Some(Role::Gate),
-        (Station::ProductOwner, _) => Some(Role::App),
+        (Station::ProductOwner | Station::Explore, _) => Some(Role::App),
         _ => None,
     };
     if job.provision != role || (role.is_none() && job.provisioning.is_some()) {

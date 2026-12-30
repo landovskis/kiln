@@ -11,18 +11,27 @@
 const MAX_FIELD = 300;
 const plain = (v) => typeof v === 'string' && v.length > 0 && [...v].length <= MAX_FIELD && !/\p{Cc}/u.test(v);
 
+// The fields of each action, in the order Kiln documents them. Same vocabulary as `Action` in explore/driver.rs.
+const FIELDS = {
+  goto: ['path'], read_text: ['selector'], screenshot: ['name'], click: ['selector'], type: ['selector', 'text'],
+  select: ['selector', 'value'], press: ['key'], wait_for: ['selector'], console: [], set_language: ['lang'],
+};
+
 // The action a line says, or {error}. Same rules as `parse_action` in explore/driver.rs.
 function parseAction(line) {
   let value;
   try { value = JSON.parse(line); } catch (e) { return { error: 'the action is not JSON' }; }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return { error: 'the action must be a JSON object' };
-  const fields = { goto: ['path'], read_text: ['selector'], screenshot: ['name'] }[value.action];
-  if (typeof value.action !== 'string' || !Object.prototype.hasOwnProperty.call({ goto: 1, read_text: 1, screenshot: 1 }, value.action)) {
+  if (typeof value.action !== 'string' || !Object.prototype.hasOwnProperty.call(FIELDS, value.action)) {
     return { error: 'not an action the driver knows' };
   }
-  const key = fields[0];
-  if (!plain(value[key])) return { error: `${key} must be a short plain text` };
-  const extra = Object.keys(value).find((k) => k !== 'action' && k !== key);
+  const fields = FIELDS[value.action];
+  const result = { action: value.action };
+  for (const key of fields) {
+    if (!plain(value[key])) return { error: `${key} must be a short plain text` };
+    result[key] = value[key];
+  }
+  const extra = Object.keys(value).find((k) => k !== 'action' && !fields.includes(k));
   if (extra !== undefined) return { error: `${extra} is not a field of this action` };
   if (value.action === 'goto' && !(value.path.startsWith('/') && !value.path.startsWith('//') && !value.path.includes('\\'))) {
     return { error: 'goto takes a path of the app, starting with one /' };
@@ -30,7 +39,11 @@ function parseAction(line) {
   if (value.action === 'screenshot' && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/.test(value.name)) {
     return { error: "a picture's name is letters, digits, - and _" };
   }
-  return { action: value.action, [key]: value[key] };
+  if (value.action === 'press' && !/^[A-Za-z0-9]{1,20}$/.test(value.key)) {
+    return { error: 'a key is a name such as Enter or one letter or digit' };
+  }
+  if (value.action === 'set_language' && value.lang !== 'en' && value.lang !== 'fr-CA') return { error: 'a language is en or fr-CA' };
+  return result;
 }
 
 // Why the session stops now, or null: the time limit first, as in `session::stop_reason`.
@@ -79,15 +92,54 @@ async function main() {
   }
   const context = browser.contexts()[0] ?? (await browser.newContext({ locale: env.EXPLORE_LANG || 'en' }));
   const page = context.pages()[0] ?? (await context.newPage());
+  // What the page logs as errors is kept in the page itself (the browser outlives this process), and the language the model chose
+  // in the state file: both are set again on every call, harmlessly.
+  const lang = state.lang || env.EXPLORE_LANG || 'en';
+  await context.setExtraHTTPHeaders({ 'Accept-Language': lang });
+  await context.addInitScript(`if (!window.__kilnErrors) { window.__kilnErrors = []; const log = console.error; console.error = (...a) => { window.__kilnErrors.push(a.map(String).join(' ').slice(0, 300)); log.apply(console, a); }; window.addEventListener('error', (e) => window.__kilnErrors.push(String(e.message).slice(0, 300))); Object.defineProperty(navigator, 'language', { get: () => ${JSON.stringify(lang)} }); Object.defineProperty(navigator, 'languages', { get: () => [${JSON.stringify(lang)}] }); }`);
+  const origin = `http://127.0.0.1:${port}`;
   try {
-    if (parsed.action === 'goto') {
-      const response = await page.goto(`http://127.0.0.1:${port}${parsed.path}`, { timeout: 15000 });
-      out({ ok: true, status: response ? response.status() : null, url: page.url().replace(`http://127.0.0.1:${port}`, '') });
-    } else if (parsed.action === 'read_text') {
-      out({ ok: true, text: (await page.locator(parsed.selector).first().innerText({ timeout: 5000 })).slice(0, 4000) });
-    } else {
-      await page.screenshot({ path: `${dir}/${parsed.name}.png` });
-      out({ ok: true, picture: `${parsed.name}.png` });
+    switch (parsed.action) {
+      case 'goto': {
+        const response = await page.goto(`${origin}${parsed.path}`, { timeout: 15000 });
+        out({ ok: true, status: response ? response.status() : null, url: page.url().replace(origin, '') });
+        break;
+      }
+      case 'read_text':
+        out({ ok: true, text: (await page.locator(parsed.selector).first().innerText({ timeout: 5000 })).slice(0, 4000) });
+        break;
+      case 'screenshot':
+        await page.screenshot({ path: `${dir}/${parsed.name}.png` });
+        out({ ok: true, picture: `${parsed.name}.png` });
+        break;
+      case 'click':
+        await page.locator(parsed.selector).first().click({ timeout: 5000 });
+        out({ ok: true, url: page.url().replace(origin, '') });
+        break;
+      case 'type':
+        await page.locator(parsed.selector).first().fill(parsed.text, { timeout: 5000 });
+        out({ ok: true });
+        break;
+      case 'select':
+        await page.locator(parsed.selector).first().selectOption(parsed.value, { timeout: 5000 });
+        out({ ok: true });
+        break;
+      case 'press':
+        await page.keyboard.press(parsed.key);
+        out({ ok: true });
+        break;
+      case 'wait_for':
+        await page.locator(parsed.selector).first().waitFor({ state: 'visible', timeout: 10000 });
+        out({ ok: true });
+        break;
+      case 'console':
+        out({ ok: true, errors: (await page.evaluate(() => window.__kilnErrors || [])).slice(-20) });
+        break;
+      case 'set_language':
+        state.lang = parsed.lang;
+        fs.writeFileSync(stateFile, JSON.stringify(state));
+        out({ ok: true, lang: parsed.lang });
+        break;
     }
   } catch (e) {
     out({ ok: false, error: String(e.message ?? e).split('\n')[0].slice(0, 300) });

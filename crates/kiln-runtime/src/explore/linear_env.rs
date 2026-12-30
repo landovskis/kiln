@@ -10,6 +10,7 @@ use kiln_core::trust::Trust;
 use crate::explore::crawl::{CrawlError, Crawler};
 use crate::explore::pass::{CrawlFailure, ExploreEnv, RunView};
 use crate::explore::rules::{Known, reason_of};
+use crate::explore::session::Explorer;
 use crate::shared::shell::{Cmd, Shell};
 use std::time::Duration;
 
@@ -37,6 +38,10 @@ pub struct LinearEnv<'a> {
     pub max_failed_runs: u32,
     /// Crawls the app; `None` in a dry run, which never reaches the crawl.
     pub crawler: Option<&'a dyn Crawler>,
+    /// Has the station explore the app; `None` in a dry run, which never reaches it.
+    pub explorer: Option<&'a dyn Explorer>,
+    /// Values a candidate's text must not carry (the tracker's key): a candidate that does is dropped and counted.
+    pub secrets: &'a [String],
     /// Whether Kiln was stopped.
     pub interrupted: &'a dyn Fn() -> bool,
 }
@@ -150,6 +155,21 @@ impl ExploreEnv for LinearEnv<'_> {
         }
     }
 
+    fn explore(&mut self, run: &str, sha: &str, map: &str, known: &str) -> Result<String, String> {
+        use kiln_core::station::Reply;
+        let Some(explorer) = self.explorer else {
+            return Err("this pass has no sandbox to explore in".to_string());
+        };
+        match explorer.explore(run, sha, map, known) {
+            Reply::Done(mut explored) => {
+                let dropped = explored.drop_secrets(self.secrets);
+                Ok(crate::explore::text::explore_record(&explored, dropped))
+            }
+            Reply::Failed(why) | Reply::Bad(why) | Reply::Wasted(why) => Err(why),
+            Reply::Stop(stop) => Err(format!("{}: {}", stop.phrase, stop.detail)),
+        }
+    }
+
     fn trusted(&self, author: &str) -> bool {
         self.trust.allows(author)
     }
@@ -252,6 +272,8 @@ mod tests {
             known_items_max: max,
             max_failed_runs: 3,
             crawler: None,
+            explorer: None,
+            secrets: &[],
             interrupted: &|| false,
         }
     }

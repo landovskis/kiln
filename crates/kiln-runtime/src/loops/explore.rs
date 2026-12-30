@@ -13,12 +13,14 @@ use crate::config::{Config, ExploreConfig};
 use crate::explore::crawl::{Crawler, SandboxCrawler};
 use crate::explore::linear_env::LinearEnv;
 use crate::explore::pass::{PassOpts, PassOutcome};
+use crate::explore::session::{Explorer, Limits, SandboxExplorer};
 use crate::gates::warm_image::MainWarm;
 use crate::implement::evidence_app::SandboxRunner;
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::shared::shell::RealShell;
 use crate::shared::source::SecretString;
+use crate::store::Store;
 
 /// The loop's settings and the status and labels it files with, or why it may not run: `[explore] enabled = true`, the `Bug review`
 /// status, and the labels of a run item and of a bug.
@@ -97,37 +99,65 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
 
     // Only a live pass makes sandboxes: a dry run needs no `[sandbox]` and touches no container.
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
-    let mut backends = None;
-    let warm = store.as_ref().map(|_| MainWarm::from_config(cfg)).transpose()?;
-    let (mut sandbox_runner, mut scratch, mut secrets) = (None, None, Vec::new());
-    if let Some(warm) = &warm {
+    let live = store.is_some();
+    let implement = live.then(|| cfg.implement().map_err(|problems| problems.join("; "))).transpose()?;
+    let gate_sandbox = implement
+        .as_ref()
+        .map(|i| {
+            i.gate_sandbox.as_ref().ok_or("[implement.gate_sandbox] is required while [explore] is enabled: the crawl and the exploring run in the app sandbox")
+        })
+        .transpose()?;
+    let warm = live.then(|| MainWarm::from_config(cfg)).transpose()?;
+    let backends = live.then(|| crate::sandbox::backends(cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))).transpose()?;
+    let runner_config = live.then(|| cfg.runner().map_err(|problems| problems.join("; "))).transpose()?;
+    let sandbox_config = live.then(|| crate::sandbox::sandbox_config(cfg)).transpose()?;
+    // The station's attempts are noted over a connection of their own: the pass's one is borrowed for the ports while it runs.
+    let station_store = live.then(|| Store::open(&cfg.db_path).map_err(|e| e.to_string())).transpose()?;
+    let mut secrets = Vec::new();
+    let mut scratch = None;
+    if let Some(implement) = &implement {
         secrets.push(SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?.expose().to_string());
-        let implement = cfg.implement().map_err(|problems| problems.join("; "))?;
-        let gate_sandbox =
-            implement.gate_sandbox.as_ref().ok_or("[implement.gate_sandbox] is required while [explore] is enabled: the crawl runs in the app sandbox")?;
         let dir = implement.scratch_dir.join("explore");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{} cannot be made private: {e}", dir.display()))?;
         scratch = Some(dir);
-        let (docker, stale) = &*backends.insert(crate::sandbox::backends(cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
-        // The crawl runs a sandbox: an interrupt must end it and remove it.
+        // The sandboxes run branch code and a model: an interrupt must end them and remove them.
         crate::sandbox::install_signal_handlers();
-        sandbox_runner = Some((SandboxRunner { sandbox: docker, infra: stale, cfg: gate_sandbox, warm, now: &now }, gate_sandbox.app_timeout_min));
     }
     let port_of = |run: &str| -> Result<u16, String> {
         let store = store.as_ref().ok_or("no store")?;
         store.borrow_mut().port_for(run, 20000, &|port| crate::implement::workspace::listening(&shell, port)).map_err(|e| e.to_string())
     };
-    let crawler = match (&sandbox_runner, &scratch) {
-        (Some((runner, app_timeout_min)), Some(scratch)) => Some(SandboxCrawler {
+    let sandbox_runner = match (&backends, gate_sandbox, &warm) {
+        (Some((docker, stale)), Some(gate), Some(warm)) => Some(SandboxRunner { sandbox: docker, infra: stale, cfg: gate, warm, now: &now }),
+        _ => None,
+    };
+    let crawler = match (&sandbox_runner, gate_sandbox, &scratch, &runner_config) {
+        (Some(runner), Some(gate), Some(scratch), Some(runner_config)) => Some(SandboxCrawler {
             runner,
             port_of: &port_of,
             root: &args.root,
             factory: &cfg.factory_dir,
             base: format!("origin/{}", cfg.github_base),
             scratch,
-            timeout: Duration::from_secs(u64::from(*app_timeout_min).min(u64::from(explore.crawl_minutes)) * 60),
-            restricted_uid: cfg.runner().map_err(|p| p.join("; "))?.restricted_uid,
+            timeout: Duration::from_secs(u64::from(gate.app_timeout_min).min(u64::from(explore.crawl_minutes)) * 60),
+            restricted_uid: runner_config.restricted_uid,
+            secrets: &secrets,
+        }),
+        _ => None,
+    };
+    let explorer = match (&backends, gate_sandbox, &warm, &runner_config, &sandbox_config, &station_store) {
+        (Some((docker, _)), Some(gate), Some(warm), Some(runner), Some(sandbox_config), Some(station_store)) => Some(SandboxExplorer {
+            runner: crate::explore::session::Runner { runner, sandbox: docker, store: station_store, now: &now },
+            repo: &cfg.repo,
+            root: &args.root,
+            gate,
+            factory: &cfg.factory_dir,
+            warm,
+            api_key_file: &sandbox_config.api_key_file,
+            port_of: &port_of,
+            limits: Limits { max_turns: explore.max_turns, max_minutes: explore.max_minutes },
+            max_candidates: explore.max_candidates,
             secrets: &secrets,
         }),
         _ => None,
@@ -145,6 +175,8 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
         known_items_max: explore.known_items_max,
         max_failed_runs: explore.max_failed_runs,
         crawler: crawler.as_ref().map(|c| c as &dyn Crawler),
+        explorer: explorer.as_ref().map(|e| e as &dyn Explorer),
+        secrets: &secrets,
         interrupted: &crate::sandbox::interrupted,
     };
     let outcome = crate::explore::pass::run(&mut env, &explore, PassOpts { dry_run });

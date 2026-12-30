@@ -7,12 +7,10 @@
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod rules;
 
-// Nothing outside its tests calls these until the pass is built on them (the last task of the stage removes the allowance).
+pub mod answers;
 pub mod crawl;
-#[cfg_attr(not(test), allow(dead_code))]
 pub mod driver;
 pub mod linear_env;
 pub mod pass;
-#[cfg_attr(not(test), allow(dead_code))]
 pub mod session;
 pub mod text;

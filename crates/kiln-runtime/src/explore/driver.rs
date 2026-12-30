@@ -5,7 +5,9 @@
 
 use serde_json::Value;
 
-/// One thing the station may do in the app. More are added with the station (`click`, `type`, ...); an action not listed is refused.
+use crate::explore::rules::Lang;
+
+/// One thing the station may do in the app; an action not listed is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Go to a page of the app: a path on the app's own origin, never an address.
@@ -14,6 +16,20 @@ pub enum Action {
     ReadText { selector: String },
     /// Take a picture of the page; the name is where it is kept in the sandbox's scratch folder.
     Screenshot { name: String },
+    /// Click the first element matching the selector.
+    Click { selector: String },
+    /// Type text into the first element matching the selector.
+    Type { selector: String, text: String },
+    /// Choose an option (by its value or its label) of a `select` element.
+    Select { selector: String, value: String },
+    /// Press one key (a name such as `Enter`, `Tab`, `Escape`, `ArrowDown`, or one letter or digit).
+    Press { key: String },
+    /// Wait until an element matching the selector is visible.
+    WaitFor { selector: String },
+    /// Read what the page logged as errors since it was opened.
+    Console,
+    /// Present the browser in a language of the app from now on.
+    SetLanguage { lang: Lang },
 }
 
 /// The longest a path, a selector or a name may be.
@@ -35,6 +51,30 @@ pub(crate) fn app_path(path: &str) -> bool {
 /// A picture's name: letters, digits, `-` and `_`, as the scratch folder's plain outputs are named (a `.png` is added by the driver).
 fn picture_name(name: &str) -> bool {
     name.len() <= 60 && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+impl Action {
+    /// The action as the driver's JSON: what [`parse_action`] reads back, and what a recorded bug keeps.
+    pub fn to_json(&self) -> Value {
+        use serde_json::json;
+        match self {
+            Action::Goto { path } => json!({"action": "goto", "path": path}),
+            Action::ReadText { selector } => json!({"action": "read_text", "selector": selector}),
+            Action::Screenshot { name } => json!({"action": "screenshot", "name": name}),
+            Action::Click { selector } => json!({"action": "click", "selector": selector}),
+            Action::Type { selector, text } => json!({"action": "type", "selector": selector, "text": text}),
+            Action::Select { selector, value } => json!({"action": "select", "selector": selector, "value": value}),
+            Action::Press { key } => json!({"action": "press", "key": key}),
+            Action::WaitFor { selector } => json!({"action": "wait_for", "selector": selector}),
+            Action::Console => json!({"action": "console"}),
+            Action::SetLanguage { lang } => json!({"action": "set_language", "lang": lang.tag()}),
+        }
+    }
+}
+
+/// A key's name: letters and digits, up to 20 (`Enter`, `ArrowDown`, `a`). Chords (`Control+a`) are not keys.
+fn key_name(key: &str) -> bool {
+    key.len() <= 20 && key.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// The action one line of JSON says, or why it is refused: not an object, no or an unknown `action`, a field that is missing, wrong
@@ -63,6 +103,30 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
             }
             (Action::Screenshot { name: name.to_string() }, &["action", "name"])
         }
+        "click" => (Action::Click { selector: text(&object, "selector")?.to_string() }, &["action", "selector"]),
+        "type" => {
+            (Action::Type { selector: text(&object, "selector")?.to_string(), text: text(&object, "text")?.to_string() }, &["action", "selector", "text"])
+        }
+        "select" => {
+            (Action::Select { selector: text(&object, "selector")?.to_string(), value: text(&object, "value")?.to_string() }, &["action", "selector", "value"])
+        }
+        "press" => {
+            let key = text(&object, "key")?;
+            if !key_name(key) {
+                return Err("a key is a name such as Enter or one letter or digit".to_string());
+            }
+            (Action::Press { key: key.to_string() }, &["action", "key"])
+        }
+        "wait_for" => (Action::WaitFor { selector: text(&object, "selector")?.to_string() }, &["action", "selector"]),
+        "console" => (Action::Console, &["action"]),
+        "set_language" => {
+            let lang = match text(&object, "lang")? {
+                "en" => Lang::En,
+                "fr-CA" => Lang::FrCa,
+                _ => return Err("a language is en or fr-CA".to_string()),
+            };
+            (Action::SetLanguage { lang }, &["action", "lang"])
+        }
         other => return Err(format!("{other:?} is not an action the driver knows")),
     };
     match object.keys().find(|k| !fields.contains(&k.as_str())) {
@@ -87,7 +151,8 @@ mod tests {
         for line in [
             r#"{"action":"eval","code":"1"}"#,
             r#"{"action":"GOTO","path":"/"}"#,
-            r#"{"action":"click","selector":"a"}"#,
+            r#"{"action":"hover","selector":"a"}"#,
+            r#"{"action":"Click","selector":"a"}"#,
             r#"{"action":""}"#,
             r#"{"path":"/"}"#,
             r#"{"action":7}"#,
@@ -132,5 +197,64 @@ mod tests {
         assert!(parse_action(&serde_json::json!({"action": "read_text", "selector": long}).to_string()).is_err());
         let exact = "a".repeat(MAX_FIELD);
         assert!(parse_action(&serde_json::json!({"action": "read_text", "selector": exact}).to_string()).is_ok());
+    }
+
+    #[test]
+    fn the_rest_of_the_vocabulary_parses_with_exactly_its_fields() {
+        assert_eq!(parse_action(r#"{"action":"click","selector":"button.go"}"#), Ok(Action::Click { selector: "button.go".into() }));
+        assert_eq!(
+            parse_action(r##"{"action":"type","selector":"#q","text":"Rue Laurier"}"##),
+            Ok(Action::Type { selector: "#q".into(), text: "Rue Laurier".into() })
+        );
+        assert_eq!(
+            parse_action(r##"{"action":"select","selector":"#lang","value":"fr"}"##),
+            Ok(Action::Select { selector: "#lang".into(), value: "fr".into() })
+        );
+        assert_eq!(parse_action(r#"{"action":"press","key":"Enter"}"#), Ok(Action::Press { key: "Enter".into() }));
+        assert_eq!(parse_action(r#"{"action":"wait_for","selector":".done"}"#), Ok(Action::WaitFor { selector: ".done".into() }));
+        assert_eq!(parse_action(r#"{"action":"console"}"#), Ok(Action::Console));
+        assert_eq!(parse_action(r#"{"action":"set_language","lang":"fr-CA"}"#), Ok(Action::SetLanguage { lang: Lang::FrCa }));
+        assert_eq!(parse_action(r#"{"action":"set_language","lang":"en"}"#), Ok(Action::SetLanguage { lang: Lang::En }));
+    }
+
+    #[test]
+    fn every_action_writes_the_json_it_is_read_from() {
+        for line in [
+            r#"{"action":"goto","path":"/maps.html?x=1"}"#,
+            r##"{"action":"read_text","selector":"#map h1"}"##,
+            r#"{"action":"screenshot","name":"step-2"}"#,
+            r#"{"action":"click","selector":"button.go"}"#,
+            r##"{"action":"type","selector":"#q","text":"Rue Laurier"}"##,
+            r##"{"action":"select","selector":"#lang","value":"fr"}"##,
+            r#"{"action":"press","key":"Enter"}"#,
+            r#"{"action":"wait_for","selector":".done"}"#,
+            r#"{"action":"console"}"#,
+            r#"{"action":"set_language","lang":"fr-CA"}"#,
+            r#"{"action":"set_language","lang":"en"}"#,
+        ] {
+            let action = parse_action(line).unwrap();
+            assert_eq!(action.to_json(), serde_json::from_str::<Value>(line).unwrap(), "{line}");
+            assert_eq!(parse_action(&action.to_json().to_string()), Ok(action));
+        }
+    }
+
+    #[test]
+    fn the_new_actions_refuse_what_is_missing_extra_or_outside_their_values() {
+        for line in [
+            r#"{"action":"click"}"#,
+            r##"{"action":"type","selector":"#q"}"##,
+            r##"{"action":"type","selector":"#q","text":""}"##,
+            r##"{"action":"select","selector":"#q"}"##,
+            r#"{"action":"press","key":"Control+a"}"#,
+            r#"{"action":"press","key":""}"#,
+            r#"{"action":"press","key":"a","extra":1}"#,
+            r#"{"action":"console","limit":5}"#,
+            r#"{"action":"set_language","lang":"de"}"#,
+            r#"{"action":"set_language","lang":"EN"}"#,
+            r#"{"action":"set_language"}"#,
+            r#"{"action":"wait_for","selector":"a\nb"}"#,
+        ] {
+            assert!(parse_action(line).is_err(), "{line}");
+        }
     }
 }

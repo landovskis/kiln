@@ -3,14 +3,21 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { parseAction, stopReason } = require('./explore-driver.cjs');
 
-test('the three actions parse with exactly their fields', () => {
+test('every action parses with exactly its fields', () => {
+  assert.deepStrictEqual(parseAction('{"action":"click","selector":"button.go"}'), { action: 'click', selector: 'button.go' });
+  assert.deepStrictEqual(parseAction('{"action":"type","selector":"#q","text":"Rue Laurier"}'), { action: 'type', selector: '#q', text: 'Rue Laurier' });
+  assert.deepStrictEqual(parseAction('{"action":"select","selector":"#l","value":"fr"}'), { action: 'select', selector: '#l', value: 'fr' });
+  assert.deepStrictEqual(parseAction('{"action":"press","key":"Enter"}'), { action: 'press', key: 'Enter' });
+  assert.deepStrictEqual(parseAction('{"action":"wait_for","selector":".done"}'), { action: 'wait_for', selector: '.done' });
+  assert.deepStrictEqual(parseAction('{"action":"console"}'), { action: 'console' });
+  assert.deepStrictEqual(parseAction('{"action":"set_language","lang":"fr-CA"}'), { action: 'set_language', lang: 'fr-CA' });
   assert.deepStrictEqual(parseAction('{"action":"goto","path":"/maps.html?x=1"}'), { action: 'goto', path: '/maps.html?x=1' });
   assert.deepStrictEqual(parseAction('{"action":"read_text","selector":"#map h1"}'), { action: 'read_text', selector: '#map h1' });
   assert.deepStrictEqual(parseAction('{"action":"screenshot","name":"step-2"}'), { action: 'screenshot', name: 'step-2' });
 });
 
 test('the driver refuses an action outside its vocabulary', () => {
-  for (const line of ['{"action":"eval","code":"1"}', '{"action":"GOTO","path":"/"}', '{"action":"click","selector":"a"}', '{"action":""}',
+  for (const line of ['{"action":"eval","code":"1"}', '{"action":"GOTO","path":"/"}', '{"action":"hover","selector":"a"}', '{"action":"Click","selector":"a"}', '{"action":""}',
     '{"path":"/"}', '{"action":7}', '["goto","/"]', '"goto"', 'goto /', '', '{"action":"toString"}', '{"action":"__proto__"}']) {
     assert.ok(parseAction(line).error, line);
   }
@@ -31,6 +38,14 @@ test('a missing, wrong, extra or unreasonable field is refused', () => {
   assert.ok(!parseAction(JSON.stringify({ action: 'read_text', selector: '\u{1F600}'.repeat(300) })).error, 'characters, not bytes');
   assert.ok(parseAction(JSON.stringify({ action: 'read_text', selector: 'a'.repeat(301) })).error);
   assert.ok(!parseAction(JSON.stringify({ action: 'read_text', selector: 'a'.repeat(300) })).error);
+});
+
+test('the new actions refuse what is missing, extra or outside their values', () => {
+  for (const line of ['{"action":"click"}', '{"action":"type","selector":"#q"}', '{"action":"type","selector":"#q","text":""}', '{"action":"select","selector":"#q"}',
+    '{"action":"press","key":"Control+a"}', '{"action":"press","key":""}', '{"action":"press","key":"a","extra":1}', '{"action":"console","limit":5}',
+    '{"action":"set_language","lang":"de"}', '{"action":"set_language","lang":"EN"}', '{"action":"set_language"}', '{"action":"wait_for","selector":"a\\nb"}']) {
+    assert.ok(parseAction(line).error, line);
+  }
 });
 
 test('the limits stop the session, the time limit first', () => {
