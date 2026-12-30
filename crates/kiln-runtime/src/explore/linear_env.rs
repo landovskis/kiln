@@ -412,6 +412,56 @@ mod tests {
         assert!(env(&team, &failed, &trust, None, 300).main_sha().is_err());
     }
 
+    struct Explores(kiln_core::station::Reply<crate::explore::answers::Explored>);
+
+    impl Explorer for Explores {
+        fn explore(&self, _: &str, _: &str, _: &str, _: &str) -> kiln_core::station::Reply<crate::explore::answers::Explored> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn an_exploring_session_becomes_the_explore_record_with_secret_carriers_dropped_and_counted_or_a_failure() {
+        use crate::explore::answers::{Candidate, Explored};
+        use crate::explore::rules::{Lang, Observation};
+        use kiln_core::station::Reply;
+        let candidate = |actual: &str| Candidate {
+            title: "Bug".into(),
+            page: "/a.html".into(),
+            language: Lang::En,
+            expected: "fine".into(),
+            actual: actual.into(),
+            observation: Observation::ConsoleError("x".into()),
+            steps: vec![crate::explore::driver::Action::Console],
+            severity_hint: None,
+        };
+        let found =
+            Explored { candidates: vec![candidate("printed lin_api_abcdefghijklmnopqrstuvwxyz0123"), candidate("shows hunter2")], ..Explored::default() };
+        let (team, shell, trust) = (Team::default(), Recorder::new(vec![]), trust());
+        let secrets = ["hunter2".to_string()];
+        let mut env = env(&team, &shell, &trust, None, 300);
+        env.secrets = &secrets;
+        assert!(env.explore("CLM-7", "abc", "map", "known").is_err(), "no sandbox in this pass");
+        let ok = Explores(Reply::Done(found));
+        env.explorer = Some(&ok);
+        let record = env.explore("CLM-7", "abc", "map", "known").unwrap();
+        assert!(
+            record.starts_with("**Factory \u{b7} explore**") && record.contains("0 candidates (0 not checkable, 0 over the limit, 2 dropped for a secret"),
+            "{record}"
+        );
+        assert!(!record.contains("hunter2") && !record.contains("lin_api_"));
+        let failures = [
+            (Explores(Reply::Failed("boom".to_string())), "boom"),
+            (Explores(Reply::Bad("bad".to_string())), "bad"),
+            (Explores(Reply::Wasted("slow".to_string())), "slow"),
+            (Explores(Reply::Stop(kiln_core::task::Stop { phrase: "Claude limit reached", detail: "later".into() })), "Claude limit reached: later"),
+        ];
+        for (failing, expected) in &failures {
+            env.explorer = Some(failing);
+            assert_eq!(env.explore("CLM-7", "abc", "map", "known"), Err((*expected).to_string()));
+        }
+    }
+
     struct Crawls(Result<crate::explore::crawl::CrawlMap, CrawlError>);
 
     impl Crawler for Crawls {

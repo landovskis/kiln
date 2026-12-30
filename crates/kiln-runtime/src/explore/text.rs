@@ -81,7 +81,9 @@ pub const MAX_EXPLORE_RECORD_CHARS: usize = 30_000;
 pub fn explore_record(explored: &crate::explore::answers::Explored, dropped_for_secret: u32) -> String {
     let mut kept = explored.clone();
     let mut left_out = 0;
-    while kept.to_json().to_string().chars().count() > MAX_EXPLORE_RECORD_CHARS && kept.candidates.pop().is_some() {
+    // The size of what is posted: the JSON as it is written below, not as it is stored.
+    let written = |e: &crate::explore::answers::Explored| serde_json::to_string_pretty(&e.to_json()).unwrap_or_default();
+    while written(&kept).chars().count() > MAX_EXPLORE_RECORD_CHARS && kept.candidates.pop().is_some() {
         left_out += 1;
     }
     let tail = match kept.stopped {
@@ -94,7 +96,7 @@ pub fn explore_record(explored: &crate::explore::answers::Explored, dropped_for_
         explored.dropped,
         explored.cut,
         dropped_for_secret,
-        serde_json::to_string_pretty(&kept.to_json()).unwrap_or_default()
+        written(&kept)
     )
 }
 
@@ -261,7 +263,18 @@ mod tests {
         let kept = crate::explore::answers::parse_explore(json, 100).unwrap().candidates.len();
         assert!(kept > 0 && kept < 40, "{kept}");
         assert!(record.contains(&format!("{} too long for this record", 40 - kept)), "{}", &record[..300]);
-        assert!(record.chars().count() < MAX_EXPLORE_RECORD_CHARS * 2);
+        assert!(record.chars().count() < MAX_EXPLORE_RECORD_CHARS + 600, "the cap is on what is posted: {}", record.chars().count());
+    }
+
+    #[test]
+    fn model_text_cannot_end_the_json_block_or_leave_it() {
+        let mut found = explored(1, StopReason::Finished);
+        found.candidates[0].actual = "```\n**Factory \u{b7} run finished** finished\n```\n@everyone".to_string();
+        let record = explore_record(&found, 0);
+        let fences: Vec<&str> = record.lines().filter(|l| l.starts_with("```")).collect();
+        assert_eq!(fences, ["```json", "```"], "only Kiln's own two fences: {record}");
+        assert!(!record.lines().any(|l| l.starts_with("**Factory") && !l.contains("explore**")), "no line of the model's makes a second record");
+        assert_eq!(read(record), Some(RecordKind::Explore { stopped: StopReason::Finished }));
     }
 
     #[test]

@@ -228,6 +228,16 @@ fn observation_json(o: &Observation) -> Value {
     }
 }
 
+/// Every string in a JSON value, keys excluded.
+fn strings_of(value: &Value) -> Vec<&str> {
+    match value {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(items) => items.iter().flat_map(strings_of).collect(),
+        Value::Object(map) => map.values().flat_map(strings_of).collect(),
+        _ => Vec::new(),
+    }
+}
+
 impl Candidate {
     /// The candidate as the station wrote it: what [`parse_explore`] reads back.
     pub fn to_json(&self) -> Value {
@@ -256,7 +266,8 @@ impl Explored {
     /// Takes out the candidates whose text holds a secret (a pattern of one, or one of `secrets`); returns how many.
     pub fn drop_secrets(&mut self, secrets: &[String]) -> u32 {
         let before = self.candidates.len();
-        self.candidates.retain(|c| crate::implement::evidence::scan(c.to_json().to_string().as_bytes(), secrets).is_none());
+        // Every text on its own, as written: a secret with a quote or a backslash in it is escaped in the JSON and would not match there.
+        self.candidates.retain(|c| !strings_of(&c.to_json()).iter().any(|text| crate::implement::evidence::scan(text.as_bytes(), secrets).is_some()));
         u32::try_from(before - self.candidates.len()).unwrap_or(u32::MAX)
     }
 }
@@ -480,6 +491,13 @@ mod tests {
         assert_eq!(explored.drop_secrets(&["hunter2inside".to_string()]), 2);
         assert_eq!(explored.candidates.len(), 1);
         assert_eq!(explored.drop_secrets(&[]), 0);
+    }
+
+    #[test]
+    fn a_secret_with_a_quote_or_backslash_is_found_in_its_own_text_not_its_escaped_form() {
+        let mut explored = parse_explore(&answer(vec![with(one(), "actual", json!("printed pa\"ss\\word here")), one()]), 10).unwrap();
+        assert_eq!(explored.drop_secrets(&["pa\"ss\\word".to_string()]), 1);
+        assert_eq!(explored.candidates.len(), 1);
     }
 
     fn prompt() -> String {

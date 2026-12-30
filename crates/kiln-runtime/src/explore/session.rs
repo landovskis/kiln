@@ -61,7 +61,7 @@ pub fn drive_script(port: u16, scratch: &str, limits: Limits) -> String {
         "#!/bin/sh\n\
          # Kiln's wrapper of the explore driver: starts the app once, then runs the driver with the run's settings.\n\
          if ! {probe}; then\n\
-         \x20 if [ ! -e /tmp/explore-serve.pid ]; then\n\
+         \x20 if ! kill -0 \"$(cat /tmp/explore-serve.pid 2>/dev/null)\" 2>/dev/null; then\n\
          \x20   nohup sh {serve} {port} >/tmp/explore-serve.log 2>&1 &\n\
          \x20   echo $! >/tmp/explore-serve.pid\n\
          \x20 fi\n\
@@ -379,6 +379,7 @@ mod tests {
             "exec node /opt/kiln-explore/driver.cjs \"$@\"",
             "connect(20007,'127.0.0.1')",
             "cd /work/repo/tests/e2e",
+            "kill -0 \"$(cat /tmp/explore-serve.pid 2>/dev/null)\"",
         ] {
             assert!(script.contains(part), "{part} in {script}");
         }
