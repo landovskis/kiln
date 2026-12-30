@@ -30,9 +30,9 @@ use kiln_core::tracker::{
 };
 use kiln_core::trust::Trust;
 
-use crate::config::{Config, FeatureConfig};
+use crate::config::{CANCELED, Config, FeatureConfig};
 use crate::feature::answers::{BreakdownAnswer, FeatureAnswer, ReviewAnswer, TaskSpec};
-use crate::feature::rules::{self, AfterAsk, FeatureFacts, HAND_BACK_STATION, Step};
+use crate::feature::rules::{self, AfterAsk, FeatureFacts, FiledTask, HAND_BACK_STATION, Step};
 use crate::feature::text::{self, Doc, Material, Round};
 use crate::feature::{FeatureMode, FeatureStations, ReviewMode};
 use crate::intake::intake_text::handed_back;
@@ -101,7 +101,7 @@ pub(crate) fn feature_once(env: &FeatureEnv) -> FeatureReport {
     };
     // Those nearest to delivery first.
     let mut listed = Vec::new();
-    for status in [&states.spec_approved, &states.ideating] {
+    for status in [&states.in_delivery, &states.spec_approved, &states.ideating] {
         match env.queue.candidates(&env.cfg.linear_team, status) {
             // The tracker's filter may also match a state's type; only the exact name is the status.
             Ok(found) => listed.extend(found.into_iter().filter(|c| &c.status == status)),
@@ -179,6 +179,7 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
         }
     };
     let since = r.history.as_deref().and_then(|h| rules::counted_from(&r.item.state, h, states, env.trust, kiln));
+    let tasks = if r.item.state == states.in_delivery { task_states(env, &r.records) } else { Vec::new() };
     let facts = FeatureFacts {
         states,
         status: &r.item.state,
@@ -187,6 +188,9 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
         creator: r.creator.as_ref(),
         history: r.history.as_deref(),
         kiln,
+        tasks: &tasks,
+        closed: &env.cfg.place.closed,
+        done: &env.cfg.done_state,
     };
     let step = rules::next_step(&facts, cfg, env.trust, since);
     match &step {
@@ -199,8 +203,12 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
             report.skipped.push(format!("{id}: {why}"));
             return false;
         }
+        Step::Underway { open } => {
+            report.skipped.push(format!("{id}: in {}, with open tasks: {}", states.in_delivery, open.join(", ")));
+            return false;
+        }
         _ if env.dry_run => {
-            report.lines.push(format!("{id}: would {}", would(&step)));
+            report.lines.push(format!("{id}: would {}", would(&step, env.cfg)));
             return true;
         }
         _ => {}
@@ -231,7 +239,9 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
         Step::ReviewBreakdown { draft } => review(&cx, &r, Doc::Breakdown, draft, report),
         Step::CreateTasks { draft } => create_tasks(&cx, &r, draft, report),
         Step::MoveInDelivery { tasks } => move_in_delivery(&cx, &tasks).map(|now| format!("its tasks were filed before; {now}")),
-        Step::Wait | Step::AwaitApproval | Step::Skip(_) => unreachable!("answered above"),
+        Step::Close { done } => close(&cx, done),
+        Step::Unreadable(why) => Err(format!("{id}: {why}")),
+        Step::Wait | Step::AwaitApproval | Step::Underway { .. } | Step::Skip(_) => unreachable!("answered above"),
     };
     match done {
         Ok(line) => report.lines.push(format!("{id}: {line}")),
@@ -240,7 +250,13 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
     true
 }
 
-fn would(step: &Step) -> String {
+/// The tasks the item's `breakdown` record names, each with the state it is in now, read by its identifier.
+fn task_states(env: &FeatureEnv, records: &[Record]) -> Vec<FiledTask> {
+    let ids = rules::filed_tasks(records).unwrap_or_default();
+    ids.iter().map(|id| FiledTask { id: id.clone(), state: env.reader.work_item(id).ok().map(|task| task.state) }).collect()
+}
+
+fn would(step: &Step, cfg: &Config) -> String {
     match step {
         Step::Request => "copy the request into its record".to_string(),
         Step::Ask { round } => format!("ask the feature station (round {round})"),
@@ -259,7 +275,9 @@ fn would(step: &Step) -> String {
         Step::ReviewBreakdown { draft } => format!("review draft {draft} of the breakdown"),
         Step::CreateTasks { draft } => format!("file the tasks of draft {draft} of the breakdown"),
         Step::MoveInDelivery { tasks } => format!("move it to In delivery with its {} tasks", tasks.len()),
-        Step::Wait | Step::AwaitApproval | Step::Skip(_) => String::new(),
+        Step::Close { done } => format!("move it to {}, since its tasks are closed", closed_as(cfg, *done)),
+        Step::Unreadable(why) => format!("fail: {why}"),
+        Step::Wait | Step::AwaitApproval | Step::Underway { .. } | Step::Skip(_) => String::new(),
     }
 }
 
@@ -710,6 +728,21 @@ fn move_in_delivery(cx: &Cx, tasks: &[String]) -> Result<String, String> {
     let to = &cx.states.in_delivery;
     env.writer.set_state(id, to).map_err(|e| format!("{id}: the item could not be moved to {to}: {e}"))?;
     Ok(format!("it is in {to}"))
+}
+
+/// The state a feature is closed in: Done when one of its tasks is, Canceled when none is.
+fn closed_as(cfg: &Config, done: bool) -> &str {
+    if done { &cfg.done_state } else { CANCELED }
+}
+
+/// Closes the item, whose tasks all are, unless it was moved meanwhile.
+fn close(cx: &Cx, done: bool) -> Result<String, String> {
+    let (id, to) = (cx.id, closed_as(cx.env.cfg, done));
+    if let Some(moved) = left_its_status(cx)? {
+        return Ok(moved);
+    }
+    cx.env.writer.set_state(id, to).map_err(|e| format!("{id}: the item could not be moved to {to}: {e}"))?;
+    Ok(format!("its tasks are closed, so it is in {to}"))
 }
 
 fn wait_for_answers(cx: &Cx, report: &mut FeatureReport) -> Result<String, String> {
@@ -2950,5 +2983,74 @@ mod tests {
         assert_eq!(rig.step(&w)[..2], HANDED);
         assert!(w.bodies("CLM-1").pop().unwrap().contains("CLM-101"));
         assert!(w.bodies("CLM-101").is_empty(), "it is not made exempt from plan approval");
+    }
+
+    /// CLM-1 in In delivery, where Kiln moved it, with a task in each of these states; the writes taken.
+    fn delivering(tasks: &[&str]) -> (Rig, World) {
+        let (rig, w) = (Rig::new(), World::with("CLM-1", "Build a bus map."));
+        let ids: Vec<String> = (0..tasks.len()).map(|n| format!("CLM-{}", 101 + n)).collect();
+        w.comment_by("CLM-1", KILN, &text::request_record("Build a bus map."));
+        w.comment_by("CLM-1", KILN, &text::breakdown_record(&ids));
+        w.move_by("CLM-1", person(KILN), "In delivery");
+        for (id, state) in ids.iter().zip(tasks) {
+            w.add(id, "A task.", Some(person(KILN)));
+            w.move_by(id, person(ADA), state);
+        }
+        (rig, w)
+    }
+
+    #[test]
+    fn a_feature_whose_tasks_are_closed_is_closed_and_not_looked_at_again() {
+        for (tasks, to) in [(["Done", "Canceled"], "Done"), (["Canceled", "Duplicate"], "Canceled")] {
+            let (rig, w) = delivering(&tasks);
+            let report = rig.pass(&w);
+            assert!(report.errors.is_empty(), "{report:?}");
+            assert_eq!(w.take_writes(), [format!("state CLM-1 {to}")], "{tasks:?}");
+            assert!(report.lines[0].starts_with("CLM-1: ") && report.lines[0].contains(to), "{report:?}");
+            rig.pass(&w);
+            assert!(w.take_writes().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pass_killed_before_the_close_closes_in_the_next() {
+        let (rig, w) = delivering(&["Done"]);
+        w.kill_after(0);
+        assert_eq!(rig.pass(&w).errors.len(), 1);
+        w.revive();
+        rig.pass(&w);
+        assert_eq!(w.take_writes(), ["state CLM-1 Done"]);
+    }
+
+    #[test]
+    fn open_tasks_are_listed_in_the_report_and_take_no_step() {
+        let (mut rig, w) = delivering(&["Done", "In Review", "Handed Back"]);
+        rig.cfg = config(FeatureConfig { max_per_pass: 1, ..feature_cfg() });
+        w.add("CLM-2", "Another request.", Some(person(ADA)));
+        let report = rig.pass(&w);
+        assert_eq!(w.take_writes(), ["comment CLM-2 **Factory \u{b7} request**"], "waiting for tasks does not use up the pass");
+        assert!(report.skipped.iter().any(|s| s.starts_with("CLM-1: ") && s.contains("CLM-102 (In Review), CLM-103 (Handed Back)")), "{report:?}");
+    }
+
+    #[test]
+    fn a_person_who_moves_the_item_meanwhile_keeps_it_from_being_closed() {
+        let (rig, w) = delivering(&["Done"]);
+        // The item, then its task; the third read is the one just before the move.
+        w.cancel_before_read.set(Some(2));
+        let report = rig.pass(&w);
+        assert!(w.take_writes().is_empty() && report.errors.is_empty(), "{report:?}");
+        assert_eq!(w.status("CLM-1"), "Canceled");
+    }
+
+    #[test]
+    fn a_dry_run_says_what_an_in_delivery_item_would_do_and_writes_nothing() {
+        let (mut rig, w) = delivering(&["Done"]);
+        rig.dry_run = true;
+        let report = rig.pass(&w);
+        assert_eq!(report.lines, ["CLM-1: would move it to Done, since its tasks are closed"]);
+        assert!(w.take_writes().is_empty());
+        let (mut rig, w) = delivering(&["Canceled"]);
+        rig.dry_run = true;
+        assert_eq!(rig.pass(&w).lines, ["CLM-1: would move it to Canceled, since its tasks are closed"]);
     }
 }

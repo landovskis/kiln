@@ -32,6 +32,18 @@ pub(crate) struct FeatureFacts<'a> {
     pub history: Option<&'a [HistoryEvent]>,
     /// The id of Kiln's own account.
     pub kiln: &'a str,
+    /// The tasks of [`filed_tasks`] as the tracker has them now; read, and looked at, only for an item in In delivery.
+    pub tasks: &'a [FiledTask],
+    /// The closed states' names, of which `done` is the one of finished work.
+    pub closed: &'a [String],
+    pub done: &'a str,
+}
+
+/// A task of a feature item, and the state it is in: `None` when it could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FiledTask {
+    pub id: String,
+    pub state: Option<String>,
 }
 
 /// The one step a pass takes on a feature work item.
@@ -73,6 +85,12 @@ pub(crate) enum Step {
     CreateTasks { draft: u32 },
     /// Every task is filed and recorded: move the item to In delivery.
     MoveInDelivery { tasks: Vec<String> },
+    /// Every task is closed: move the item to Done, or to Canceled when not one of them is done.
+    Close { done: bool },
+    /// In delivery with these tasks open, each with its state: nothing to do.
+    Underway { open: Vec<String> },
+    /// What the step rests on could not be read: the item is left alone, and the step has failed.
+    Unreadable(String),
     /// Nothing for Kiln to do now: a person's turn, or a later step.
     Wait,
     /// Left alone, and why: what Kiln cannot read or does not trust.
@@ -92,8 +110,8 @@ pub(crate) enum AfterAsk {
     Refused(String),
 }
 
-/// The next step of the item. One in Ideating or Spec approved has one ([`breakdown_step`] is the second's); any other status
-/// waits for a person or for a later step. In both, the creator must be read and allowed.
+/// The next step of the item. One in Ideating, Spec approved ([`breakdown_step`]) or In delivery ([`delivery_step`]) has one; any
+/// other status waits for a person. In the first two, the creator must be read and allowed.
 ///
 /// In Ideating: the latest move into Ideating, when the history has one, must be
 /// a trusted person's (an item created there has none). Then the request record is copied, a hand-back made since the last
@@ -104,6 +122,9 @@ pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, si
     let ideating = &f.states.ideating;
     if f.status == f.states.spec_review {
         return Step::AwaitApproval;
+    }
+    if f.status == f.states.in_delivery {
+        return delivery_step(f, since);
     }
     if f.status != ideating && f.status != f.states.spec_approved {
         return Step::Wait;
@@ -145,6 +166,35 @@ pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, si
     }
     let highest = f.records.iter().filter_map(|r| if let RecordKind::Questions { round } = r.kind { Some(round) } else { None }).max().unwrap_or(0);
     Step::Ask { round: highest + 1 }
+}
+
+/// The next step of an item in In delivery: it is closed once every task its `breakdown` record names is. No relation is read,
+/// and nothing limits how long it stays: each task's waits have their own limits. A task whose state is not known leaves the
+/// item alone, whatever the others are in.
+fn delivery_step(f: &FeatureFacts, since: Option<i64>) -> Step {
+    if f.history.is_none() {
+        return Step::Skip(format!("its history could not be read, so when it entered {} is not known", f.status));
+    }
+    if let Some(step) = unfinished_hand_back(f.records, since) {
+        return step;
+    }
+    if filed_tasks(f.records).is_none_or(<[String]>::is_empty) {
+        return Step::Skip(format!("it is in {} with no breakdown record of Kiln's, so which tasks it waits for is not known", f.status));
+    }
+    let unread: Vec<&str> = f.tasks.iter().filter(|t| t.state.is_none()).map(|t| t.id.as_str()).collect();
+    if !unread.is_empty() {
+        return Step::Unreadable(format!("its tasks {} could not be read, so whether it is finished is not known", unread.join(", ")));
+    }
+    let states = || f.tasks.iter().filter_map(|t| t.state.as_ref().map(|state| (&t.id, state)));
+    let open: Vec<String> = states().filter(|(_, state)| !f.closed.contains(state)).map(|(id, state)| format!("{id} ({state})")).collect();
+    if open.is_empty() { Step::Close { done: states().any(|(_, state)| state == f.done) } } else { Step::Underway { open } }
+}
+
+/// The tasks the newest `breakdown` record names, whichever specification it is of: a revision that leaves the tasks as they
+/// were posts no new one. `None` when the item has no such record.
+pub(crate) fn filed_tasks(records: &[Record]) -> Option<&[String]> {
+    let filed = records.iter().filter_map(|r| if let RecordKind::Breakdown { tasks } = &r.kind { Some((r.created_at, tasks)) } else { None });
+    filed.max_by_key(|(at, _)| *at).map(|(_, tasks)| tasks.as_slice())
 }
 
 /// The hand-back to finish when one was recorded after `since`, the person's last release: the item is still here, so the
@@ -385,9 +435,14 @@ pub(crate) fn ideating_since(events: &[HistoryEvent], states: &FeatureStates, tr
 }
 
 /// When a person last put the item where it is, from which its limits are counted and a hand-back is this stay's:
-/// [`ideating_since`], or for an item in Spec approved its latest move there (who made it is [`approved`]'s to judge).
+/// [`ideating_since`], or for an item in Spec approved or In delivery its latest move there (who may approve is [`approved`]'s
+/// to judge, and In delivery approves nothing).
 pub(crate) fn counted_from(status: &str, events: &[HistoryEvent], states: &FeatureStates, trust: &Trust, kiln: &str) -> Option<i64> {
-    if status == states.spec_approved { latest_entry(events, status).map(|e| e.at) } else { ideating_since(events, states, trust, kiln) }
+    if status == states.spec_approved || status == states.in_delivery {
+        latest_entry(events, status).map(|e| e.at)
+    } else {
+        ideating_since(events, states, trust, kiln)
+    }
 }
 
 /// How many rounds of questions were posted after `since` (all of them when `None`).
@@ -517,10 +572,11 @@ mod tests {
         comments: Vec<Comment>,
         creator: Option<Actor>,
         history: Option<Vec<HistoryEvent>>,
+        tasks: Vec<FiledTask>,
     }
 
     fn item(records: Vec<Record>, history: Vec<HistoryEvent>) -> Item {
-        Item { status: "Ideating", records, comments: vec![], creator: Some(person(ADA)), history: Some(history) }
+        Item { status: "Ideating", records, comments: vec![], creator: Some(person(ADA)), history: Some(history), tasks: vec![] }
     }
 
     fn step(i: &Item) -> Step {
@@ -535,6 +591,9 @@ mod tests {
             creator: i.creator.as_ref(),
             history: i.history.as_deref(),
             kiln: KILN,
+            tasks: &i.tasks,
+            closed: &["Done".to_string(), "Canceled".to_string(), "Duplicate".to_string()],
+            done: "Done",
         };
         next_step(&facts, &cfg(), &trust, since)
     }
@@ -740,7 +799,7 @@ mod tests {
 
     #[test]
     fn an_item_waiting_for_a_person_or_in_a_later_status_waits() {
-        for (status, waits) in [("Needs answers", Step::Wait), ("Spec review", Step::AwaitApproval), ("In delivery", Step::Wait), ("Canceled", Step::Wait)] {
+        for (status, waits) in [("Needs answers", Step::Wait), ("Spec review", Step::AwaitApproval), ("Canceled", Step::Wait)] {
             assert_eq!(step(&Item { status, ..item(vec![request(), questions(10, 1)], vec![asked(11)]) }), waits, "{status}");
         }
     }
@@ -1170,5 +1229,66 @@ mod tests {
         assert_eq!(found(&breaking_down([c.clone(), vec![drafted(80, 2), reviewed(90, Doc::Breakdown, 2, "")]].concat())), None);
         assert_eq!(found(&breaking_down([c, vec![spec(95, 2)]].concat())), None, "it was of an earlier specification");
         assert_eq!(found(&breaking_down(vec![])), None);
+    }
+
+    /// An item Kiln moved to In delivery at 100, whose tasks are in these states now.
+    fn delivering(tasks: &[(&str, Option<&str>)]) -> Item {
+        let ids: Vec<String> = tasks.iter().map(|(id, _)| id.to_string()).collect();
+        let entered = moved(100, Actor { id: KILN.into(), kind: ActorKind::App }, Some("Spec approved"), "In delivery");
+        let tasks = tasks.iter().map(|(id, state)| FiledTask { id: id.to_string(), state: state.map(str::to_string) }).collect();
+        Item { status: "In delivery", tasks, ..item(vec![request(), record(90, RecordKind::Breakdown { tasks: ids })], vec![entered]) }
+    }
+
+    #[test]
+    fn an_in_delivery_item_with_every_task_done_or_cancelled_is_done() {
+        assert_eq!(step(&delivering(&[("CLM-7", Some("Done"))])), Step::Close { done: true });
+        assert_eq!(step(&delivering(&[("CLM-7", Some("Canceled")), ("CLM-8", Some("Done")), ("CLM-9", Some("Duplicate"))])), Step::Close { done: true });
+    }
+
+    #[test]
+    fn an_in_delivery_item_with_every_task_cancelled_is_cancelled() {
+        assert_eq!(step(&delivering(&[("CLM-7", Some("Canceled")), ("CLM-8", Some("Duplicate"))])), Step::Close { done: false });
+    }
+
+    #[test]
+    fn an_in_delivery_item_with_an_open_task_is_left_alone_and_listed() {
+        let i = delivering(&[("CLM-7", Some("Done")), ("CLM-8", Some("In Review")), ("CLM-9", Some("Handed Back"))]);
+        assert_eq!(step(&i), Step::Underway { open: vec!["CLM-8 (In Review)".into(), "CLM-9 (Handed Back)".into()] });
+    }
+
+    #[test]
+    fn a_task_that_cannot_be_read_leaves_the_feature_alone() {
+        for others in ["Done", "Canceled", "In Review"] {
+            let i = delivering(&[("CLM-7", Some(others)), ("CLM-8", None)]);
+            assert!(matches!(step(&i), Step::Unreadable(why) if why.contains("CLM-8") && !why.contains("CLM-7")), "{:?}", step(&i));
+        }
+    }
+
+    #[test]
+    fn an_in_delivery_item_without_tasks_of_kilns_or_a_history_is_left_alone() {
+        let none = Item { records: vec![request()], ..delivering(&[]) };
+        assert!(matches!(step(&none), Step::Skip(why) if why.contains("breakdown")), "{:?}", step(&none));
+        // A record that names no task is no record of finished work.
+        assert!(matches!(step(&delivering(&[])), Step::Skip(_)), "{:?}", step(&delivering(&[])));
+        let unread = Item { history: None, ..delivering(&[("CLM-7", Some("Done"))]) };
+        assert!(matches!(step(&unread), Step::Skip(why) if why.contains("history")), "{:?}", step(&unread));
+    }
+
+    #[test]
+    fn the_newest_breakdown_record_counts_even_when_the_specification_is_newer() {
+        let breakdown = |at, id: &str| record(at, RecordKind::Breakdown { tasks: vec![id.into()] });
+        let records = vec![breakdown(90, "CLM-8"), breakdown(50, "CLM-7"), record(95, RecordKind::Spec { draft: 2 })];
+        assert_eq!(filed_tasks(&records), Some(&["CLM-8".to_string()][..]));
+        assert_eq!(filed_tasks(&[request()]), None);
+    }
+
+    #[test]
+    fn a_hand_back_from_in_delivery_is_finished_unless_the_item_was_put_there_again() {
+        let handed = record(110, RecordKind::HandedBack { station: "feature".into() });
+        let mut i = delivering(&[("CLM-7", Some("Done"))]);
+        i.records.push(handed);
+        assert!(matches!(step(&i), Step::HandBack(_)), "{:?}", step(&i));
+        i.history.as_mut().unwrap().push(moved(120, person(ADA), Some("Handed Back"), "In delivery"));
+        assert_eq!(step(&i), Step::Close { done: true });
     }
 }

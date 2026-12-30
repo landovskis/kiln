@@ -983,6 +983,9 @@ fn parse_utc_ms(s: &str) -> Option<i64> {
     utc.then(|| chrono::DateTime::parse_from_rfc3339(s).ok()).flatten().map(|t| t.timestamp_millis())
 }
 
+/// The closed state of work that was given up; the factory configuration has no key for it.
+pub(crate) const CANCELED: &str = "Canceled";
+
 const DEFAULT_IDEATE_MAX_OPEN: u32 = 5;
 const DEFAULT_IDEATE_INTERVAL_HOURS: u32 = 24;
 
@@ -1739,7 +1742,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let (feature_place, missing_feature_states) = feature_states(f, &mut problems);
     let done_state = done.clone();
     let mut closed = vec![done];
-    for extra in ["Canceled", "Duplicate"] {
+    for extra in [CANCELED, "Duplicate"] {
         if !closed.iter().any(|c| c == extra) {
             closed.push(extra.to_string());
         }
