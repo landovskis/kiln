@@ -182,8 +182,6 @@ impl Store {
 
     /// At daemon start: marks done every unfinished row, queued or taken, that names no product: the rows an older
     /// daemon wrote, which no worker of a product would ever take. Returns how many were closed; a second call finds none.
-    // Called by the tests only until the daemon's start-up calls it.
-    #[allow(dead_code)]
     pub fn close_wakes_without_product(&self, now: i64) -> Result<u32, StoreError> {
         let closed = self.db.execute("UPDATE wakeups SET done_at = ?1 WHERE product IS NULL AND done_at IS NULL", [now])?;
         Ok(u32::try_from(closed).unwrap_or(u32::MAX))

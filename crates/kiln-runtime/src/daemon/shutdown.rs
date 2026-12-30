@@ -225,11 +225,93 @@ mod tests {
         let handle = spawn_supervisor(stop.clone(), Arc::new(Notify::new()), Duration::from_secs(3600), exit, || 1, drained);
         wait_until("stop", || stop.load(Ordering::SeqCst));
         std::thread::sleep(Duration::from_millis(350));
-        assert!(slots.lock().unwrap().iter().all(Option::is_none));
+        assert!(slots.lock().unwrap().is_empty());
         assert!(calls.lock().unwrap().is_empty(), "a run is in flight, so the process stays");
         drop(guard);
         handle.join().unwrap();
         assert_eq!(*calls.lock().unwrap(), vec![0]);
+    }
+
+    #[test]
+    fn a_clean_stop_waits_for_every_products_run() {
+        use crate::config::daemon::DaemonConfig;
+        use crate::daemon::worker::{InFlight, Runner, new_slots, spawn_workers};
+        use crate::loops::LoopOutcome;
+        use crate::store::Store;
+        use kiln_core::wake::{LoopKind, Reason, Wake, Window};
+        use std::sync::mpsc::{Receiver, Sender, channel};
+
+        /// Says which product began, then holds the run until that product is released.
+        struct Held {
+            began: Mutex<Sender<String>>,
+            a: Mutex<Receiver<()>>,
+            b: Mutex<Receiver<()>>,
+        }
+        impl Runner for Held {
+            fn run(&self, _: LoopKind, wake: &Wake) -> LoopOutcome {
+                self.began.lock().unwrap().send(wake.product.clone()).unwrap();
+                let gate = if wake.product == "a" { &self.a } else { &self.b };
+                let _ = gate.lock().unwrap().recv(); // a failed test drops the sender, which ends the wait too
+                LoopOutcome::Ok { changed: false }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let store = Store::open(&db).unwrap();
+        for product in ["a", "b"] {
+            let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: product.to_string(), reason: Reason::Sweep };
+            store.enqueue(wake, 0, Window { delay: 0, cap: 0 }).unwrap();
+        }
+        let (began_tx, began) = channel();
+        let (release_a, a) = channel();
+        let (release_b, b) = channel();
+        let runner = Arc::new(Held { began: Mutex::new(began_tx), a: Mutex::new(a), b: Mutex::new(b) });
+        let (stop, notify, inflight) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()), InFlight::new());
+        let units = ["a".to_string(), "b".to_string()];
+        let workers = spawn_workers(
+            db,
+            &[LoopKind::Merge],
+            &units,
+            runner,
+            DaemonConfig::default(),
+            notify.clone(),
+            stop.clone(),
+            new_slots(),
+            inflight.clone(),
+            || 100,
+            || 0,
+        );
+        let mut both: Vec<String> = (0..2).map(|_| began.recv_timeout(Duration::from_secs(10)).expect("both products' runs are in progress at once")).collect();
+        both.sort();
+        assert_eq!(both, ["a", "b"]);
+
+        // The supervisor starts with one signal already in; `looks` counts how often it asked whether the runs are gone.
+        let (calls, exit) = recorder();
+        let looks = Arc::new(AtomicU32::new(0));
+        let l2 = looks.clone();
+        let drained: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+            l2.fetch_add(1, Ordering::SeqCst);
+            inflight.count() == 0
+        });
+        let supervisor = spawn_supervisor(stop, notify, Duration::from_secs(3600), exit, || 1, drained);
+        wait_until("the supervisor to look", || looks.load(Ordering::SeqCst) >= 1);
+
+        release_a.send(()).unwrap();
+        wait_until("a's worker to end", || workers.iter().any(|w| w.is_finished()));
+        let seen = looks.load(Ordering::SeqCst);
+        wait_until("the supervisor to look twice more", || looks.load(Ordering::SeqCst) >= seen + 2);
+        assert!(calls.lock().unwrap().is_empty(), "b's run is in progress, so the process stays");
+
+        release_b.send(()).unwrap();
+        supervisor.join().unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec![0]);
+        for w in workers {
+            w.join().unwrap();
+        }
+        for product in ["a", "b"] {
+            assert_eq!(store.loop_state(LoopKind::Merge, product).unwrap().unwrap().last_outcome.as_deref(), Some("ok"), "{product}'s run was recorded");
+        }
     }
 
     #[test]

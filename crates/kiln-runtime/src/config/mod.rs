@@ -179,7 +179,7 @@ impl Config {
     }
 
     /// The unit a worker serves for this clone: the name of the product that lists its repository, else the repository.
-    #[allow(dead_code)] // Nothing calls it yet; the worker per product does next.
+    #[allow(dead_code)] // Nothing calls it until the pass locks are per unit (Task 7).
     pub fn unit(&self) -> &str {
         self.product_name()
     }

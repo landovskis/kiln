@@ -220,6 +220,8 @@ fn base_opts(
     AssembleOpts {
         db_path: db,
         kinds: kinds.to_vec(),
+        // The one unit the receiver queues for.
+        units: vec![TRANSITIONAL.to_string()],
         // A window of 0: a wake-up is due at once, so a test drains the queue in milliseconds, not seconds.
         daemon: DaemonConfig { grace_secs: 1, lock_retry_secs: 1, merge_window_secs: 0, merge_window_cap_secs: 0, ..DaemonConfig::default() },
         hooks,
@@ -499,7 +501,7 @@ fn replay(order: &[usize], mode: &Mode) -> Seen {
     }
     if matches!(mode, Mode::Dropped(_)) {
         let store = Store::open(&rig.db()).unwrap();
-        scheduler::sweep(&store, &ALL, real_now(), Window { delay: 0, cap: 0 }, Reason::Sweep).unwrap();
+        scheduler::sweep(&store, &ALL, &[TRANSITIONAL.to_string()], real_now(), Window { delay: 0, cap: 0 }, Reason::Sweep).unwrap();
         rig.drain(&ALL);
     }
     rig.no_exit();

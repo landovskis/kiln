@@ -18,7 +18,7 @@ use crate::config::daemon::{DaemonConfig, HooksConfig, read_secret_0600};
 use crate::daemon::receiver::{self, Accept, Receiver, Secrets};
 use crate::daemon::scheduler::{self, Clock, SystemClock};
 use crate::daemon::worker::{InFlight, Notify, Runner, Slots, new_slots, spawn_workers};
-use crate::daemon::{panic_hook, shutdown, silent, start, watchdog};
+use crate::daemon::{panic_hook, shutdown, silent, start, units, watchdog};
 use crate::loops::work::Restrict;
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::shadow::ShadowReport;
@@ -137,6 +137,7 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
     let loaded = load_all(config, root, &mut std::io::stderr())?;
     let cfg = &loaded[0].1;
     let (daemon, hooks) = sections(cfg)?;
+    let units = units::units(&loaded)?;
     let eligibility = start::eligible_loops_all(&loaded, dry_run);
     if dry_run {
         eprintln!("kiln-runtime daemon: dry run: every loop runs in its own dry-run mode, enabled or not");
@@ -162,6 +163,7 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
     let opts = AssembleOpts {
         db_path: cfg.db_path.clone(),
         kinds: eligibility.run,
+        units: units.into_iter().map(|u| u.name).collect(),
         daemon,
         hooks: hooks.map(|cfg_hooks| HooksSetup { cfg: cfg_hooks, repos, linear_projects: union_projects(&cfgs) }),
         // The loops expand the original arguments per repository themselves.
@@ -517,6 +519,8 @@ pub struct AssembleOpts {
     pub db_path: PathBuf,
     /// The loops that run (and are woken): no worker exists for another.
     pub kinds: Vec<LoopKind>,
+    /// The names of the units (products) each loop runs for: a worker and a sweep for each loop and unit.
+    pub units: Vec<String>,
     pub daemon: DaemonConfig,
     /// `None` when `[hooks]` is not configured: no receiver, no silent-source check.
     pub hooks: Option<HooksSetup>,
@@ -601,13 +605,13 @@ fn read_secrets(h: &HooksConfig) -> Result<Secrets, String> {
 }
 
 /// Starts the daemon, in this order: the daemon lock (a second daemon is refused before anything else is touched),
-/// the store, the start-up requeue and purge (BEFORE the scheduler, so a dead predecessor's taken rows are requeued
-/// once ahead of the start sweep), the start record, the held-lock warning, the sandboxes' infrastructure (`infra`, when a
-/// loop that makes sandboxes runs; a failure is logged and each such pass tries again), the secrets, the receiver, the
-/// scheduler, the workers, the watchdog and the supervisor. A secret that cannot be used stops the receiver only: the
-/// loops run.
+/// the store, the closing of wake-ups that name no product, the start-up requeue and purge (BEFORE the scheduler, so a
+/// dead predecessor's taken rows are requeued once ahead of the start sweep), the start record, the held-lock warning,
+/// the sandboxes' infrastructure (`infra`, when a loop that makes sandboxes runs; a failure is logged and each such pass
+/// tries again), the secrets, the receiver, the scheduler, the workers, the watchdog and the supervisor. A secret that
+/// cannot be used stops the receiver only: the loops run.
 pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
-    let AssembleOpts { db_path, kinds, daemon: cfg, hooks, runner, clock, now, mono, exit, signals, version, pid, log, infra } = opts;
+    let AssembleOpts { db_path, kinds, units, daemon: cfg, hooks, runner, clock, now, mono, exit, signals, version, pid, log, infra } = opts;
     if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| StartError::Other(format!("{} cannot be created: {e}", parent.display())))?;
     }
@@ -617,6 +621,11 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
 
     let started = now();
     let store = Store::open(&db_path)?;
+    // Before the requeue: no worker takes a row without a product, so a taken one must not be put back in the queue.
+    let closed = store.close_wakes_without_product(started)?;
+    if closed > 0 {
+        log(&format!("{closed} wake-up(s) queued before products existed were closed; the start-up sweep replaces them"));
+    }
     let requeued = store.requeue_taken_at_start(started)?;
     if requeued > 0 {
         log(&format!("{requeued} wake-up(s) a stopped daemon had taken run again, once"));
@@ -668,8 +677,8 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
     let disarm = Arc::new(AtomicBool::new(false));
     let slots = new_slots();
     let inflight = InFlight::new();
-    let scheduler = scheduler::spawn_scheduler(db_path.clone(), kinds.clone(), cfg.clone(), clock, notify.clone(), stop.clone());
-    let workers = spawn_workers(db_path.clone(), &kinds, runner, cfg.clone(), notify.clone(), stop.clone(), slots.clone(), inflight.clone(), now, mono);
+    let scheduler = scheduler::spawn_scheduler(db_path.clone(), kinds.clone(), units.clone(), cfg.clone(), clock, notify.clone(), stop.clone());
+    let workers = spawn_workers(db_path.clone(), &kinds, &units, runner, cfg.clone(), notify.clone(), stop.clone(), slots.clone(), inflight.clone(), now, mono);
     let watchdog_exit = exit.clone();
     let watchdog =
         watchdog::spawn_watchdog(db_path, slots.clone(), cfg.deadlines.clone(), now, mono, disarm.clone(), Box::new(move |code| watchdog_exit(code)));
@@ -697,10 +706,12 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::daemon::units::TRANSITIONAL;
     use crate::shared::lock;
     use crate::shared::testutil;
     use crate::store::{CatalogEntry, Store};
+
+    /// The one unit of the tests that need no other.
+    const UNIT: &str = "alpha";
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -772,6 +783,7 @@ mod tests {
             AssembleOpts {
                 db_path: self.db(),
                 kinds: kinds.to_vec(),
+                units: vec![UNIT.to_string()],
                 daemon: DaemonConfig { grace_secs: 1, lock_retry_secs: 1, merge_window_secs: 1, merge_window_cap_secs: 1, ..DaemonConfig::default() },
                 hooks: None,
                 runner,
@@ -842,7 +854,7 @@ mod tests {
             NOW.load(Ordering::SeqCst)
         }
         let args = LoopArgs { config: "c".into(), root: ".".into() };
-        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep };
+        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Sweep };
         let live = RecordingRunner::new(Arc::new(Inner(LoopOutcome::Ok { changed: false })), args.clone(), Mode::Live, record, now);
         live.run(LoopKind::Merge, &wake);
         live.run(LoopKind::Deploy, &wake);
@@ -889,6 +901,20 @@ mod tests {
     }
 
     #[test]
+    fn the_start_sweep_runs_every_loop_for_every_unit() {
+        let rig = Rig::new();
+        let runner = Recorder::ok();
+        let mut opts = rig.opts(&[LoopKind::Merge, LoopKind::Deploy], runner.clone());
+        opts.units = vec!["a".to_string(), "b".to_string()];
+        let daemon = assemble(opts).expect("starts");
+        wait_until("four runs", || runner.kinds().len() == 4);
+        daemon.stop_and_join();
+        let mut ran: Vec<(&str, String)> = runner.runs.lock().unwrap().iter().map(|(k, w)| (k.name(), w.product.clone())).collect();
+        ran.sort();
+        assert_eq!(ran, [("deploy", "a"), ("deploy", "b"), ("merge", "a"), ("merge", "b")].map(|(k, p)| (k, p.to_string())));
+    }
+
+    #[test]
     fn the_daemon_ensures_infrastructure_before_a_pass() {
         let events: Lines = Arc::default();
         let healthy = Arc::new(AtomicBool::new(true));
@@ -915,7 +941,7 @@ mod tests {
 
         // A loop that makes no sandbox runs without it.
         events.lock().unwrap().clear();
-        let wake = |kind| Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Manual };
+        let wake = |kind| Wake { kind, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Manual };
         runner.run(LoopKind::Merge, &wake(LoopKind::Merge));
         runner.run(LoopKind::Deploy, &wake(LoopKind::Deploy));
         assert_eq!(*events.lock().unwrap(), ["run merge", "run deploy"]);
@@ -1010,7 +1036,7 @@ mod tests {
 
         // A row left from when the merge loop was enabled: retired at start, never run.
         let store = Store::open(&rig.db()).unwrap();
-        let wake = |kind| Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Github };
+        let wake = |kind| Wake { kind, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Github };
         store.enqueue(wake(LoopKind::Merge), real_now(), Window { delay: 0, cap: 0 }).unwrap();
         let runner = Recorder::ok();
         let daemon = start(&rig, &eligibility.run, runner.clone());
@@ -1028,12 +1054,12 @@ mod tests {
         let rig = Rig::new();
         let now = real_now();
         let w = Window { delay: 0, cap: 0 };
-        let wake = |kind| Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Manual };
+        let wake = |kind| Wake { kind, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Manual };
         {
             let store = Store::open(&rig.db()).unwrap();
             store.enqueue(wake(LoopKind::Merge), now, w).unwrap(); // queued
             store.enqueue(wake(LoopKind::Intake), now, w).unwrap();
-            assert!(store.take_due(LoopKind::Intake, TRANSITIONAL, now).unwrap().is_some()); // taken
+            assert!(store.take_due(LoopKind::Intake, UNIT, now).unwrap().is_some()); // taken
             store.enqueue(wake(LoopKind::Deploy), now, w).unwrap(); // a loop that runs
         }
         let runner = Recorder::ok();
@@ -1062,7 +1088,7 @@ mod tests {
     }
 
     fn wake_of(kind: LoopKind, reason: Reason) -> Wake {
-        Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason }
+        Wake { kind, project: None, issue: None, product: UNIT.to_string(), reason }
     }
 
     #[test]
@@ -1162,7 +1188,7 @@ mod tests {
         }
         let fakes = Loops { deploy, merge, intake, plan, implement, ideate };
         let args = LoopArgs { config: "c.toml".into(), root: ".".into() };
-        let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), product: TRANSITIONAL.to_string(), reason: Reason::Linear };
+        let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), product: UNIT.to_string(), reason: Reason::Linear };
 
         // With no loop enabled, a dry run still makes all five eligible.
         let run = start::eligible_loops(&testutil::config(vec![]), true).run;
@@ -1174,7 +1200,7 @@ mod tests {
         }
         let live = RealRunner { args, mode: Mode::Live, loops: fakes };
         live.run(LoopKind::Deploy, &wake(LoopKind::Deploy));
-        live.run(LoopKind::Intake, &Wake { kind: LoopKind::Intake, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep });
+        live.run(LoopKind::Intake, &Wake { kind: LoopKind::Intake, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Sweep });
         let calls = CALLS.with(|c| c.borrow().clone());
         assert_eq!(
             calls,
@@ -1244,13 +1270,13 @@ mod tests {
                 kind: LoopKind::Intake,
                 project: project.map(String::from),
                 issue: None,
-                product: TRANSITIONAL.to_string(),
+                product: UNIT.to_string(),
                 reason: Reason::Manual,
             };
             store.enqueue(wake(Some("p1")), now - 200, w).unwrap();
-            assert!(store.take_due(LoopKind::Intake, TRANSITIONAL, now).unwrap().is_some());
+            assert!(store.take_due(LoopKind::Intake, UNIT, now).unwrap().is_some());
             store.enqueue(wake(None), now - 100, w).unwrap();
-            assert!(store.take_due(LoopKind::Intake, TRANSITIONAL, now).unwrap().is_some());
+            assert!(store.take_due(LoopKind::Intake, UNIT, now).unwrap().is_some());
             assert_eq!(store.unfinished_wakeups(LoopKind::Intake).unwrap(), 2, "both left taken");
         }
         // Held in its first run, the worker leaves the other row queued while the start sweep arrives.
@@ -1265,7 +1291,7 @@ mod tests {
         let daemon = start(&rig, &[LoopKind::Intake], runner.clone());
         assert!(rig.log().contains("2 wake-up(s) a stopped daemon had taken run again, once"), "{}", rig.log());
         let store = Store::open(&rig.db()).unwrap();
-        wait_until("the start sweep", || store.last_sweep(LoopKind::Intake, TRANSITIONAL).unwrap().is_some());
+        wait_until("the start sweep", || store.last_sweep(LoopKind::Intake, UNIT).unwrap().is_some());
         gate.store(true, Ordering::SeqCst);
         wait_until("both requeued rows to run", || runner.count(LoopKind::Intake) >= 2);
         std::thread::sleep(Duration::from_millis(1500));
@@ -1275,6 +1301,29 @@ mod tests {
         let projects: Vec<Option<String>> = runner.runs.lock().unwrap().iter().map(|(_, w)| w.project.clone()).collect();
         assert_eq!(projects, vec![Some("p1".to_string()), None]);
         assert_eq!(store.unfinished_wakeups(LoopKind::Intake).unwrap(), 0);
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn start_up_closes_wakes_without_a_product_before_requeueing_taken_rows() {
+        let rig = Rig::new();
+        drop(Store::open(&rig.db()).unwrap());
+        let raw = rusqlite::Connection::open(rig.db()).unwrap();
+        // What a daemon from before products left: a queued row and a taken one.
+        let now = real_now();
+        raw.execute("INSERT INTO wakeups (kind, reason, queued_at, not_before) VALUES ('merge', 'manual', ?1, ?1)", [now]).unwrap();
+        raw.execute("INSERT INTO wakeups (kind, reason, queued_at, not_before, taken_at) VALUES ('merge', 'manual', ?1, ?1, ?1)", [now]).unwrap();
+        let runner = Recorder::ok();
+        let daemon = start(&rig, &[LoopKind::Merge], runner.clone());
+        let old: (i64, i64) = raw
+            .query_row("SELECT COUNT(*), SUM(done_at IS NOT NULL AND restarts = 0) FROM wakeups WHERE product IS NULL", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(old, (2, 2), "both rows are closed, and the taken one was not requeued first");
+        let log = rig.log();
+        assert!(log.contains("2 wake-up(s) queued before products existed were closed; the start-up sweep replaces them"), "{log}");
+        assert!(!log.contains("run again, once"), "{log}");
+        wait_until("the start sweep's run", || runner.count(LoopKind::Merge) == 1);
+        assert_eq!(runner.reasons(LoopKind::Merge), vec![Reason::Start], "only the sweep's wake-up ran");
         daemon.stop_and_join();
     }
 
@@ -1292,8 +1341,7 @@ mod tests {
             Err(e) => panic!("the daemon did not start: {e:?}"),
         };
         // A run that began at the epoch: far past any deadline.
-        daemon.slots.lock().unwrap()[crate::daemon::worker::slot(LoopKind::Deploy)] =
-            Some(crate::daemon::worker::Running { kind: LoopKind::Deploy, started: 0, started_mono: 0 });
+        daemon.slots.lock().unwrap().push(crate::daemon::worker::Running { kind: LoopKind::Deploy, product: UNIT.to_string(), started: 0, started_mono: 0 });
         // What the supervisor does on the first signal: set the shutdown flag.
         daemon.stop.store(true, Ordering::SeqCst);
         daemon.notify.notify();
@@ -1331,7 +1379,7 @@ mod tests {
         // A webhook-caused run that found changes does not count.
         found.store(true, Ordering::SeqCst);
         let store = Store::open(&rig.db()).unwrap();
-        let wake = |reason| Wake { kind: LoopKind::Merge, project: None, issue: None, product: TRANSITIONAL.to_string(), reason };
+        let wake = |reason| Wake { kind: LoopKind::Merge, project: None, issue: None, product: UNIT.to_string(), reason };
         store.enqueue(wake(Reason::Github), ticking(), Window { delay: 0, cap: 0 }).unwrap();
         daemon.notify.notify();
         wait_until("the webhook run", || runner.count(LoopKind::Merge) == 2);
@@ -1398,7 +1446,7 @@ mod tests {
                 mode: Mode::Live,
                 loops: Loops { deploy, merge, intake: other, plan: other, implement: other, ideate },
             };
-            let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep };
+            let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Sweep };
             runner.run(LoopKind::Merge, &wake);
             // SAFETY: raise(3) to this process, whose handler only increments an atomic.
             unsafe { libc::raise(libc::SIGTERM) };
@@ -1544,7 +1592,7 @@ mod tests {
             NOW.load(Ordering::SeqCst)
         }
         let args = LoopArgs { config: "c".into(), root: ".".into() };
-        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep };
+        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Sweep };
         let runner = RecordingRunner::new(Arc::new(Looked), args, Mode::Live, record, now).for_repositories(3);
         runner.run(LoopKind::Merge, &wake);
         NOW.store(1_000 + 3 * RECORD_EVERY_SECS - 1, Ordering::SeqCst);
