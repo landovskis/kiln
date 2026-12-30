@@ -327,7 +327,9 @@ mod tests {
         let b = loop_lock_path(LoopKind::Implement, &db, "b");
         let held = lock::try_lock(&a).unwrap().unwrap();
         assert!(lock::try_lock(&a).unwrap().is_none(), "the same unit's pass finds it busy");
-        assert!(lock::try_lock(&b).unwrap().is_some(), "another unit's pass runs beside it");
+        let beside = lock::try_lock(&b).unwrap();
+        assert!(beside.is_some(), "another unit's pass takes its lock while the first unit's is held");
+        drop(beside);
         drop(held);
         assert_eq!(warn_held_locks(&db, &[LoopKind::Implement], &["a".into(), "b".into()]).unwrap(), vec![]);
         let _held = lock::try_lock(&b).unwrap().unwrap();
