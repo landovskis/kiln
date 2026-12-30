@@ -11,12 +11,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use kiln_core::hooks::{Expect, Reject, Source, map_github, map_linear, verify_github, verify_linear};
+use kiln_core::hooks::{Expect, ProjectUnit, Reject, Source, map_github, map_linear, verify_github, verify_linear};
 use kiln_core::wake::{LoopKind, Reason, Window};
 
 use crate::config::daemon::HooksConfig;
 use crate::daemon::request;
 use crate::daemon::scheduler::Clock;
+use crate::daemon::units::TRANSITIONAL;
 use crate::daemon::worker::Notify;
 use crate::proxy::http::{Head, answer, remaining};
 use crate::store::Store;
@@ -396,9 +397,10 @@ fn first_of_a_spell(said: &mut bool, failing: bool) -> bool {
     first
 }
 
-/// What the daemon accepts for one paired repository.
-fn expect_for<'a>(ctx: &'a Ctx, repo: &'a str) -> Expect<'a> {
-    Expect { repo, tracker_org: &ctx.tracker_org, linear_projects: &ctx.accept.linear_projects, default_branch: &ctx.default_branch }
+/// What the daemon accepts for one paired repository. `units` and `products` are the placeholder single unit until
+/// the daemon looks the real ones up.
+fn expect_for<'a>(ctx: &'a Ctx, repo: &'a str, units: &'a [ProjectUnit], products: &'a [String]) -> Expect<'a> {
+    Expect { repo, product: TRANSITIONAL, products, tracker_org: &ctx.tracker_org, linear_projects: units, default_branch: &ctx.default_branch }
 }
 
 fn process(ctx: &Ctx, store: &Store, delivery: &Delivery) -> Answer {
@@ -442,11 +444,16 @@ fn process(ctx: &Ctx, store: &Store, delivery: &Delivery) -> Answer {
         Ok(false) => {}
         Err(_) => return refuse(500, &event, "store error"),
     }
+    let products = [TRANSITIONAL.to_string()];
+    let units: Vec<ProjectUnit> =
+        ctx.accept.linear_projects.iter().map(|project| ProjectUnit { project: project.clone(), product: TRANSITIONAL.to_string() }).collect();
     let wakes = match source {
         // A delivery names one repository; it is accepted when that is any of the paired ones, compared exactly.
-        Source::Github => ctx.accept.repos.iter().flat_map(|repo| map_github(github_event.unwrap_or(""), body, &expect_for(ctx, repo))).collect(),
+        Source::Github => {
+            ctx.accept.repos.iter().flat_map(|repo| map_github(github_event.unwrap_or(""), body, &expect_for(ctx, repo, &units, &products))).collect()
+        }
         // Linear's mapping never reads the repository.
-        Source::Linear => map_linear(body, &expect_for(ctx, "")),
+        Source::Linear => map_linear(body, &expect_for(ctx, "", &units, &products)),
     };
     let reason = if source == Source::Github { Reason::Github } else { Reason::Linear };
     // Still a 200 with the delivery recorded: only the wake-ups of loops this daemon does not run are dropped.

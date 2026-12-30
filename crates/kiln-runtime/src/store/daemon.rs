@@ -6,6 +6,7 @@ use kiln_core::hooks::Source;
 use kiln_core::wake::{LoopKind, Merge, Pending, Reason, Wake, Window, merge_into};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use crate::daemon::units::TRANSITIONAL;
 use crate::store::{Store, StoreError};
 
 /// Creates the daemon tables and their indexes when they are missing.
@@ -70,7 +71,10 @@ impl Store {
             })?;
             for row in rows {
                 let (id, project, issue, reason, queued_at, not_before) = row?;
-                old.push((id, Pending { wake: Wake { kind, project, issue, reason: parse_reason(&reason)? }, queued_at, not_before }));
+                old.push((
+                    id,
+                    Pending { wake: Wake { kind, project, issue, product: TRANSITIONAL.to_string(), reason: parse_reason(&reason)? }, queued_at, not_before },
+                ));
             }
         }
         let before: Vec<Pending> = old.iter().map(|(_, p)| p.clone()).collect();
@@ -119,7 +123,7 @@ impl Store {
         let Some((id, project, issue, reason)) = row else {
             return Ok(None);
         };
-        let wake = Wake { kind, project, issue, reason: parse_reason(&reason)? };
+        let wake = Wake { kind, project, issue, product: TRANSITIONAL.to_string(), reason: parse_reason(&reason)? };
         tx.execute("UPDATE wakeups SET taken_at = ?1 WHERE id = ?2", params![now, id])?;
         tx.commit()?;
         Ok(Some((id, wake)))
@@ -204,6 +208,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use crate::daemon::units::TRANSITIONAL;
     use crate::store::Store;
     use rusqlite::Connection;
 
@@ -275,7 +280,7 @@ mod tests {
     const W: Window = Window { delay: 3, cap: 30 };
 
     fn wake(kind: LoopKind, project: Option<&str>, issue: Option<&str>) -> Wake {
-        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason: Reason::Linear }
+        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), product: TRANSITIONAL.to_string(), reason: Reason::Linear }
     }
 
     fn open() -> (tempfile::TempDir, std::path::PathBuf, Store) {

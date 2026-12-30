@@ -38,6 +38,7 @@ use sha2::Sha256;
 use crate::config::daemon::{DaemonConfig, HooksConfig};
 use crate::daemon::cmd::{AssembleOpts, Daemon, HooksSetup, assemble};
 use crate::daemon::scheduler::{self, SystemClock};
+use crate::daemon::units::TRANSITIONAL;
 use crate::daemon::worker::Runner;
 use crate::loops::LoopOutcome;
 use crate::store::Store;
@@ -712,14 +713,16 @@ fn kill_at(rig: &Rig, point: Point) {
         Point::AfterTake | Point::AfterRunStart | Point::AfterRunEnd => {
             let store = Store::open(&rig.db()).unwrap();
             let now = real_now();
-            store.enqueue(Wake { kind: LoopKind::Implement, project: None, issue: None, reason: Reason::Start }, now, w).unwrap();
+            store
+                .enqueue(Wake { kind: LoopKind::Implement, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Start }, now, w)
+                .unwrap();
             assert!(store.take_due(LoopKind::Implement, now).unwrap().is_some());
             if matches!(point, Point::AfterRunStart | Point::AfterRunEnd) {
                 store.record_run_start(LoopKind::Implement, now).unwrap();
             }
             if point == Point::AfterRunEnd {
                 // The pass ran to its end (its writes are in the world) and the outcome was recorded; `finish` was not.
-                let wake = Wake { kind: LoopKind::Implement, project: None, issue: None, reason: Reason::Start };
+                let wake = Wake { kind: LoopKind::Implement, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Start };
                 PassRunner::new(&rig.world, None).run(LoopKind::Implement, &wake);
                 store.record_run_end(LoopKind::Implement, now, crate::store::loops::Recorded::Ok).unwrap();
             }

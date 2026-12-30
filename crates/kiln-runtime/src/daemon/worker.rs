@@ -299,6 +299,7 @@ mod tests {
     use kiln_core::wake::{Reason, Window};
 
     use super::*;
+    use crate::daemon::units::TRANSITIONAL;
 
     type Script = dyn Fn(LoopKind, &Wake) -> LoopOutcome + Send + Sync;
 
@@ -324,7 +325,7 @@ mod tests {
     }
 
     fn wake(kind: LoopKind, project: Option<&str>) -> Wake {
-        Wake { kind, project: project.map(String::from), issue: None, reason: Reason::Sweep }
+        Wake { kind, project: project.map(String::from), issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep }
     }
 
     fn enqueue(store: &Store, kind: LoopKind, project: Option<&str>, now: i64) {

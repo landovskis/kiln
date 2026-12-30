@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kiln_core::wake::{LoopKind, Reason, Wake, Window, sweep_due, woke_from_sleep};
 
 use crate::config::daemon::DaemonConfig;
+use crate::daemon::units::TRANSITIONAL;
 use crate::daemon::worker::Notify;
 use crate::store::{Store, StoreError};
 
@@ -54,7 +55,7 @@ impl Clock for SystemClock {
 /// Queues one whole-loop wake (no project, no issue) for each loop in `loops` and records the sweep time.
 pub fn sweep(store: &Store, loops: &[LoopKind], now: i64, w: Window, reason: Reason) -> Result<(), StoreError> {
     for &kind in loops {
-        store.enqueue(Wake { kind, project: None, issue: None, reason }, now, w)?;
+        store.enqueue(Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason }, now, w)?;
         store.record_sweep(kind, now)?;
     }
     Ok(())
@@ -243,7 +244,7 @@ mod tests {
         sweep(&s, &[LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake], 100, NOW, Reason::Sweep).unwrap();
         for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake] {
             let (_, wake) = s.take_due(kind, 100).unwrap().unwrap_or_else(|| panic!("no row for {}", kind.name()));
-            assert_eq!(wake, Wake { kind, project: None, issue: None, reason: Reason::Sweep });
+            assert_eq!(wake, Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep });
             assert!(s.take_due(kind, 100).unwrap().is_none(), "one row per loop");
             assert_eq!(s.last_sweep(kind).unwrap(), Some(100));
         }

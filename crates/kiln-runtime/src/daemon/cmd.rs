@@ -697,6 +697,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::daemon::units::TRANSITIONAL;
     use crate::shared::lock;
     use crate::shared::testutil;
     use crate::store::{CatalogEntry, Store};
@@ -841,7 +842,7 @@ mod tests {
             NOW.load(Ordering::SeqCst)
         }
         let args = LoopArgs { config: "c".into(), root: ".".into() };
-        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, reason: Reason::Sweep };
+        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep };
         let live = RecordingRunner::new(Arc::new(Inner(LoopOutcome::Ok { changed: false })), args.clone(), Mode::Live, record, now);
         live.run(LoopKind::Merge, &wake);
         live.run(LoopKind::Deploy, &wake);
@@ -914,7 +915,7 @@ mod tests {
 
         // A loop that makes no sandbox runs without it.
         events.lock().unwrap().clear();
-        let wake = |kind| Wake { kind, project: None, issue: None, reason: Reason::Manual };
+        let wake = |kind| Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Manual };
         runner.run(LoopKind::Merge, &wake(LoopKind::Merge));
         runner.run(LoopKind::Deploy, &wake(LoopKind::Deploy));
         assert_eq!(*events.lock().unwrap(), ["run merge", "run deploy"]);
@@ -1009,7 +1010,7 @@ mod tests {
 
         // A row left from when the merge loop was enabled: retired at start, never run.
         let store = Store::open(&rig.db()).unwrap();
-        let wake = |kind| Wake { kind, project: None, issue: None, reason: Reason::Github };
+        let wake = |kind| Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Github };
         store.enqueue(wake(LoopKind::Merge), real_now(), Window { delay: 0, cap: 0 }).unwrap();
         let runner = Recorder::ok();
         let daemon = start(&rig, &eligibility.run, runner.clone());
@@ -1027,7 +1028,7 @@ mod tests {
         let rig = Rig::new();
         let now = real_now();
         let w = Window { delay: 0, cap: 0 };
-        let wake = |kind| Wake { kind, project: None, issue: None, reason: Reason::Manual };
+        let wake = |kind| Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Manual };
         {
             let store = Store::open(&rig.db()).unwrap();
             store.enqueue(wake(LoopKind::Merge), now, w).unwrap(); // queued
@@ -1061,7 +1062,7 @@ mod tests {
     }
 
     fn wake_of(kind: LoopKind, reason: Reason) -> Wake {
-        Wake { kind, project: None, issue: None, reason }
+        Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason }
     }
 
     #[test]
@@ -1161,7 +1162,7 @@ mod tests {
         }
         let fakes = Loops { deploy, merge, intake, plan, implement, ideate };
         let args = LoopArgs { config: "c.toml".into(), root: ".".into() };
-        let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), reason: Reason::Linear };
+        let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), product: TRANSITIONAL.to_string(), reason: Reason::Linear };
 
         // With no loop enabled, a dry run still makes all five eligible.
         let run = start::eligible_loops(&testutil::config(vec![]), true).run;
@@ -1173,7 +1174,7 @@ mod tests {
         }
         let live = RealRunner { args, mode: Mode::Live, loops: fakes };
         live.run(LoopKind::Deploy, &wake(LoopKind::Deploy));
-        live.run(LoopKind::Intake, &Wake { kind: LoopKind::Intake, project: None, issue: None, reason: Reason::Sweep });
+        live.run(LoopKind::Intake, &Wake { kind: LoopKind::Intake, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep });
         let calls = CALLS.with(|c| c.borrow().clone());
         assert_eq!(
             calls,
@@ -1239,7 +1240,13 @@ mod tests {
         {
             // Two rows a killed daemon had taken: one for a project (older), one whole-loop.
             let store = Store::open(&rig.db()).unwrap();
-            let wake = |project: Option<&str>| Wake { kind: LoopKind::Intake, project: project.map(String::from), issue: None, reason: Reason::Manual };
+            let wake = |project: Option<&str>| Wake {
+                kind: LoopKind::Intake,
+                project: project.map(String::from),
+                issue: None,
+                product: TRANSITIONAL.to_string(),
+                reason: Reason::Manual,
+            };
             store.enqueue(wake(Some("p1")), now - 200, w).unwrap();
             assert!(store.take_due(LoopKind::Intake, now).unwrap().is_some());
             store.enqueue(wake(None), now - 100, w).unwrap();
@@ -1324,7 +1331,7 @@ mod tests {
         // A webhook-caused run that found changes does not count.
         found.store(true, Ordering::SeqCst);
         let store = Store::open(&rig.db()).unwrap();
-        let wake = |reason| Wake { kind: LoopKind::Merge, project: None, issue: None, reason };
+        let wake = |reason| Wake { kind: LoopKind::Merge, project: None, issue: None, product: TRANSITIONAL.to_string(), reason };
         store.enqueue(wake(Reason::Github), ticking(), Window { delay: 0, cap: 0 }).unwrap();
         daemon.notify.notify();
         wait_until("the webhook run", || runner.count(LoopKind::Merge) == 2);
@@ -1391,7 +1398,7 @@ mod tests {
                 mode: Mode::Live,
                 loops: Loops { deploy, merge, intake: other, plan: other, implement: other, ideate },
             };
-            let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, reason: Reason::Sweep };
+            let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep };
             runner.run(LoopKind::Merge, &wake);
             // SAFETY: raise(3) to this process, whose handler only increments an atomic.
             unsafe { libc::raise(libc::SIGTERM) };
@@ -1537,7 +1544,7 @@ mod tests {
             NOW.load(Ordering::SeqCst)
         }
         let args = LoopArgs { config: "c".into(), root: ".".into() };
-        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, reason: Reason::Sweep };
+        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep };
         let runner = RecordingRunner::new(Arc::new(Looked), args, Mode::Live, record, now).for_repositories(3);
         runner.run(LoopKind::Merge, &wake);
         NOW.store(1_000 + 3 * RECORD_EVERY_SECS - 1, Ordering::SeqCst);
