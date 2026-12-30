@@ -182,12 +182,16 @@ impl Store {
 
     /// At daemon start: marks done every unfinished row (queued or taken) that names a product not in `units`, such as one
     /// removed from or renamed in `kiln.toml`: no worker would ever take it. A row that names no product is left to
-    /// [`Store::close_wakes_without_product`]. Returns how many were retired.
+    /// [`Store::close_wakes_without_product`]. The loop state of those products (`daemon_unit_loops`) is deleted with them,
+    /// or the health page would show it for ever. Returns how many wake-ups were retired.
     pub fn retire_unserved(&self, units: &[String], now: i64) -> Result<u32, StoreError> {
         let marks = vec!["?"; units.len()].join(", ");
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let sql = format!("UPDATE wakeups SET done_at = ? WHERE done_at IS NULL AND product IS NOT NULL AND product NOT IN ({marks})");
         let values = std::iter::once(&now as &dyn ToSql).chain(units.iter().map(|u| u as &dyn ToSql));
-        let retired = self.db.execute(&sql, params_from_iter(values))?;
+        let retired = tx.execute(&sql, params_from_iter(values))?;
+        tx.execute(&format!("DELETE FROM daemon_unit_loops WHERE product NOT IN ({marks})"), params_from_iter(units))?;
+        tx.commit()?;
         Ok(u32::try_from(retired).unwrap_or(u32::MAX))
     }
 
@@ -550,6 +554,19 @@ mod tests {
         assert_eq!(count(&path, "SELECT done_at FROM wakeups WHERE kind = 'intake'"), 4, "an already finished row keeps its time");
         assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups WHERE product = 'alpha' AND done_at IS NULL"), 1);
         assert_eq!(s.close_wakes_without_product(60).unwrap(), 0);
+    }
+
+    #[test]
+    fn retiring_products_not_served_removes_their_loop_state_and_keeps_the_others() {
+        let (_d, path, s) = open();
+        for product in ["kept", "Kept", "old name"] {
+            s.record_sweep(LoopKind::Merge, product, 10).unwrap();
+            s.record_run_end(LoopKind::Deploy, product, 20, crate::store::loops::Recorded::Panic).unwrap();
+        }
+        assert_eq!(s.retire_unserved(&["kept".to_string()], 50).unwrap(), 0, "only wake-ups are counted");
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM daemon_unit_loops WHERE product <> 'kept'"), 0);
+        assert_eq!(s.last_sweep(LoopKind::Merge, "kept").unwrap(), Some(10));
+        assert!(s.loop_state(LoopKind::Deploy, "kept").unwrap().unwrap().backoff_until.is_some(), "a served product's back-off is kept");
     }
 
     #[test]
