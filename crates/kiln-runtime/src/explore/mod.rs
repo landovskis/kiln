@@ -6,3 +6,9 @@
 // Nothing outside its tests calls the rules until the pass is built on them (the last task of the stage removes this).
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod rules;
+
+// Nothing outside its tests calls these until the pass is built on them (the last task of the stage removes the allowance).
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod driver;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod session;

@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+// The explore station's only way to the app: one JSON action in (argv[2]), one JSON observation out (stdout). Trusted: Kiln puts
+// it in the sandbox, the model never writes it. The browser is one Chromium that the first call starts and every call attaches to,
+// so the page lives between calls; the turn count and the start time are kept in STATE_FILE, and the driver answers `stop` once
+// a limit is reached. Mirrors `explore/driver.rs`: the same vocabulary, the same refusals; `explore-driver.test.cjs` pins it.
+//
+// Environment (set by Kiln, never by the model): EXPLORE_PORT (the app, on 127.0.0.1), EXPLORE_DIR (scratch folder for pictures
+// and state), EXPLORE_MAX_TURNS, EXPLORE_MAX_MINUTES, EXPLORE_LANG (en or fr-CA).
+'use strict';
+
+const MAX_FIELD = 300;
+const plain = (v) => typeof v === 'string' && v.length > 0 && [...v].length <= MAX_FIELD && !/[\u0000-\u001f\u007f]/.test(v);
+
+// The action a line says, or {error}. Same rules as `parse_action` in explore/driver.rs.
+function parseAction(line) {
+  let value;
+  try { value = JSON.parse(line); } catch (e) { return { error: 'the action is not JSON' }; }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return { error: 'the action must be a JSON object' };
+  const fields = { goto: ['path'], read_text: ['selector'], screenshot: ['name'] }[value.action];
+  if (typeof value.action !== 'string' || !Object.prototype.hasOwnProperty.call({ goto: 1, read_text: 1, screenshot: 1 }, value.action)) {
+    return { error: 'not an action the driver knows' };
+  }
+  const key = fields[0];
+  if (!plain(value[key])) return { error: `${key} must be a short plain text` };
+  const extra = Object.keys(value).find((k) => k !== 'action' && k !== key);
+  if (extra !== undefined) return { error: `${extra} is not a field of this action` };
+  if (value.action === 'goto' && !(value.path.startsWith('/') && !value.path.startsWith('//') && !value.path.includes('\\'))) {
+    return { error: 'goto takes a path of the app, starting with one /' };
+  }
+  if (value.action === 'screenshot' && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/.test(value.name)) {
+    return { error: "a picture's name is letters, digits, - and _" };
+  }
+  return { action: value.action, [key]: value[key] };
+}
+
+// Why the session stops now, or null: the time limit first, as in `session::stop_reason`.
+function stopReason(turns, elapsedSecs, maxTurns, maxMinutes) {
+  if (elapsedSecs >= maxMinutes * 60) return 'time limit';
+  if (turns >= maxTurns) return 'turn limit';
+  return null;
+}
+
+async function main() {
+  const fs = require('fs');
+  const env = process.env;
+  const dir = env.EXPLORE_DIR, port = Number(env.EXPLORE_PORT);
+  const maxTurns = Number(env.EXPLORE_MAX_TURNS), maxMinutes = Number(env.EXPLORE_MAX_MINUTES);
+  const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+  if (!dir || !port || !maxTurns || !maxMinutes) return out({ ok: false, error: 'the driver is not set up' });
+  const parsed = parseAction(process.argv[2] ?? '');
+  if (parsed.error) return out({ ok: false, error: parsed.error });
+  const stateFile = `${dir}/state.json`;
+  const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : { turns: 0, started: Date.now() };
+  const stop = stopReason(state.turns, (Date.now() - state.started) / 1000, maxTurns, maxMinutes);
+  if (stop) return out({ ok: false, stop });
+  state.turns += 1;
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  const { chromium } = require('playwright');
+  const cdp = `http://127.0.0.1:${env.EXPLORE_CDP_PORT || 9222}`;
+  let browser;
+  try { browser = await chromium.connectOverCDP(cdp); } catch (e) {
+    // The first call: start Chromium (no network but the app's loopback is reachable in the sandbox anyway), then attach.
+    const { spawn } = require('child_process');
+    spawn(chromium.executablePath(), ['--headless=new', '--no-sandbox', `--remote-debugging-port=${env.EXPLORE_CDP_PORT || 9222}`, `--lang=${env.EXPLORE_LANG || 'en'}`], { detached: true, stdio: 'ignore' }).unref();
+    for (let i = 0; i < 50 && !browser; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      try { browser = await chromium.connectOverCDP(cdp); } catch (e2) { /* not up yet */ }
+    }
+    if (!browser) return out({ ok: false, error: 'the browser did not start' });
+  }
+  const context = browser.contexts()[0] ?? (await browser.newContext({ locale: env.EXPLORE_LANG || 'en' }));
+  const page = context.pages()[0] ?? (await context.newPage());
+  try {
+    if (parsed.action === 'goto') {
+      const response = await page.goto(`http://127.0.0.1:${port}${parsed.path}`, { timeout: 15000 });
+      out({ ok: true, status: response ? response.status() : null, url: page.url().replace(`http://127.0.0.1:${port}`, '') });
+    } else if (parsed.action === 'read_text') {
+      out({ ok: true, text: (await page.locator(parsed.selector).first().innerText({ timeout: 5000 })).slice(0, 4000) });
+    } else {
+      await page.screenshot({ path: `${dir}/${parsed.name}.png` });
+      out({ ok: true, picture: `${parsed.name}.png` });
+    }
+  } catch (e) {
+    out({ ok: false, error: String(e.message ?? e).split('\n')[0].slice(0, 300) });
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+if (require.main === module) main();
+module.exports = { parseAction, stopReason };
