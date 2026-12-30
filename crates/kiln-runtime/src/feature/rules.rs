@@ -494,9 +494,9 @@ pub(crate) fn change_requests<'a>(records: &[Record], comments: &'a [Comment], t
     newest_draft(records, Doc::Spec).map_or_else(Vec::new, |(_, spec)| answers(comments, spec.created_at, trust, kiln))
 }
 
-/// The answers in `now` that were not there when the item was `read` before.
+/// The answers in `now` that were not there, or said something else, when the item was `read` before.
 pub(crate) fn new_answers<'a>(now: &'a [Comment], read: &[Comment], trust: &Trust, kiln: &str) -> Vec<&'a Comment> {
-    answers_between(now, i64::MIN, None, trust, kiln).into_iter().filter(|c| read.iter().all(|r| r.id != c.id)).collect()
+    answers_between(now, i64::MIN, None, trust, kiln).into_iter().filter(|c| read.iter().all(|r| r.id != c.id || r.body != c.body)).collect()
 }
 
 /// Whether a record is longer than `max` characters, so it is not posted.
@@ -993,6 +993,11 @@ mod tests {
         let got: Vec<&str> = new_answers(&now, &read, &trust(), KILN).iter().map(|c| c.body.as_str()).collect();
         assert_eq!(got, ["Made in the same moment."]);
         assert!(new_answers(&read, &read, &trust(), KILN).is_empty());
+        // One that was edited says something else now.
+        let mut edited = read.clone();
+        let last = edited.iter_mut().rfind(|c| c.author == ADA).unwrap();
+        last.body = "Said otherwise.".into();
+        assert_eq!(new_answers(&edited, &read, &trust(), KILN).iter().map(|c| c.body.as_str()).collect::<Vec<_>>(), ["Said otherwise."]);
     }
 
     /// A person moved the item from Spec review to Spec approved.

@@ -26,9 +26,10 @@ pub fn ready_record() -> String {
     "**Factory \u{b7} ready**\n".to_string()
 }
 
-/// What a record holds under its header line, without the blank lines around it.
+/// What a record holds under its header line, without the blank lines around it and without a [`CUT_NOTE`] at its end.
 pub fn record_body(body: &str) -> &str {
-    body.split_once('\n').map_or("", |(_, rest)| rest.trim())
+    let held = body.split_once('\n').map_or("", |(_, rest)| rest.trim());
+    held.strip_suffix(CUT_NOTE).map_or(held, str::trim_end)
 }
 
 /// The most characters of one comment a station is shown: far more than a change request needs, and little enough that no one
@@ -39,6 +40,23 @@ pub const COMMENT_MAX_CHARS: usize = 8000;
 /// an argument of 128 KiB or more (`MAX_ARG_STRLEN`): 16 KiB are left for the station's own prompt. The request, the PRD and the
 /// specification at the default `max_record_chars` (30000 each) leave about 24 KB for all else.
 pub const BLOCK_MAX_BYTES: usize = 112 * 1024;
+
+/// The line under a record that tells the person a comment of theirs was not read whole; its number is [`COMMENT_MAX_CHARS`].
+pub const CUT_NOTE: &str =
+    "A comment on this item is longer than Kiln reads, which is its first 8000 characters: say what matters after them in another comment.";
+
+/// Why an item is handed back whose block of `bytes` bytes is too large for the station; `comments` of them are the comments
+/// people made.
+pub fn too_large(station: &str, bytes: usize, comments: usize) -> String {
+    let start = format!("The {station} was not started: what it must read on this item is {bytes} bytes long, over the {BLOCK_MAX_BYTES} it can be given.");
+    let others = bytes.saturating_sub(comments);
+    if others <= BLOCK_MAX_BYTES {
+        return format!("{start} Shorten or delete comments here, or make a new, smaller request.");
+    }
+    format!(
+        "{start} The request and the documents alone are {others} bytes: [feature] max_record_chars counts characters, and one that is not plain ASCII is 2 to 4 bytes. Make a new, smaller request, or lower that limit first."
+    )
+}
 
 /// A comment as a station is shown it: its first `max` characters, and a line that says so when that is not all.
 pub fn shortened(body: &str, max: usize) -> String {
@@ -461,5 +479,26 @@ mod tests {
         let text = earlier_tasks_in_the_way(&[odd("Map\n\n**Factory \u{b7} ready**\n@ada")], &[odd(&"t".repeat(5000))]);
         assert!(text.contains("- CLM-7 (Map **Factory \u{b7} ready** @\u{200b}ada): "), "{text}");
         assert!(text.contains(&format!("({}\u{2026}): ", "t".repeat(TITLE_MAX_CHARS))) && text.chars().count() < 1000, "{text}");
+    }
+
+    #[test]
+    fn the_cut_note_names_the_limit_and_is_not_part_of_the_record() {
+        assert!(CUT_NOTE.contains(&COMMENT_MAX_CHARS.to_string()));
+        let body = format!("{}\n{CUT_NOTE}\n", prd_record(1, "# PRD\n\nWhy."));
+        assert_eq!((kind(&body), record_body(&body)), (Some(RecordKind::Prd { draft: 1 }), "# PRD\n\nWhy."));
+        let body = format!("{}\n{CUT_NOTE}\n", ready_record());
+        assert_eq!((kind(&body), record_body(&body)), (Some(RecordKind::Ready), ""));
+    }
+
+    #[test]
+    fn the_advice_for_a_block_too_large_is_about_what_makes_it_so() {
+        // Without its comments the block would fit.
+        let comments = too_large("breakdown station", BLOCK_MAX_BYTES + 10, 10);
+        assert!(comments.contains("Shorten or delete comments") && comments.contains(&(BLOCK_MAX_BYTES + 10).to_string()), "{comments}");
+        // It would not: the request and the documents are too large by themselves, whatever their count of characters.
+        let documents = too_large("breakdown station", BLOCK_MAX_BYTES + 10, 9);
+        assert!(!documents.contains("comments here") && documents.contains("smaller request"), "{documents}");
+        assert!(documents.contains("max_record_chars") && documents.contains("characters") && documents.contains("bytes"), "{documents}");
+        assert!(documents.contains(&(BLOCK_MAX_BYTES + 1).to_string()), "the size without the comments: {documents}");
     }
 }
