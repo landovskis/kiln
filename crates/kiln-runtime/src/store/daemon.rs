@@ -4,7 +4,7 @@
 
 use kiln_core::hooks::Source;
 use kiln_core::wake::{LoopKind, Merge, Pending, Reason, Wake, Window, merge_into};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params, params_from_iter};
 
 use crate::store::{Store, StoreError};
 
@@ -177,6 +177,17 @@ impl Store {
                 retired += self.db.execute("UPDATE wakeups SET done_at = ?1 WHERE kind = ?2 AND done_at IS NULL", params![now, kind.name()])?;
             }
         }
+        Ok(u32::try_from(retired).unwrap_or(u32::MAX))
+    }
+
+    /// At daemon start: marks done every unfinished row (queued or taken) that names a product not in `units`, such as one
+    /// removed from or renamed in `kiln.toml`: no worker would ever take it. A row that names no product is left to
+    /// [`Store::close_wakes_without_product`]. Returns how many were retired.
+    pub fn retire_unserved(&self, units: &[String], now: i64) -> Result<u32, StoreError> {
+        let marks = vec!["?"; units.len()].join(", ");
+        let sql = format!("UPDATE wakeups SET done_at = ? WHERE done_at IS NULL AND product IS NOT NULL AND product NOT IN ({marks})");
+        let values = std::iter::once(&now as &dyn ToSql).chain(units.iter().map(|u| u as &dyn ToSql));
+        let retired = self.db.execute(&sql, params_from_iter(values))?;
         Ok(u32::try_from(retired).unwrap_or(u32::MAX))
     }
 

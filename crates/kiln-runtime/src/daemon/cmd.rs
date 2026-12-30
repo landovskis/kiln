@@ -605,11 +605,11 @@ fn read_secrets(h: &HooksConfig) -> Result<Secrets, String> {
 }
 
 /// Starts the daemon, in this order: the daemon lock (a second daemon is refused before anything else is touched),
-/// the store, the closing of wake-ups that name no product, the start-up requeue and purge (BEFORE the scheduler, so a
-/// dead predecessor's taken rows are requeued once ahead of the start sweep), the start record, the held-lock warning,
-/// the sandboxes' infrastructure (`infra`, when a loop that makes sandboxes runs; a failure is logged and each such pass
-/// tries again), the secrets, the receiver, the scheduler, the workers, the watchdog and the supervisor. A secret that
-/// cannot be used stops the receiver only: the loops run.
+/// the store, the closing of wake-ups that name no product or one not served, the start-up requeue and purge (BEFORE the
+/// scheduler, so a dead predecessor's taken rows are requeued once ahead of the start sweep), the start record, the
+/// held-lock warning, the sandboxes' infrastructure (`infra`, when a loop that makes sandboxes runs; a failure is logged
+/// and each such pass tries again), the secrets, the receiver, the scheduler, the workers, the watchdog and the
+/// supervisor. A secret that cannot be used stops the receiver only: the loops run.
 pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
     let AssembleOpts { db_path, kinds, units, daemon: cfg, hooks, runner, clock, now, mono, exit, signals, version, pid, log, infra } = opts;
     if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -621,10 +621,15 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
 
     let started = now();
     let store = Store::open(&db_path)?;
-    // Before the requeue: no worker takes a row without a product, so a taken one must not be put back in the queue.
+    // Before the requeue: no worker takes a row without a product, or of a product not served, so a taken one must not be
+    // put back in the queue.
     let closed = store.close_wakes_without_product(started)?;
     if closed > 0 {
         log(&format!("{closed} wake-up(s) queued before products existed were closed; the start-up sweep replaces them"));
+    }
+    let unserved = store.retire_unserved(&units, started)?;
+    if unserved > 0 {
+        log(&format!("{unserved} queued wake-up(s) of products this daemon does not serve were retired"));
     }
     let requeued = store.requeue_taken_at_start(started)?;
     if requeued > 0 {
@@ -1324,6 +1329,71 @@ mod tests {
         assert!(!log.contains("run again, once"), "{log}");
         wait_until("the start sweep's run", || runner.count(LoopKind::Merge) == 1);
         assert_eq!(runner.reasons(LoopKind::Merge), vec![Reason::Start], "only the sweep's wake-up ran");
+        daemon.stop_and_join();
+    }
+
+    /// Queues a merge wake-up for `product` and holds that product's merge loop back, so no worker takes the row.
+    fn queue_held_back(store: &Store, product: &str) {
+        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, product: product.to_string(), reason: Reason::Manual };
+        store.enqueue(wake, real_now(), Window { delay: 0, cap: 0 }).unwrap();
+        store.record_run_end(LoopKind::Merge, product, real_now(), crate::store::loops::Recorded::Panic).unwrap();
+    }
+
+    /// The rows of `product` as (queued, taken, done, restarts).
+    fn rows_of(rig: &Rig, product: &str) -> (i64, i64, i64, i64) {
+        let sql = "SELECT COALESCE(SUM(done_at IS NULL AND taken_at IS NULL), 0), COALESCE(SUM(done_at IS NULL AND taken_at IS NOT NULL), 0),
+                          COUNT(done_at), COALESCE(SUM(restarts), 0) FROM wakeups WHERE product = ?1";
+        let raw = rusqlite::Connection::open(rig.db()).unwrap();
+        raw.query_row(sql, [product], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
+    }
+
+    #[test]
+    fn a_wake_of_a_product_no_longer_configured_is_retired_at_start_up() {
+        let rig = Rig::new();
+        let store = Store::open(&rig.db()).unwrap();
+        let now = real_now();
+        let gone = |project: &str| Wake {
+            kind: LoopKind::Intake,
+            project: Some(project.to_string()),
+            issue: None,
+            product: "gone".to_string(),
+            reason: Reason::Manual,
+        };
+        store.enqueue(gone("p1"), now, Window { delay: 0, cap: 0 }).unwrap();
+        assert!(store.take_due(LoopKind::Intake, "gone", now).unwrap().is_some());
+        store.enqueue(gone("p2"), now, Window { delay: 0, cap: 0 }).unwrap();
+        assert_eq!(rows_of(&rig, "gone"), (1, 1, 0, 0), "one queued, one taken");
+        queue_held_back(&store, "kept");
+
+        let mut opts = rig.opts(&[LoopKind::Merge, LoopKind::Intake], Recorder::ok());
+        opts.units = vec!["kept".to_string()];
+        let daemon = assemble(opts).expect("starts");
+        assert_eq!(rows_of(&rig, "gone"), (0, 0, 2, 0), "both are done, and the taken one was not requeued");
+        let merge_queued: i64 = rusqlite::Connection::open(rig.db())
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM wakeups WHERE product = 'kept' AND kind = 'merge' AND done_at IS NULL AND taken_at IS NULL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(merge_queued, 1, "the configured product's row is still queued");
+        let log = rig.log();
+        assert_eq!(log.matches("2 queued wake-up(s) of products this daemon does not serve were retired").count(), 1, "{log}");
+        assert!(!log.contains("run again, once"), "{log}");
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn a_start_up_with_the_same_products_retires_nothing() {
+        let rig = Rig::new();
+        let store = Store::open(&rig.db()).unwrap();
+        for product in ["a", "b"] {
+            queue_held_back(&store, product);
+        }
+        let mut opts = rig.opts(&[LoopKind::Merge], Recorder::ok());
+        opts.units = vec!["a".to_string(), "b".to_string()];
+        let daemon = assemble(opts).expect("starts");
+        for product in ["a", "b"] {
+            assert_eq!(rows_of(&rig, product), (1, 0, 0, 0), "{product}'s row is still queued");
+        }
+        assert!(!rig.log().contains("retired"), "{}", rig.log());
         daemon.stop_and_join();
     }
 
