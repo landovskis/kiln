@@ -746,6 +746,9 @@ impl IssueWriter for Idle {
 }
 
 impl IssueCreator for Idle {
+    fn looks_in(&self, _: &str) -> bool {
+        false
+    }
     fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }

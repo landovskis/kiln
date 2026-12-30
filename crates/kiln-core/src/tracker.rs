@@ -221,6 +221,11 @@ pub trait WorkItemCreator {
     fn create_in_triage(&self, team: &str, project_id: &str, title: &str, description: &str, related_to: &str) -> Result<String, SourceError>;
     /// The identifier of the bug of that title Kiln already filed for `related_to`, if any.
     fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError>;
+    /// Whether [`find_filed`] also finds a work item in this state whose relation was never made. One filed in a state that
+    /// is not looked in is filed again after a pass that was cut short.
+    ///
+    /// [`find_filed`]: WorkItemCreator::find_filed
+    fn looks_in(&self, state: &str) -> bool;
     /// Files the work item in `req.state` with `req.priority` and relates it to every work item of `req.related_to`.
     /// An error means nothing was created. A relation that failed after the work item was created does not undo it: the
     /// work item is answered, with the relations that failed.
@@ -343,6 +348,9 @@ mod tests {
         }
     }
     impl WorkItemCreator for Memory {
+        fn looks_in(&self, _state: &str) -> bool {
+            true
+        }
         fn create_in_triage(&self, _team: &str, _project_id: &str, _title: &str, _description: &str, _related_to: &str) -> Result<String, SourceError> {
             Ok("T-2".into())
         }

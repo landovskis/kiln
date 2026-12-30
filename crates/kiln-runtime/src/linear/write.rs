@@ -474,6 +474,10 @@ impl IssueCreator for LinearClient {
     }
 
     /// Searches in the source issue's team; `file_bug_once` searches in the team it files in.
+    fn looks_in(&self, state: &str) -> bool {
+        self.filed_states().contains(&state)
+    }
+
     fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError> {
         Ok(self.filed(related_to, title, None)?.map(|f| f.identifier))
     }
@@ -537,6 +541,14 @@ mod tests {
     fn recording(held: Value) -> (String, Writes) {
         let (url, writes, _) = fake(lookup(held), ok);
         (url, writes)
+    }
+
+    #[test]
+    fn filed_work_items_are_looked_for_in_triage_and_the_fix_state_only() {
+        let plain = LinearClient::new(String::new(), crate::shared::source::SecretString::new("k".into()));
+        assert!(plain.looks_in("Triage") && !plain.looks_in("Todo"));
+        let with = plain.with_fix_state("Todo".to_string());
+        assert!(with.looks_in("Triage") && with.looks_in("Todo") && !with.looks_in("Done"));
     }
 
     #[test]

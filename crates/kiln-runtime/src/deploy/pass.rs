@@ -950,6 +950,9 @@ mod tests {
     }
 
     impl IssueCreator for Recorder {
+        fn looks_in(&self, _: &str) -> bool {
+            true
+        }
         fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
             unreachable!("the deploy loop files no bug")
         }

@@ -50,6 +50,27 @@ pub fn shortened(body: &str, max: usize) -> String {
     format!("{start}\n[cut here: the comment is {chars} characters long, and only the first {max} are shown]")
 }
 
+/// The most characters of a failure's cause in a hand-back.
+pub const CAUSE_MAX_CHARS: usize = 500;
+
+/// The most characters of a tracker title in a hand-back.
+pub const TITLE_MAX_CHARS: usize = 200;
+
+/// Text from elsewhere (an error, a title) as one line of a record: its control characters are spaces, so that it cannot begin a
+/// record of its own, its `@` ping nobody, and it is cut to `max` characters.
+pub fn one_line(text: &str, max: usize) -> String {
+    let plain: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = words.chars().take(max).collect();
+    let more = if cut.len() < words.len() { "\u{2026}" } else { "" };
+    format!("{cut}{more}").replace('@', "@\u{200b}")
+}
+
+/// Why an item whose steps keep failing is handed back; `cause` is the newest failure, as [`one_line`] gives it.
+pub fn failed_too_often(count: u32, cause: &str) -> String {
+    format!("{count} steps in a row failed on this item, so Kiln stopped trying. The last one: {cause}\n\nCorrect the cause, or make a new request.")
+}
+
 /// How [`nothing_asked_note`] begins, by which a later pass finds it.
 pub fn nothing_asked(draft: u32) -> String {
     format!("No comment was made after draft {draft} of the specification")
@@ -118,7 +139,7 @@ pub fn task_record(feature: &str) -> String {
 /// Why the tasks of a new breakdown are not filed: those of an earlier specification in the way, as identifier and title.
 /// `same` have the title of a new task; `left_out` are open and the new breakdown does not have them.
 pub fn earlier_tasks_in_the_way(same: &[(String, String)], left_out: &[(String, String)]) -> String {
-    let line = |(id, title): &(String, String), why: &str| format!("- {id} ({title}): {why}\n");
+    let line = |(id, title): &(String, String), why: &str| format!("- {id} ({}): {why}\n", one_line(title, TITLE_MAX_CHARS));
     let same: String = same.iter().map(|t| line(t, "a task of the new breakdown has the same title")).collect();
     let left_out: String = left_out.iter().map(|t| line(t, "it is still open, and the new breakdown leaves it out")).collect();
     format!(
@@ -423,5 +444,22 @@ mod tests {
             let prompt = crate::sandbox::claude_cmd::station_prompt(&std::fs::read_to_string(file).unwrap(), &"x".repeat(BLOCK_MAX_BYTES), &["Read".into()]);
             assert!(prompt.len() + 1024 < ARGUMENT_MAX, "{agent}: {}", prompt.len());
         }
+    }
+
+    #[test]
+    fn text_from_elsewhere_is_one_short_line() {
+        assert_eq!(one_line("  The\ttask \r\n\n**Factory \u{b7} ready**\u{7}", 100), "The task **Factory \u{b7} ready**");
+        assert_eq!(one_line("\u{e9}\u{e9}\u{e9}", 3), "\u{e9}\u{e9}\u{e9}");
+        assert_eq!(one_line("\u{e9}\u{e9}\u{e9}\u{e9}", 3), "\u{e9}\u{e9}\u{e9}\u{2026}");
+        assert_eq!(one_line("ask @ada", 100), "ask @\u{200b}ada");
+        assert_eq!(one_line("\n", 5), "");
+    }
+
+    #[test]
+    fn each_title_in_the_way_is_one_short_line() {
+        let odd = |title: &str| ("CLM-7".to_string(), title.to_string());
+        let text = earlier_tasks_in_the_way(&[odd("Map\n\n**Factory \u{b7} ready**\n@ada")], &[odd(&"t".repeat(5000))]);
+        assert!(text.contains("- CLM-7 (Map **Factory \u{b7} ready** @\u{200b}ada): "), "{text}");
+        assert!(text.contains(&format!("({}\u{2026}): ", "t".repeat(TITLE_MAX_CHARS))) && text.chars().count() < 1000, "{text}");
     }
 }

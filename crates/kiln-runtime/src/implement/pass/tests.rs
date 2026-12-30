@@ -520,6 +520,9 @@ impl kiln_core::tracker::Notifier for World {
 }
 
 impl IssueCreator for World {
+    fn looks_in(&self, _: &str) -> bool {
+        true
+    }
     fn create_in_triage(&self, _: &str, _: &str, title: &str, _: &str, related_to: &str) -> Result<String, SourceError> {
         assert_eq!(related_to, ID);
         self.write(&format!("bug {title}")).map_err(SourceError::Command)?;

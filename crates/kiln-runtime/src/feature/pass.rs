@@ -32,6 +32,7 @@ use kiln_core::trust::Trust;
 
 use crate::config::{CANCELED, Config, FeatureConfig};
 use crate::feature::answers::{BreakdownAnswer, FeatureAnswer, ReviewAnswer, TaskSpec};
+use crate::feature::failures::{FailedSteps, FailureLog};
 use crate::feature::rules::{self, AfterAsk, FeatureFacts, FiledTask, HAND_BACK_STATION, Step};
 use crate::feature::text::{self, Doc, Material, Round};
 use crate::feature::{FeatureMode, FeatureStations, ReviewMode};
@@ -57,6 +58,8 @@ pub(crate) struct FeatureEnv<'a> {
     /// Tells Kiln's own moves and comments from a person's.
     pub identity: &'a dyn OwnIdentity,
     pub stations: &'a dyn FeatureStations,
+    /// Counts the steps of an item that fail in a row.
+    pub failures: &'a dyn FailureLog,
     /// Tells the person a feature item waits for; `None` when the loop notifies no one.
     pub notify: Option<&'a NotifyEnv<'a>>,
     /// Values no record may repeat.
@@ -92,6 +95,13 @@ pub(crate) fn feature_once(env: &FeatureEnv) -> FeatureReport {
             return report;
         }
     };
+    let intake = &env.cfg.place.intake;
+    if !env.creator.looks_in(intake) {
+        report
+            .errors
+            .push(format!("the feature pass is refused: the tasks it files in {intake} are not looked for there, so one cut short would be filed twice"));
+        return report;
+    }
     let kiln = match env.identity.own_user_id() {
         Ok(id) => id,
         Err(e) => {
@@ -214,40 +224,95 @@ fn one_item(env: &FeatureEnv, cfg: &FeatureConfig, states: &FeatureStates, kiln:
         _ => {}
     }
     let cx = Cx { env, cfg, states, kiln, id, project_id: c.project_id.as_deref().unwrap_or_default(), status: &r.item.state, since };
-    let done = match step {
-        Step::Request => request(&cx, &r, report),
-        Step::Ask { round } => ask(&cx, &r, round, report),
-        Step::WaitForAnswers => wait_for_answers(&cx, report).map(|now| format!("its questions were posted before; {now}")),
-        Step::HandBack(why) => hand_back(&cx, &why, report),
-        Step::WritePrd => write(&cx, &r, &Draft { doc: Doc::Prd, mode: FeatureMode::Prd, number: 1, findings: None }, report),
-        Step::FixPrd { draft, findings } => write(&cx, &r, &Draft { doc: Doc::Prd, mode: FeatureMode::Prd, number: draft, findings: Some(&findings) }, report),
-        Step::WriteSpec => write(&cx, &r, &Draft { doc: Doc::Spec, mode: FeatureMode::Spec, number: 1, findings: None }, report),
-        Step::FixSpec { draft, findings } => {
-            write(&cx, &r, &Draft { doc: Doc::Spec, mode: FeatureMode::Spec, number: draft, findings: Some(&findings) }, report)
+    // A count that is not known bounds nothing, so the item waits until it is.
+    let failed = match env.failures.failed_steps(id) {
+        Ok(failed) => failed.filter(|f| f.since == since),
+        Err(e) => {
+            report.errors.push(format!("{id}: its failed steps could not be counted, so nothing was done: {e}"));
+            return false;
         }
+    };
+    if let Some(failed) = failed.as_ref().filter(|f| f.too_many()) {
+        // Its hand-back failed before. Nothing else is tried on it, and one that fails again takes no other item's turn.
+        return give_up(&cx, failed, report);
+    }
+    let done = take(&cx, &r, step, report);
+    match done {
+        Ok(line) => {
+            report.lines.push(format!("{id}: {line}"));
+            if failed.is_some() {
+                forget_failures(&cx, report);
+            }
+        }
+        Err(why) => {
+            report.errors.push(why.clone());
+            // Claude's stop and Kiln's own are no fault of the item.
+            if report.stop.is_some() || (env.interrupted)() {
+                return true;
+            }
+            let cause = text::one_line(&redact(&why, env.secrets), text::CAUSE_MAX_CHARS);
+            let failed = FailedSteps::after(failed, since, cause);
+            if let Err(e) = env.failures.set_failed_steps(id, &failed) {
+                report.errors.push(format!("{id}: its failed step could not be counted: {e}"));
+            }
+            if failed.too_many() {
+                give_up(&cx, &failed, report);
+            }
+        }
+    }
+    true
+}
+
+/// Hands back an item whose steps failed too often; answers whether that was done.
+fn give_up(cx: &Cx, failed: &FailedSteps, report: &mut FeatureReport) -> bool {
+    match hand_back(cx, &text::failed_too_often(failed.count, &failed.cause), report) {
+        Ok(line) => {
+            report.lines.push(format!("{}: {line}", cx.id));
+            forget_failures(cx, report);
+            true
+        }
+        Err(why) => {
+            report.errors.push(why);
+            false
+        }
+    }
+}
+
+fn forget_failures(cx: &Cx, report: &mut FeatureReport) {
+    if let Err(e) = cx.env.failures.clear_failed_steps(cx.id) {
+        report.errors.push(format!("{}: the count of its failed steps could not be cleared: {e}", cx.id));
+    }
+}
+
+/// Takes the step. Answers the line of the report, or why it failed.
+fn take(cx: &Cx, r: &Read, step: Step, report: &mut FeatureReport) -> Result<String, String> {
+    match step {
+        Step::Request => request(cx, r, report),
+        Step::Ask { round } => ask(cx, r, round, report),
+        Step::WaitForAnswers => wait_for_answers(cx, report).map(|now| format!("its questions were posted before; {now}")),
+        Step::HandBack(why) => hand_back(cx, &why, report),
+        Step::WritePrd => write(cx, r, &Draft { doc: Doc::Prd, mode: FeatureMode::Prd, number: 1, findings: None }, report),
+        Step::FixPrd { draft, findings } => write(cx, r, &Draft { doc: Doc::Prd, mode: FeatureMode::Prd, number: draft, findings: Some(&findings) }, report),
+        Step::WriteSpec => write(cx, r, &Draft { doc: Doc::Spec, mode: FeatureMode::Spec, number: 1, findings: None }, report),
+        Step::FixSpec { draft, findings } => write(cx, r, &Draft { doc: Doc::Spec, mode: FeatureMode::Spec, number: draft, findings: Some(&findings) }, report),
         Step::ReviseSpec { draft } => write(
-            &cx,
-            &r,
+            cx,
+            r,
             &Draft { doc: Doc::Spec, mode: FeatureMode::Revise, number: draft, findings: rules::breakdown_findings(&r.records, &r.item.comments) },
             report,
         ),
-        Step::ReviewPrd { draft } => review(&cx, &r, Doc::Prd, draft, report),
-        Step::ReviewSpec { draft } => review(&cx, &r, Doc::Spec, draft, report),
-        Step::ReturnToSpecReview { draft, since } => return_to_spec_review(&cx, &r, draft, since, report),
-        Step::MoveToSpecReview => move_to_spec_review(&cx, report).map(|now| format!("its specification passed its review before; {now}")),
-        Step::Breakdown { draft, findings } => break_down(&cx, &r, draft, findings.as_deref(), report),
-        Step::ReviewBreakdown { draft } => review(&cx, &r, Doc::Breakdown, draft, report),
-        Step::CreateTasks { draft } => create_tasks(&cx, &r, draft, report),
-        Step::MoveInDelivery { tasks } => move_in_delivery(&cx, &tasks).map(|now| format!("its tasks were filed before; {now}")),
-        Step::Close { done } => close(&cx, done),
-        Step::Unreadable(why) => Err(format!("{id}: {why}")),
+        Step::ReviewPrd { draft } => review(cx, r, Doc::Prd, draft, report),
+        Step::ReviewSpec { draft } => review(cx, r, Doc::Spec, draft, report),
+        Step::ReturnToSpecReview { draft, since } => return_to_spec_review(cx, r, draft, since, report),
+        Step::MoveToSpecReview => move_to_spec_review(cx, report).map(|now| format!("its specification passed its review before; {now}")),
+        Step::Breakdown { draft, findings } => break_down(cx, r, draft, findings.as_deref(), report),
+        Step::ReviewBreakdown { draft } => review(cx, r, Doc::Breakdown, draft, report),
+        Step::CreateTasks { draft } => create_tasks(cx, r, draft, report),
+        Step::MoveInDelivery { tasks } => move_in_delivery(cx, &tasks).map(|now| format!("its tasks were filed before; {now}")),
+        Step::Close { done } => close(cx, done),
+        Step::Unreadable(why) => Err(format!("{}: {why}", cx.id)),
         Step::Wait | Step::AwaitApproval | Step::Underway { .. } | Step::Skip(_) => unreachable!("answered above"),
-    };
-    match done {
-        Ok(line) => report.lines.push(format!("{id}: {line}")),
-        Err(why) => report.errors.push(why),
     }
-    true
 }
 
 /// The tasks the item's `breakdown` record names, each with the state it is in now, read by its identifier.
@@ -632,7 +697,7 @@ fn earlier_in_the_way(cx: &Cx, r: &Read, breakdown: &BreakdownAnswer) -> Result<
     let (env, id) = (cx.env, cx.id);
     let Some((_, spec)) = rules::newest_draft(&r.records, Doc::Spec) else { return Ok(None) };
     let find = |title: &str| env.creator.find_filed(id, title).map_err(|e| format!("{id}: the task {title:?} could not be looked for: {e}"));
-    let read = |task: &str| env.reader.work_item(task).map_err(|e| format!("{id}: its earlier task {task} could not be read: {e}"));
+    let read = |task: &str| env.reader.work_item(task).map_err(|e| format!("{id}: its task {task} could not be read: {e}"));
     let earlier = |item: &WorkItemText| {
         let records: Vec<Record> = item.comments.iter().filter_map(|c| counting(cx, c)).collect();
         rules::is_earlier_task(&records, id, spec.created_at)
@@ -788,7 +853,9 @@ fn move_to_person(cx: &Cx, to: &str, gate: Gate, report: &mut FeatureReport) -> 
 fn hand_back(cx: &Cx, why: &str, report: &mut FeatureReport) -> Result<String, String> {
     let (env, id, since) = (cx.env, cx.id, cx.since);
     let body = redact(&handed_back(HAND_BACK_STATION, why), env.secrets);
-    let release = format!("\n\nWhen that is done, move this item to {}.\n", cx.states.ideating);
+    // Its specification is approved and its tasks are filed: Ideating would open the specification again.
+    let to = if cx.status == cx.states.in_delivery { &cx.states.in_delivery } else { &cx.states.ideating };
+    let release = format!("\n\nWhen that is done, move this item to {to}.\n");
     let room = cx.cfg.max_record_chars.saturating_sub(release.chars().count());
     let body = body.trim_end().chars().take(room).collect::<String>() + &release;
     let held = |c: &Comment| counting(cx, c).is_some_and(|r| rules::is_hand_back(&r) && since.is_none_or(|s| r.created_at > s));
@@ -823,6 +890,7 @@ mod tests {
 
     use crate::config::{Config, FeatureConfig};
     use crate::feature::answers::{FeatureAnswer, ReviewAnswer};
+    use crate::feature::failures::{FailedSteps, InMemory};
     use crate::feature::{Asked, FakeStations, FeatureMode, ReviewMode};
     use crate::notify::config::NotifyConfig;
 
@@ -859,6 +927,12 @@ mod tests {
         relation_fails: Cell<bool>,
         /// The plan loop puts each new task in Plan Review as soon as it is filed.
         plans_at_once: Cell<bool>,
+        /// The work item that cannot be read, as one that was deleted.
+        unreadable: RefCell<String>,
+        /// The work item no comment can be posted on.
+        locked: RefCell<String>,
+        /// The filed work items are looked for in Triage only.
+        looks_in_triage_only: Cell<bool>,
     }
 
     impl World {
@@ -968,7 +1042,7 @@ mod tests {
                 left => self.comment_before_read.set(left.map(|n| n - 1)),
             }
             let items = self.items.borrow();
-            let i = items.get(id).ok_or_else(|| SourceError::NotFound(id.into()))?;
+            let i = items.get(id).filter(|_| *self.unreadable.borrow() != id).ok_or_else(|| SourceError::NotFound(id.into()))?;
             Ok(WorkItemText {
                 identifier: id.into(),
                 title: i.title.clone(),
@@ -1000,6 +1074,9 @@ mod tests {
 
     impl WorkItemWriter for World {
         fn post_comment(&self, id: &str, body: &str) -> Result<(), SourceError> {
+            if *self.locked.borrow() == id {
+                return Err(SourceError::Status(403));
+            }
             self.write(format!("comment {id} {}", body.lines().next().unwrap_or_default()))?;
             self.comment_by(id, KILN, body);
             Ok(())
@@ -1018,6 +1095,9 @@ mod tests {
     }
 
     impl WorkItemCreator for World {
+        fn looks_in(&self, state: &str) -> bool {
+            state == "Triage" || !self.looks_in_triage_only.get()
+        }
         fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
             unreachable!("the feature loop files no bug")
         }
@@ -1090,6 +1170,7 @@ mod tests {
         cfg: Config,
         trust: Trust,
         stations: FakeStations,
+        failures: InMemory,
         secrets: Vec<String>,
         dry_run: bool,
     }
@@ -1103,6 +1184,7 @@ mod tests {
                 cfg: config(feature),
                 trust: Trust::new([ADA.to_string(), KILN.to_string()]),
                 stations: FakeStations::default(),
+                failures: InMemory::default(),
                 secrets: vec![],
                 dry_run: false,
             }
@@ -1113,7 +1195,20 @@ mod tests {
         fn pass(&self, w: &World) -> FeatureReport {
             self.pass_with(w, &self.stations)
         }
+        /// A pass in which the station may fail; the writes made.
+        fn step_with_errors(&self, w: &World) -> Vec<String> {
+            self.pass(w);
+            w.take_writes()
+        }
+        fn dry_run_of(&self, w: &World) {
+            let dry = Rig { dry_run: true, failures: InMemory::default(), ..Rig::new() };
+            dry.failures.broken.set(true);
+            assert!(dry.pass(w).errors.is_empty(), "a dry run does not look at the count");
+        }
         fn pass_with(&self, w: &World, stations: &dyn FeatureStations) -> FeatureReport {
+            self.pass_until(w, stations, &|| false)
+        }
+        fn pass_until(&self, w: &World, stations: &dyn FeatureStations, interrupted: &dyn Fn() -> bool) -> FeatureReport {
             let notify = crate::notify::testkit::env(&self.cfg, &self.trust, w);
             let env = FeatureEnv {
                 cfg: &self.cfg,
@@ -1125,9 +1220,10 @@ mod tests {
                 history: w,
                 identity: w,
                 stations,
+                failures: &self.failures,
                 notify: notify.as_ref(),
                 secrets: &self.secrets,
-                interrupted: &|| false,
+                interrupted,
                 dry_run: self.dry_run,
             };
             feature_once(&env)
@@ -3052,5 +3148,195 @@ mod tests {
         let (mut rig, w) = delivering(&["Canceled"]);
         rig.dry_run = true;
         assert_eq!(rig.pass(&w).lines, ["CLM-1: would move it to Canceled, since its tasks are closed"]);
+    }
+
+    /// Runs 50 passes, one step each, over CLM-1, whose every step fails, and CLM-2, a new request: CLM-1 is handed back
+    /// once, after three passes, with `cause`, and CLM-2 gets its turn.
+    fn fifty_passes_over(mut rig: Rig, w: &World, cause: &str) -> Rig {
+        rig.cfg = config(FeatureConfig { max_per_pass: 1, ..feature_cfg() });
+        w.add("CLM-2", "Another request.", Some(person(ADA)));
+        let handed = |w: &World| w.bodies("CLM-1").iter().filter(|b| b.starts_with("**Factory \u{b7} handed back** (feature)")).count();
+        let before = handed(w);
+        for n in 1..=50 {
+            let report = rig.pass(w);
+            let new = handed(w) - before;
+            assert_eq!(new, usize::from(n >= 3), "after pass {n}: {report:?}");
+        }
+        assert_eq!(w.status("CLM-1"), "Handed Back");
+        let why = w.bodies("CLM-1").pop().unwrap();
+        assert!(why.contains("3 steps in a row") && why.contains(cause), "{why}");
+        assert!(why.trim_end().ends_with("move this item to Ideating."), "{why}");
+        assert!(w.bodies("CLM-2").iter().any(|b| b.starts_with("**Factory \u{b7} request**")), "the other request had its turn");
+        assert!(rig.failures.items.borrow().get("CLM-1").is_none(), "the count ends with the hand-back");
+        rig
+    }
+
+    #[test]
+    fn fifty_passes_of_unusable_answers_hand_the_item_back_after_three() {
+        let rig = Rig::new();
+        let w = ready(&rig);
+        for _ in 0..50 {
+            rig.answer(questions(&["A question where a document was asked for"]));
+        }
+        let asked = rig.asked().len();
+        let rig = fifty_passes_over(rig, &w, "gave no document");
+        let of_first = rig.asked()[asked..].iter().filter(|a| matches!(a, Asked::Feature(FeatureMode::Prd, _))).count();
+        assert_eq!(of_first, 3, "no station is run for it after the hand-back");
+    }
+
+    #[test]
+    fn fifty_passes_over_a_filed_task_the_tracker_cannot_read_hand_the_item_back_after_three() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map"]);
+        // The next work item's id once CLM-2 is there.
+        *w.unreadable.borrow_mut() = "CLM-102".into();
+        fifty_passes_over(rig, &w, "its task CLM-102 could not be read");
+        assert_eq!(w.take_writes().iter().filter(|l| l.starts_with("create ")).count(), 1, "the task is filed once");
+    }
+
+    #[test]
+    fn fifty_passes_over_an_unreadable_earlier_task_hand_the_item_back_after_three() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map"]);
+        rig.step(&w);
+        respecified(&rig, &w, vec![trams("Trams")]);
+        *w.unreadable.borrow_mut() = "CLM-101".into();
+        fifty_passes_over(rig, &w, "its task CLM-101 could not be read");
+        assert!(!w.take_writes().iter().any(|l| l.starts_with("create ")));
+    }
+
+    #[test]
+    fn a_step_that_succeeds_starts_the_count_again() {
+        let rig = Rig::new();
+        let w = ready(&rig);
+        let fail = || rig.answer(Reply::Bad("not JSON".into()));
+        let failing_pass = || {
+            fail();
+            assert!(rig.step_with_errors(&w).is_empty());
+        };
+        failing_pass();
+        failing_pass();
+        rig.answer(document("PRD-ONE"));
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} prd** (draft 1)"]);
+        for _ in 0..2 {
+            rig.review(Reply::Bad("not JSON".into()));
+            assert!(rig.step_with_errors(&w).is_empty());
+        }
+        assert_eq!(w.status("CLM-1"), "Ideating");
+    }
+
+    #[test]
+    fn a_release_starts_the_count_again_even_when_the_pass_was_killed_before_it_ended_it() {
+        let rig = Rig::new();
+        let w = ready(&rig);
+        for _ in 0..3 {
+            rig.pass(&w);
+        }
+        assert_eq!(w.status("CLM-1"), "Handed Back");
+        // As if the count had not been cleared.
+        rig.failures.items.borrow_mut().insert("CLM-1".into(), FailedSteps { count: 3, since: None, cause: "why".into() });
+        w.take_writes();
+        w.move_by("CLM-1", person(ADA), "Ideating");
+        rig.answer(document("PRD-ONE"));
+        assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} prd** (draft 1)"]);
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_handed_back_uses_up_no_pass_and_runs_no_station() {
+        let mut rig = Rig::new();
+        let w = ready(&rig);
+        rig.cfg = config(FeatureConfig { max_per_pass: 1, ..feature_cfg() });
+        w.add("CLM-2", "Another request.", Some(person(ADA)));
+        *w.locked.borrow_mut() = "CLM-1".into();
+        let asked = rig.asked().len();
+        for _ in 0..3 {
+            rig.pass(&w);
+        }
+        assert!(w.take_writes().is_empty());
+        for n in 0..3 {
+            let report = rig.pass(&w);
+            assert!(report.errors.iter().any(|e| e.starts_with("CLM-1: ")), "pass {n}: {report:?}");
+        }
+        assert_eq!(w.take_writes()[0], "comment CLM-2 **Factory \u{b7} request**");
+        assert_eq!(rig.asked()[asked..].iter().filter(|a| matches!(a, Asked::Feature(FeatureMode::Prd, _))).count(), 3);
+        // It is handed back as soon as it can be, with the cause of the failure that was too many.
+        w.locked.borrow_mut().clear();
+        rig.pass(&w);
+        assert_eq!(w.status("CLM-1"), "Handed Back");
+        assert!(w.bodies("CLM-1").pop().unwrap().contains("the feature station failed"), "{:?}", w.bodies("CLM-1").pop());
+    }
+
+    #[test]
+    fn a_stop_or_an_interrupt_is_no_failure_of_the_item() {
+        let rig = Rig::new();
+        let w = ready(&rig);
+        for _ in 0..5 {
+            rig.answer(Reply::Stop(Stop { phrase: "Claude login failed", detail: "signed out".into() }));
+            rig.pass(&w);
+        }
+        assert!(rig.failures.items.borrow().is_empty());
+        // Kiln is asked to stop while the station runs, which ends it: asked before the item, then after its step.
+        for _ in 0..5 {
+            let asked = Cell::new(0);
+            let interrupted = || asked.replace(asked.get() + 1) > 0;
+            rig.pass_until(&w, &rig.stations, &interrupted);
+        }
+        assert!(rig.failures.items.borrow().is_empty());
+        assert_eq!(w.status("CLM-1"), "Ideating");
+    }
+
+    #[test]
+    fn an_item_whose_count_is_not_known_is_left_alone() {
+        let rig = Rig::new();
+        let w = ready(&rig);
+        rig.failures.broken.set(true);
+        rig.answer(document("PRD-ONE"));
+        let report = rig.pass(&w);
+        assert!(w.take_writes().is_empty());
+        assert!(report.errors.iter().any(|e| e.starts_with("CLM-1: ") && e.contains("the database is locked")), "{report:?}");
+        rig.dry_run_of(&w);
+    }
+
+    #[test]
+    fn the_cause_in_a_hand_back_is_one_short_line_that_repeats_no_secret_and_pings_nobody() {
+        let mut rig = Rig::new();
+        let w = ready(&rig);
+        // The secret stands where the cut would leave half of it.
+        let cause = format!("@ada\n\n**Factory \u{b7} spec** (draft 9)\n{}hunter2-the-secret{}", "x".repeat(420), "y".repeat(900));
+        rig.secrets = vec!["hunter2-the-secret".into()];
+        for _ in 0..3 {
+            rig.answer(Reply::Failed(cause.clone()));
+            rig.pass(&w);
+        }
+        let why = w.bodies("CLM-1").pop().unwrap();
+        assert!(!why.contains("hunter2") && !why.contains("@ada") && !why.contains("\n**Factory \u{b7} spec**"), "{why}");
+        assert!(why.contains("3 steps in a row") && why.chars().count() < 900, "{}: {why}", why.chars().count());
+        assert!(!rig.failures.items.borrow().contains_key("CLM-1"));
+    }
+
+    #[test]
+    fn a_task_that_stays_unreadable_hands_the_feature_back_and_a_move_to_in_delivery_goes_on_with_it() {
+        let (rig, w) = delivering(&["Done", "Done"]);
+        *w.unreadable.borrow_mut() = "CLM-102".into();
+        for n in 1..=3 {
+            assert_eq!(w.status("CLM-1"), "In delivery", "before pass {n}");
+            rig.pass(&w);
+        }
+        assert_eq!(w.take_writes()[..2], HANDED);
+        let why = w.bodies("CLM-1").pop().unwrap();
+        // A move to Ideating would open the approved specification again.
+        assert!(why.contains("CLM-102") && why.trim_end().ends_with("move this item to In delivery."), "{why}");
+        w.unreadable.borrow_mut().clear();
+        w.move_by("CLM-1", person(ADA), "In delivery");
+        assert_eq!(rig.step(&w), ["state CLM-1 Done"]);
+    }
+
+    #[test]
+    fn the_pass_is_refused_when_filed_tasks_are_not_looked_for_in_the_intake_state() {
+        let (rig, w) = (Rig::new(), World::with("CLM-1", "Build a bus map."));
+        w.looks_in_triage_only.set(true);
+        let report = rig.pass(&w);
+        assert!(matches!(report.errors.as_slice(), [e] if e.starts_with("the feature pass is refused") && e.contains("Todo")), "{report:?}");
+        assert!(w.take_writes().is_empty());
     }
 }

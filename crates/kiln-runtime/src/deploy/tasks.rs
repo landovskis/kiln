@@ -259,6 +259,9 @@ mod tests {
         }
     }
     impl kiln_core::tracker::WorkItemCreator for Rec {
+        fn looks_in(&self, _: &str) -> bool {
+            true
+        }
         fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
             unreachable!()
         }

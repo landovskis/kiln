@@ -17,6 +17,7 @@ use kiln_core::facts::IssueKey;
 use kiln_core::place::{Loop, Place};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use crate::feature::failures::FailedSteps;
 use crate::merge::bisect::BisectState;
 use crate::shadow::status::loop_name;
 
@@ -268,6 +269,14 @@ impl Store {
             CREATE TABLE IF NOT EXISTS ports (
                 issue TEXT PRIMARY KEY,
                 port INTEGER NOT NULL UNIQUE
+            );
+            -- The steps in a row that failed on a feature item, since the person's move that began its stay (null when none
+            -- did), and why the newest one failed: one line, redacted and cut.
+            CREATE TABLE IF NOT EXISTS feature_failures (
+                item TEXT PRIMARY KEY,
+                count INTEGER NOT NULL,
+                since INTEGER,
+                cause TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS implement_rounds (
                 issue TEXT NOT NULL,
@@ -838,6 +847,25 @@ impl Store {
     /// Sets the issue's count of `kind` back to 0.
     pub fn reset_round(&self, issue: &str, kind: &str) -> Result<(), StoreError> {
         self.db.execute("DELETE FROM implement_rounds WHERE issue = ?1 AND kind = ?2", params![issue, kind])?;
+        Ok(())
+    }
+
+    /// The failed steps in a row of the feature item, if any.
+    pub fn feature_failures(&self, item: &str) -> Result<Option<FailedSteps>, StoreError> {
+        let row = |r: &rusqlite::Row<'_>| Ok(FailedSteps { count: r.get(0)?, since: r.get(1)?, cause: r.get(2)? });
+        Ok(self.db.query_row("SELECT count, since, cause FROM feature_failures WHERE item = ?1", params![item], row).optional()?)
+    }
+
+    pub fn set_feature_failures(&self, item: &str, failed: &FailedSteps) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO feature_failures (item, count, since, cause) VALUES (?1, ?2, ?3, ?4)",
+            params![item, failed.count, failed.since, failed.cause],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_feature_failures(&self, item: &str) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM feature_failures WHERE item = ?1", params![item])?;
         Ok(())
     }
 }

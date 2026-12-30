@@ -1,8 +1,10 @@
 //! The feature loop: the stations that ask a requester's questions, write and review the PRD and the specification, and split
 //! the approved specification into tasks. All three read only and keep nothing: what a station answers is a JSON object
-//! checked in `answers`, and the pass (`pass`, its rules in `rules`, its record texts in `text`) writes it into the tracker.
+//! checked in `answers`, and the pass (`pass`, its rules in `rules`, its record texts in `text`, its count of failed steps in
+//! `failures`) writes it into the tracker.
 
 pub(crate) mod answers;
+pub(crate) mod failures;
 pub(crate) mod pass;
 pub(crate) mod rules;
 pub(crate) mod text;
