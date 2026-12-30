@@ -1,10 +1,10 @@
 # Kiln: software design
 
-- **Status:** describes Kiln as built on 2026-12-18. It is a record of the design, not a proposal. Changes to the design
+- **Status:** describes Kiln as built on 2026-12-18, with stage 1 of the delivery line (2026-12-28) added. It is a record of the design, not a proposal. Changes to the design
   go in a note of their own under `docs/superpowers/specs/`, and this document is updated once they are built.
 - **Owner:** the factory's owner.
 - **Created:** 2026-12-18.
-- **Where it lives:** `docs/design.md` in the Kiln repository. The operator's guide is `docs/coordinator.md`.
+- **Where it lives:** `docs/design.md` in the Kiln repository. The operator's guide is under [`docs/guide/`](guide/running.md).
 
 This document describes Kiln without tying it to one tracker, one code host or one product. It says **the tracker** for the system
 that holds the work, a **work item** for one unit of work in it (an issue, a ticket, a story), **the code host** for
@@ -42,17 +42,18 @@ running the gates, pushing, opening PRs, merging, watching deploys, and posting 
 
 Kiln was built in phases, each one switched on separately:
 
-1. **Shadow mode.** Kiln read what the factory reads and printed where it thought every work item was (`kiln-runtime shadow once`).
-   `shadow compare` checked that against the skills' own status table. Kiln wrote nothing outside its own database.
-2. **Read-only stations.** `kiln-runtime station run triage` and `kiln-runtime triage compare` ran a station in a sandbox and compared
-   its verdict with the skill's.
+1. **Shadow mode.** Kiln read what the factory reads and printed where it thought every work item was.
+   Its answers were compared with the skills' own status table. Kiln wrote nothing outside its own database.
+2. **Read-only stations.** Commands (since removed) ran the triage station in a sandbox and compared its
+   verdict with the skill's.
 3. **The loops, one at a time.** Deploy, intake, plan, merge, implement and ideate, each behind its own `enabled` switch, each
-   first run with `--dry-run` and then watched for one pass.
-4. **The daemon and the workbench.** One long-running process with webhooks, and a read-only web view of what Kiln has stored.
+   first run as a dry run and then watched for one pass.
+4. **The daemon and the workbench.** One long-running process with webhooks, and a web view of what Kiln has stored, which writes only which projects are
+   paused (`project_pauses`).
 
 ### Related documents
 
-- `docs/coordinator.md`: how to set up, run and watch every command; exit codes; what is still unproven.
+- [The operator's guide](guide/running.md): how to run and watch the daemon; exit codes; what is still unproven.
 - `docs/superpowers/specs/2026-12-17-tasks-gates-guards-design.md`: the model of flows, phases, loops, tasks, gates and
   guards, with its diagrams in the folder of the same name. Status: approved, partly built.
 - `docs/superpowers/specs/2026-12-18-gui-around-the-model-design.md`: the workbench's pipeline, work item and run pages.
@@ -62,8 +63,8 @@ Kiln was built in phases, each one switched on separately:
 ## Goals
 
 - **The line moves with no session open.** Once a loop is switched on, work items go from ready to deployed with no person
-  and no model deciding what happens next. A person is needed only where the factory already needs one: approving a PR
-  and answering a hand-back.
+  and no model deciding what happens next. A person is needed only where the factory needs one: approving a plan,
+  approving a PR and answering a hand-back.
 - **No model decides whether something is done.** Every "done" is a gate: a read of a record, a PR's state or a branch,
   or a fixed program such as `gate.py green`. A station's judgement (a review, an acceptance) is posted as a record, and
   a gate reads that record.
@@ -74,8 +75,8 @@ Kiln was built in phases, each one switched on separately:
 - **Kiln and the skills are interchangeable.** Kiln posts the same `**Factory · …**` records the skills post, in the same
   shapes. A loop can be handed back to its skill (or taken from it) between two passes, and the other loops read its
   records unchanged.
-- **Every pass is recorded.** What each pass decided and why goes into Kiln's database, where the workbench and
-  `kiln-runtime daemon status` read it.
+- **Every pass is recorded.** What each pass decided and why goes into Kiln's database, where the workbench
+  reads it.
 
 ## Non-goals
 
@@ -86,7 +87,9 @@ Kiln was built in phases, each one switched on separately:
 - **A hosted service.** Kiln runs on one machine the owner controls (launchd on a Mac is the documented setup). There is
   no multi-user mode, no remote API and no authentication other than the workbench's token for hidden tests.
 - **Working on several machines at once.** Every lock is a file beside the database.
-- **Writing from the workbench.** The workbench reads; it never writes to the database, the tracker, the code host or git.
+- **Writing from the workbench**, except pauses. The workbench writes whether a project is paused (`project_pauses`) and
+  nothing else: nothing more in the database, and nothing to the tracker, the code host or git. That request takes no
+  token; its `Host` and `Origin` checks stop web pages, not programs on the machine.
 
 ## Scenarios
 
@@ -103,7 +106,7 @@ Kiln was built in phases, each one switched on separately:
    made twice.
 4. **A batch cannot be merged.** The last deploy is still running, or a check fails. The merge loop records a **stop**,
    which says what step stopped, why, and what state was left. Every later pass reads and records but merges nothing
-   until the person fixes the state and runs `kiln-runtime merge clear`.
+   until the person fixes the state and closes the stop in Kiln's database ([Clearing a stop](guide/loops/merge.md#clearing-a-stop)).
 5. **The owner wants to know where things stand.** They open `kiln-workbench`. It shows each project's pipeline, each work item's
    phase and loop runs, each run's gate and guard checks, and the daemon's health.
 
@@ -116,9 +119,9 @@ The workspace has four crates:
 | Crate | Role |
 | --- | --- |
 | `kiln-core` | What any loop is built from: the runner of tasks, gates and guards and the run types; the `Tracker`, `CodeHost`, `Sandbox` and `Provider` interfaces; and what every loop shares, such as where a work item is (`place`), its records and whose records count. No I/O. |
-| `kiln-runtime` | The `kiln-runtime` command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops and each loop's rules, the store. |
+| `kiln-runtime` | The `kiln-runtime` daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops and each loop's rules, the store. |
 | `kiln-api` | The types the workbench's server and page share, and the store's tables, which the coordinator and the workbench both use. |
-| `kiln-workbench` | The `kiln-workbench` command: a read-only HTTP API over Kiln's SQLite file, and the Leptos front end, compiled to WebAssembly, that it serves. |
+| `kiln-workbench` | The `kiln-workbench` command: an HTTP API over Kiln's SQLite file (read-only but for project pauses), and the Leptos front end, compiled to WebAssembly, that it serves. |
 
 `crates/kiln-runtime/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `daemon`, `shadow`), with
 the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`). A loop's rules, the pure
@@ -130,9 +133,13 @@ parts, so each loop asks for the part it uses and its tests fake only that:
 
 - to read: `WorkItemSource` (a team's work items for placement), `QueueSource` (the queue's candidates and working work items),
   `WorkItemReader` (one work item's text for a station), `TeamLister` (every work item of a team, for ideate), `ProjectLister`
-  (a team's projects) and `TeamStates` (whether a team has a state);
-- to write: `WorkItemWriter` (comments, states, labels), `WorkItemCreator` (a bug filed while building) and `ProposalWriter`
-  (an ideate proposal).
+  (a team's projects), `TeamStates` (whether a team has a state), `WorkItemHistory` (every state and label change of one
+  work item, each with its actor and time, complete or an error: plan approval, label release, reminders and `metrics` read
+  who and when from it and nothing else), `TeamFactsLister` (a team's work items with their dates and relations, for
+  `metrics`) and `OwnIdentity` (who the tracker's key is, so that Kiln's own moves never count as a person's);
+- to write: `WorkItemWriter` (comments, states, labels), `WorkItemCreator` (a bug filed while building, and a deploy's fix
+  work item), `ProposalWriter` (an ideate proposal) and `Notifier` (assign a work item to a person and mention them in a
+  comment; apart from `WorkItemWriter`, so a loop asks only for what it uses).
 
 A type that implements every part is a `Tracker`. A test holds that the Linear client is one. Kiln needs the tracker
 to offer:
@@ -185,34 +192,51 @@ Where a work item is follows from its tracker state, its labels, its `**Factory 
 The pure function `kiln_core::place` computes it. Kiln keeps no state of its own that would change a placement: deleting
 the database changes where no work item is placed.
 
+**The board follows a hybrid model.** The PRD's twenty-odd states are not all tracker statuses. A real status exists only
+where a person acts: the intake state (To triage), `Plan Review` (`linear.states.planReview`), `In Review` (the pull request
+waits for a person's approval), `Handed Back` (`linear.states.handedBack`), and Done and Cancelled. Every other state
+(Planning, Plan approved, In progress, Reviewing, In review by the agents, Integrate, Deploy) is a **place** that `place`
+derives from the records, the worktree and the pull request, while the tracker shows the working state; Deploy failed is
+the `deployFailed` label. Needs revision is not a status: a triage finding is a hand-back with the reason `triage`. The wait
+labels stay an authority beside the `Handed Back` status, so a hand-back made before the status existed still waits, and the
+status is for the board. `docs/diagrams/states.puml` and `tracker-states.puml` mark which is which. Both new statuses are
+optional: without one the feature is off and the line behaves as before.
+
 How far this is built: the runner and the run types are built. The deploy loop's writes are tasks. The other loops still
 run as passes with named steps, and they move onto the runner one at a time (see Timeline).
 
 ### The loops
 
-| Loop | Command | What a live pass does |
-| --- | --- | --- |
-| Intake | `kiln-runtime intake once` | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage station and posts its record, labels and state move; a feasible work item waits in the working state for the plan loop. |
-| Plan | `kiln-runtime plan once` | Plans the work items intake left feasible: runs the planner station, checks the plan (the faults gate for the tests flow) and posts it, or hands the work item back. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
-| Build (implement) | `kiln-runtime implement once` | Runs the docs, tests and code flows: worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
-| Merge | `kiln-runtime merge once` | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. No model is involved. |
-| Deploy | `kiln-runtime deploy once --apply` | Waits for each batch's deploy, probes the repository's `site`, posts `deployed` and closes the work items, or hands them back if the deploy failed. |
-| Ideate | `kiln-runtime ideate once` | A read-only station proposes new work items, which Kiln files in the tracker's proposal state. No other loop reads that state. |
+| Loop | What a live pass does |
+| --- | --- |
+| Intake | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage station and posts its record, labels and state move; a feasible work item waits in the working state for the plan loop. A triage finding is a hand-back with the reason `triage`, and with `Handed Back` configured the work item moves there. |
+| Plan | Plans the work items intake left feasible: runs the planner station, checks the plan (the faults gate for the tests flow) and posts it, or hands the work item back. A plan posted at or after `[plan] require_approval_from` moves the work item to `Plan Review` and tells the person. Its sweep also releases the wait labels of a work item a person moved out of `Handed Back`, and sends the reminders. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
+| Build (implement) | Runs the docs, tests and code flows: checks a new plan's approval before the worktree is made, then worktree, test-writer or writer, gates, implementer, review, evidence, the walkthrough, PR, merge station, product owner; moves the work item to `In Review` only with a walkthrough at the PR's head, and tells the person. A hand-back moves the work item to `Handed Back`. |
+| Merge | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. A red batch is bisected into smaller batches within `[merge] bisect_max_runs`: only the culprit is handed back, and no stop is recorded when one is found. No model is involved. |
+| Deploy | Waits for each batch's deploy (`[deploy] timeout_minutes`), probes the repository's `site`, posts `deployed` and closes the work items. When the deploy failed it hands them back and files one Urgent fix work item in the intake state, related to the batch and named in a `deploy-fix` record on each; when the fix is Done it closes the batch (`[deploy] file_fix`). |
+| Ideate | A read-only station proposes new work items, which Kiln files in the tracker's proposal state. No other loop reads that state. |
 
-The tracker's states (ready, triage, backlog, review, done, proposal) are named in the served repository's factory
-settings, not in Kiln.
+Two commands run beside the daemon, by hand:
+
+| Command | What it does |
+| --- | --- |
+| `kiln-runtime notify once` | Reminds the person a work item has waited for in `Plan Review`, `In Review` or `Handed Back`. The plan loop's sweep does the same. |
+| `kiln-runtime metrics` | Read-only: lead time, human wait, change failure and hand-backs per month from the tracker's history, stored in `metrics_months` for the workbench's overview card. No loop, lock or switch. |
+
+The tracker's states (ready, triage, backlog, review, done, proposal, and the optional `planReview` and `handedBack`) are named
+in the served repository's factory settings, not in Kiln. The `[budget]` cap is read before every station starts: a work item at
+its token cap is handed back with the reason `budget`.
 
 Every loop has the same safety rails:
 
 - It refuses to run unless its section of `kiln.toml` says `enabled = true`.
-- `--dry-run` writes nothing, takes no lock and runs no station.
+- A dry run (`--dry-run`) writes nothing, takes no lock and runs no station.
 - A lock file beside the database (for example `merge.lock`) keeps two passes of the same loop apart.
 - Every live pass writes a row to a pass table.
-- The exit codes are the same for every loop: 0 finished, 1 error or stop, 2 refused, 130 interrupted.
 
 ### The daemon
 
-`kiln-runtime daemon` is one process with three parts:
+`kiln-runtime` is one process with three parts:
 
 - A **queue of wake-ups**.
 - A **sweep** that runs every enabled loop on a timer (every 600 s by default).
@@ -227,7 +251,8 @@ follows:
 - SIGTERM lets a running pass finish for `grace_secs`, then interrupts it.
 
 After a live loop run, the daemon records where every work item is (a shadow pass), at most every five minutes for each
-repository. This is how the workbench keeps up with the loops.
+repository. This is how the workbench keeps up with the loops, and how a project Kiln has not seen gets its row in
+`project_pauses`, from `kiln.toml`.
 
 ### Storage
 
@@ -237,16 +262,26 @@ Kiln stores everything in one SQLite file at `db_path`. The tables are:
 | --- | --- |
 | Decisions and placement | `decisions`, `steps`, `ports` |
 | Passes | `intake_passes`, `plan_passes`, `implement_passes`, `merge_passes`, `ideate_passes` |
-| Loop state | `merge_batches`, `merge_stops`, `deploy_actions`, `implement_marks`, `implement_rounds` |
+| Loop state | `merge_batches`, `merge_stops`, `merge_bisects`, `merge_bisected`, `deploy_actions`, `implement_marks`, `implement_rounds` |
+| Measures | `metrics_months` |
 | Stations | `station_runs`, `station_attempts` |
 | Runs | `loop_runs`, `task_runs`, `task_rounds`, `gate_runs`, `guard_runs` |
 | Daemon | `wakeups`, `deliveries`, `daemon_loops`, `hook_sources`, `daemon_meta` |
 
-A missing table reads as empty, so the workbench and `daemon status` work on an older database.
+A missing table reads as empty, so the workbench works on an older database.
+
+- `merge_bisects` holds one row per repository: the search for the work item that breaks CI (the batch it came from, the
+  halves, the runs spent). `merge_bisected` lists the integration PRs a search closed on purpose, so that the recovery of a lost
+  red report leaves them alone. Unlike the other batch rows, a search is **not** rebuilt from the records if the database is
+  lost: it is dropped, and a red batch is handed back whole.
+- `metrics_months` holds one row per repository and month: the figures of the last `kiln-runtime metrics` run as JSON.
+  The workbench opens the database read-only and never reaches the tracker, so its card reads this table.
+- The credential proxy keeps a **cumulative token total per work item** in its usage file (not in the database), and answers
+  it on its admin API (`GET /work-items/{id}/usage`). Kiln reads it before each station when `[budget]` is set.
 
 The store uses SQLite's default rollback journal, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, instead
 of WAL. This is a deliberate departure from the original design: a read-only open of a WAL database needs the `-wal` and
-`-shm` files and cannot create them, and both `daemon status` and the workbench open the file read-only.
+`-shm` files and cannot create them, and the workbench opens the file read-only.
 
 ### Diagrams
 
@@ -259,19 +294,31 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
 
 ## Interfaces
 
-- **Command line.** `kiln-runtime shadow once|compare`, `kiln-runtime station run triage`, `kiln-runtime triage compare`,
-  `kiln-runtime intake|plan|implement|merge|deploy|ideate once`, `kiln-runtime merge clear`, and `kiln-runtime daemon [check|status]`. The verdicts and
-  reports go to stdout; progress and reasons go to stderr. Each command's exit codes are listed in `docs/coordinator.md`.
+- **Command line.** `kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]` starts the daemon. The only
+  commands are `kiln-runtime notify once` and `kiln-runtime metrics`. Reports go to stdout; progress and reasons go to
+  stderr. The exit codes are listed in [the command line reference](reference/cli.md).
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
-  loop switches, `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. The `config.json` of each served repository's
+  loop switches, `[runner]`, `[daemon]`, `[hooks]` and the workbench's `[workbench]`. `[daemon]`, `[hooks]`, `[ideate]`,
+  `[sandbox]`, `[runner.stations.*]`, `[plan]`, `[merge]`, `[deploy]`, `[notify]` and `[budget]` refuse a key they do not
+  know; an unknown top-level key or table is ignored, as is an unknown key in the other sections. `[workbench]` is checked
+  only by `kiln-workbench`, which refuses a key it does not know there. Stage 1 added `[plan] require_approval_from`,
+  `[merge] bisect_max_runs` (0 turns the bisect off), `[deploy] timeout_minutes` and `file_fix` (false turns the fix off),
+  `[notify]` (`owner`, a person per gate, `escalate_after_hours`, `escalate_max_reminders`) and `[budget]
+  max_tokens_per_work_item`; and, in the factory's `config.json`, `linear.states.planReview`, `linear.states.handedBack` and
+  `linear.labels.bug`. A configured state the team lacks refuses the loop's pass. The `config.json` of each served repository's
   `factory_dir` holds the factory's own settings (the tracker's team and states, rounds, the code host's repository and branches),
   and Kiln reads it from there, never from a checkout.
 - **Records.** Kiln writes and reads `**Factory · …**` comments on work items, in the skills' shapes. These comments are the
-  contract between Kiln, the skills and the person.
+  contract between Kiln, the skills and the person. Stage 1 added: `**Factory · walkthrough** \`<sha>\`` (the walkthrough is on
+  the PR at that head), `**Factory · reminder** (<state>)` (a person was reminded), `**Factory · deploy-fix** <identifier>` (the
+  Urgent fix filed for a failed deploy), `**Factory · handed back** (<station>)` with the reason on the first line of its
+  text (the reason `budget` is a spent cap, `no person configured` a missing `[notify]` person), and
+  `**Factory · deployed** <run> (with the fix <identifier>)` for a batch closed by its fix. The skills ignore the ones they
+  do not know.
 - **Webhooks.** One route for the code host and one for the tracker answer, and each delivery's signature is checked against
   its source's secret.
-- **Workbench.** `kiln-workbench` (config: `deploy/kiln-workbench.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
-  the pipeline, a work item, a run (`#/run/<id>`) and health.
+- **Workbench.** `kiln-workbench` (config: the `[workbench]` table of `deploy/kiln.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
+  the pipeline, a work item, a run (`#/run/<id>`), the projects (`#/projects`, to pause and resume them) and health.
 
 ## Dependencies
 
@@ -286,7 +333,7 @@ These are the things that are hard to change:
 | **`claude -p`** | Running each station. It reaches the provider through the proxy, which adds the API key. |
 | **SonarCloud** | The merge station reads its findings for the PR's head. |
 | **launchd and Cloudflare Tunnel** | Keeping the daemon running, and reaching the webhook receiver. |
-| **Crates** | `rusqlite` (bundled SQLite), `ureq` (HTTPS), `tiny_http` (webhook receiver and workbench server), `toml`, `serde_json`, Leptos 0.8 (the workbench). |
+| **Crates** | `rusqlite` (bundled SQLite), `ureq` (HTTPS), `httparse` (the webhook receiver, the proxy and the workbench's server), `toml`, `serde_json`, Leptos 0.8 (the workbench). |
 
 ### Today's tracker, code host and product
 
@@ -331,8 +378,10 @@ a station outputs, is untrusted.
   picture or an archive. A key that cannot be read for this fails the run.
 - **What runs on the host is merged code.** Pre-implement hooks are read from the main checkout, never from a worktree.
 - **Writes have separate identities.**
-  - The tracker: shadow mode and the station and triage commands need only a read-only key. The loops that post
+  - The tracker: a dry run needs only a read-only key. The loops that post
     records, labels and state moves need a key with write access, in the same key file.
+  - The tracker's key must belong to a dedicated Kiln user: Linear's history does not tell Kiln's own moves from a person's,
+    and Kiln never counts its own user as an approver. Only a person in `allowed_authors` approves a plan.
   - Pushes are made as the factory's own identity on the code host.
   - The merge is made as the person, with `--match-head-commit`, and only while `origin/main` is where the batch started.
   - A comment counts as a person's only if its author is in `allowed_authors`.
@@ -340,8 +389,8 @@ a station outputs, is untrusted.
   `[sandbox]`'s, and its `state_dir`, are also refused in a folder that sandboxes mount: the main checkout, the worktrees, the
   source repository and the tiles. No secret, address or payload is ever written to the log.
 - **Webhooks.** The receiver binds to loopback only. Each delivery's signature is checked against its source's secret.
-- **The workbench.** It binds to loopback only, checks the `Host` and `Origin` headers, answers GET requests only, and answers
-  with text only. The details of hidden tests are behind a separate bearer token, which the page keeps only in memory.
+- **The workbench.** It binds to loopback only, checks the `Host` and `Origin` headers, accepts no write but a project's pause
+  (`POST`), and answers with text only. The details of hidden tests are behind a separate bearer token, which the page keeps only in memory.
   A `bind` key in its configuration is refused.
 - **TLS.** Kiln's HTTPS clients trust the Mozilla roots. If `SSL_CERT_FILE` names a PEM bundle, its certificates replace
   that list, for use behind a proxy that re-signs HTTPS.
@@ -372,9 +421,9 @@ writes files with mode 0600) to compare real payloads with the fixtures. The dat
 - A webhook source counts as **silent** when it has delivered nothing for `silent_secs` (1800 by default) while a sweep
   found work. The code host's silence is logged as a warning, once per window. The tracker's is logged only as `info`, because
   a tracker may not send events for the factory's own changes.
-- `kiln-runtime daemon status` and the workbench's health page read the daemon's records: when it started, each loop's last run and
+- The workbench's health page reads the daemon's records: when it started, each loop's last run and
   sweep, the queue, back-offs, and when each webhook source was last heard.
-- Nothing sends alerts. The operator reads the workbench, `daemon status` or the log.
+- Nothing sends alerts. The operator reads the workbench or the log.
 
 ## Constraints and service levels
 
@@ -394,13 +443,13 @@ note, and each step is its own PR with its own tests:
 1. The remaining loops move onto the runner: build (one flow at a time), then merge, intake and ideate.
 2. Flow pipelines replace `LoopKind`. The daemon's keys become phases.
 3. The optional plan phase: a flow may leave the phase out. (Planning has already left the intake loop for a loop of its
-   own: `kiln-runtime plan once`, `[plan] enabled`, `plan.lock`; and the workbench's pipeline has its Plan column.)
+   own: `[plan] enabled`, `plan.lock`; and the workbench's pipeline has its Plan column.)
 4. One merge batch per flow.
 5. Blockers: merge and deploy wait for a work item's blockers, and a cancelled blocker hands the work item back.
 6. Products and repositories worked in parallel.
 7. The CI flow, once the served repository's triage can name it.
 
-Every loop's first live pass is a milestone of its own: `--dry-run`, then one pass with `--max 1`, watched.
+Every loop's first live pass is a milestone of its own: a dry run, then one watched pass.
 
 ## Open issues
 
@@ -421,9 +470,25 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
 - **A second product.** The host checks and `provision.sh` assume today's product's toolchain, and the deploy probe has
   a built-in default site. *Options:* name the host tools and the provisioning script in the served repository's factory
   settings, and make `site` required. *Next step:* the same decision as above.
+- **A failed Deploy job leaves `main` red.** The merge loop refuses to merge on a red newest Postsubmit run, so the fix for a
+  failed deploy cannot merge without a hand step (merge it by hand, or re-run the workflow if the failure was transient).
+  *Options:* accept a red newest run only if its head sha is the failed batch's merge sha, every merged undeployed work
+  item has a `deploy-fix` record naming an open fix, and the dispatch holds only that fix's PR; or keep the hand step.
+  *Next step:* decide after the first real failed deploy.
+- **No re-plan path in stage 1.** Moving a work item from `Plan Review` back to the intake state returns the same plan to
+  `Plan Review`. A person edits the issue or hands it back. *Next step:* stage 2, with the approved specification.
+- **A fix moved to another team is not detected.** A fix work item that is Cancelled or deleted leaves its batch for a
+  person, and the pass says so; one moved to another team is not told from one that is still open.
+- **Change failure is over deployed batches.** A batch is a merge sha; its figures are read from its work items'
+  `merged`, `deployed`, `handed back (deploy)` and `deploy-fix` records, so `metrics` reads the comments of every Done work
+  item, about as many requests again as its histories. *Next step:* measure the cost on the first live run.
+- **Settings checks.** `[intake]` and `[implement]` keys are still not checked for unknown names, unlike `[merge]`, `[deploy]`,
+  `[plan]`, `[notify]` and `[budget]`. A `[notify]` email is resolved on first use, not when the settings are checked.
 - **Unproven against the real world.** Many adapters have only run through fakes: real webhook payload shapes,
   the bundle import from a real sandbox, Claude through the proxy with the real key, Chromium in an offline sandbox, the code host's command-line client reaching the keychain under
-  launchd, the merge loop's Resume path, and `capture-app.sh`. `docs/coordinator.md` lists each one under "Unproven".
+  launchd, the merge loop's Resume path, and `capture-app.sh`; and the stage 1 Linear reads and writes (the issue history,
+  mentions, user lookup by email, assignment, a priority on creation, the viewer, the metrics query and Linear's rate-limit
+  answer). The operator's guide lists each one under "Unproven".
   *Next step:* a watched first live pass of each loop.
 - **The product owner in the sandbox.** The served repository's `product-owner.md` still describes running on the host
   (Docker, a local server), so the product owner may answer `cannot-judge` until that section is adapted. *Next step:* a

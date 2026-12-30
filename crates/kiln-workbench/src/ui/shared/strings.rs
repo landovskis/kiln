@@ -13,6 +13,11 @@ impl Text {
     pub fn fill(&self, name: &str, value: &str) -> String {
         self.en.replace(&format!("{{{name}}}"), value)
     }
+
+    /// The English text with every `{name}` of `values` replaced.
+    pub fn fill_all(&self, values: &[(&str, &str)]) -> String {
+        values.iter().fold(self.en.to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
+    }
 }
 
 /// The form of a counted string for `count`, each language by its own rule: English takes `one` for 1 only, French for
@@ -66,6 +71,35 @@ catalogue! {
     STATE_LOGIN_ERROR = "state_login_error": "login error", "erreur de connexion";
     STATE_FAILED = "state_failed": "failed", "\u{e9}chou\u{e9}e";
     STATE_NO_RESULT = "state_no_result": "no result", "aucun r\u{e9}sultat";
+    DELIVERY = "delivery": "Delivery", "Livraison";
+    NOTHING_MEASURED = "nothing_measured": "No figures yet. Run kiln-runtime metrics to measure the line.", "Aucun chiffre pour l\u{2019}instant. Lancez kiln-runtime metrics pour mesurer la cha\u{ee}ne.";
+    READING_METRICS = "reading_metrics": "Waiting for the first reading of the delivery figures.", "En attente du premier relev\u{e9} des chiffres de livraison.";
+    METRICS_REQUEST = "metrics_request": "{count} request", "{count} demande";
+    METRICS_REQUESTS = "metrics_requests": "{count} requests", "{count} demandes";
+    METRICS_LEAD = "metrics_lead": "Lead time: median {median}, 90th percentile {p90}", "D\u{e9}lai de livraison\u{a0}: m\u{e9}diane {median}, 90e centile {p90}";
+    METRICS_WAIT = "metrics_wait": "Waiting for a person: {share} of lead time", "Attente d\u{2019}une personne\u{a0}: {share} du d\u{e9}lai de livraison";
+    METRICS_FAILURE = "metrics_failure": "Changes that failed: {share} of {count} deployed batches", "Changements en \u{e9}chec\u{a0}: {share} des {count} lots d\u{e9}ploy\u{e9}s";
+    METRICS_FAILURE_ONE = "metrics_failure_one": "Changes that failed: {share} of 1 deployed batch", "Changements en \u{e9}chec\u{a0}: {share} du lot d\u{e9}ploy\u{e9}";
+    METRICS_NO_BATCH = "metrics_no_batch": "Changes that failed: no deployed batch", "Changements en \u{e9}chec\u{a0}: aucun lot d\u{e9}ploy\u{e9}";
+    METRICS_KINDS = "metrics_kinds": "Waiting time measured on {built} requests of the built line and {past} of past work", "Temps d\u{2019}attente mesur\u{e9} sur {built} demandes de la cha\u{ee}ne actuelle et {past} du travail pass\u{e9}";
+    METRICS_HAND_BACK = "metrics_hand_back": "{count} hand-back", "{count} renvoi";
+    METRICS_HAND_BACKS = "metrics_hand_backs": "{count} hand-backs", "{count} renvois";
+    METRICS_REASON = "metrics_reason": "{count} x {reason}", "{count} x {reason}";
+    METRICS_LEFT_OUT_ONE = "metrics_left_out_one": "{count} work item left out: its history could not be read.", "{count} ticket \u{e9}cart\u{e9}\u{a0}: son historique n\u{2019}a pas pu \u{ea}tre lu.";
+    METRICS_LEFT_OUT = "metrics_left_out": "{count} work items left out: their history could not be read.", "{count} tickets \u{e9}cart\u{e9}s\u{a0}: leur historique n\u{2019}a pas pu \u{ea}tre lu.";
+    PROJECTS = "projects": "Projects", "Projets";
+    CHANGES_APPLY = "changes_apply": "A change applies from the next pass.", "Un changement s\u{2019}applique \u{e0} partir du prochain passage.";
+    READING_PROJECTS = "reading_projects": "Waiting for the first reading from the line.", "En attente du premier relev\u{e9} de la cha\u{ee}ne.";
+    NO_PROJECTS = "no_projects": "No projects are recorded yet.", "Aucun projet n\u{2019}est encore enregistr\u{e9}.";
+    PROJECT_RUNNING = "project_running": "Running", "Actif";
+    PROJECT_PAUSED = "project_paused": "Paused", "En pause";
+    PAUSE = "pause": "Pause", "Suspendre";
+    RESUME = "resume": "Resume", "Reprendre";
+    ACTION_NAMED = "action_named": "{action} {name}", "{action} {name}";
+    CONFIRM_RESUME = "confirm_resume": "Resume {name}? Kiln may start work on it, which spends API credit.", "Reprendre {name}\u{a0}? Kiln pourrait commencer \u{e0} y travailler, ce qui consomme du cr\u{e9}dit d\u{2019}API.";
+    CHANGE_BUSY = "change_busy": "The store is busy. Nothing changed; try again.", "La base de donn\u{e9}es est occup\u{e9}e. Rien n\u{2019}a chang\u{e9}\u{a0}; r\u{e9}essayez.";
+    CHANGE_NOT_RECORDED = "change_not_recorded": "Nothing is recorded yet. Start a kiln-runtime daemon of this version (upgrade and restart an older one). It records the projects after its first live run of a loop.", "Rien n\u{2019}est encore enregistr\u{e9}. D\u{e9}marrez un d\u{e9}mon kiln-runtime de cette version (mettez \u{e0} jour et red\u{e9}marrez un d\u{e9}mon plus ancien). Il enregistre les projets apr\u{e8}s sa premi\u{e8}re ex\u{e9}cution r\u{e9}elle d\u{2019}une boucle.";
+    CHANGE_FAILED = "change_failed": "The change could not be saved.", "Le changement n\u{2019}a pas pu \u{ea}tre enregistr\u{e9}.";
 }
 
 #[cfg(test)]
@@ -116,6 +150,12 @@ mod tests {
         assert_eq!(form(0), both("0 earlier actions not shown", "0 action ant\u{e9}rieure non affich\u{e9}e"));
         assert_eq!(form(1), both("1 earlier action not shown", "1 action ant\u{e9}rieure non affich\u{e9}e"));
         assert_eq!(form(2), both("2 earlier actions not shown", "2 actions ant\u{e9}rieures non affich\u{e9}es"));
+    }
+
+    #[test]
+    fn filling_several_placeholders_replaces_each() {
+        let text = Text { en: "median {median}, p90 {p90}", fr: "mediane {median}, p90 {p90}" };
+        assert_eq!(text.fill_all(&[("median", "2 h"), ("p90", "1 d")]), "median 2 h, p90 1 d");
     }
 
     #[test]

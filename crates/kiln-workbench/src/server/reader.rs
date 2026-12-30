@@ -1,5 +1,6 @@
-//! Reads the coordinator's SQLite store without ever writing to it. Every call opens the file read-only, so a
-//! file that is not there yet is an empty state, and nothing here can create or change it.
+//! Reads the coordinator's SQLite store. Every call opens the file read-only, so a file that is not there yet is an
+//! empty state, and nothing here creates it or changes what was committed. The one exception to read-only: a killed
+//! writer's journal is rolled back, see `Reader::connect`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use kiln_api::store::{ATTEMPT_OUTCOME, NEWEST_ACTIONS};
 pub use kiln_api::{Owner, PlaceName, PrRef};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, ffi, params};
 
 /// How long a read waits for a writer's lock before it says the store is busy.
 const BUSY_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -174,6 +175,11 @@ fn missing_table(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(_, Some(m)) if m.contains("no such table"))
 }
 
+/// Reads the schema, the smallest read that notices a journal left to roll back.
+fn probe(db: &Connection) -> rusqlite::Result<()> {
+    db.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))
+}
+
 /// The repositories as one parameter, for `repo IN (SELECT value FROM json_each(?))`.
 pub(crate) fn repo_list(repos: &[String]) -> String {
     serde_json::to_string(repos).unwrap_or_default()
@@ -246,14 +252,33 @@ impl Reader {
         Reader { path: path.to_path_buf() }
     }
 
-    /// A read-only connection, or `None` when the file is not there.
+    /// The database's path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// A read-only connection, or `None` when the file is not there. Only when a writer died mid-commit is the file
+    /// first opened for writing, so that SQLite can roll that writer's journal back, which a read-only connection cannot.
     pub(crate) fn connect(&self) -> Result<Option<Connection>, ReadError> {
         if !self.path.exists() {
             return Ok(None);
         }
-        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(classify)?;
-        db.busy_timeout(BUSY_TIMEOUT).map_err(classify)?;
+        let db = self.open_with(OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(classify)?;
+        match probe(&db) {
+            Err(e) if e.sqlite_error().is_some_and(|e| e.extended_code == ffi::SQLITE_READONLY_ROLLBACK) => {
+                // Without `CREATE`: a file removed since the check above is an error, not a new empty database.
+                self.open_with(OpenFlags::SQLITE_OPEN_READ_WRITE).and_then(|writer| probe(&writer)).map_err(classify)?;
+            }
+            // Any other failure is the read's to report.
+            _ => {}
+        }
         Ok(Some(db))
+    }
+
+    fn open_with(&self, access: OpenFlags) -> rusqlite::Result<Connection> {
+        let db = Connection::open_with_flags(&self.path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(db)
     }
 
     /// Runs one read; a missing file or table gives `T::default()`.
@@ -340,6 +365,29 @@ impl Reader {
                 }
             }
             Ok(done)
+        })
+    }
+
+    /// The monthly figures `kiln-runtime metrics` stored for `repos`, oldest month first. A month two repositories have is
+    /// the one computed last; a row that does not read is skipped, as it cannot be told from one a newer build wrote.
+    pub fn metrics_months(&self, repos: &[String]) -> Result<Vec<kiln_api::MetricsRow>, ReadError> {
+        if repos.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read(|db| {
+            let mut stmt =
+                db.prepare("SELECT month, json FROM metrics_months WHERE repo IN (SELECT value FROM json_each(?1)) ORDER BY month, computed_at, repo")?;
+            let rows = stmt.query_map([repo_list(repos)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut months: Vec<kiln_api::MetricsRow> = Vec::new();
+            for row in rows {
+                let (month, json) = row?;
+                let Ok(figures) = serde_json::from_str::<kiln_api::MetricsRow>(&json) else { continue };
+                match months.last_mut().filter(|last| last.month == month) {
+                    Some(last) => *last = figures,
+                    None => months.push(figures),
+                }
+            }
+            Ok(months)
         })
     }
 
@@ -563,6 +611,56 @@ mod tests {
     use super::*;
     use crate::server::testdb::{self, TempDir};
 
+    fn metrics_row(month: &str, requests: u32) -> kiln_api::MetricsRow {
+        kiln_api::MetricsRow {
+            month: month.into(),
+            requests,
+            lead_median_s: 3600,
+            lead_p90_s: 7200,
+            human_wait_share: 0.5,
+            change_failure_rate: Some(0.25),
+            batches: 4,
+            failed_batches: 1,
+            built_line: 2,
+            past_work: 1,
+            hand_backs: 1,
+            hand_back_reasons: vec![("tests fail".into(), 1)],
+            left_out: 2,
+        }
+    }
+
+    fn store_month(db: &Connection, repo: &str, row: &kiln_api::MetricsRow, computed_at: i64) {
+        db.execute(
+            "INSERT INTO metrics_months (repo, month, json, computed_at) VALUES (?1, ?2, ?3, ?4)",
+            params![repo, row.month, serde_json::to_string(row).unwrap(), computed_at],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn metrics_months_reads_what_the_command_wrote() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        store_month(&db, "o/r", &metrics_row("2026-12", 4), 100);
+        store_month(&db, "o/r", &metrics_row("2026-11", 3), 100);
+        store_month(&db, "o/other", &metrics_row("2026-10", 9), 100);
+        // The same month from two repositories of the list: the newer computation is the one shown.
+        store_month(&db, "o/two", &metrics_row("2026-12", 5), 200);
+        db.execute("INSERT INTO metrics_months (repo, month, json, computed_at) VALUES ('o/r', '2026-09', 'not json', 1)", []).unwrap();
+        let repos = ["o/r".to_string(), "o/two".to_string()];
+        let got = Reader::open(&dir.db()).metrics_months(&repos).unwrap();
+        assert_eq!(got, [metrics_row("2026-11", 3), metrics_row("2026-12", 5)]);
+        assert_eq!(Reader::open(&dir.db()).metrics_months(&[]), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_missing_table_reads_as_empty() {
+        let dir = TempDir::new();
+        testdb::old(&dir.db());
+        assert_eq!(Reader::open(&dir.db()).metrics_months(&["o/r".to_string()]), Ok(vec![]));
+        assert_eq!(Reader::open(&dir.path().join("nothing").join("t.db")).metrics_months(&["o/r".to_string()]), Ok(vec![]));
+    }
+
     #[test]
     fn a_missing_file_reads_as_empty_and_is_not_created() {
         let dir = TempDir::new();
@@ -620,6 +718,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reader.latest_outcome(&repos(&["o/r"]), "CLM-1"), Ok(Some("failed".to_string())));
+    }
+
+    #[test]
+    fn a_killed_writers_journal_is_rolled_back_and_the_committed_rows_are_read() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        // Enough rows, each long, to fill far more pages than the writer below may cache.
+        for n in 0..2000 {
+            testdb::decision(&db, "o/r", &format!("CLM-{n:0>500}"), "Plan", "intake", 100);
+        }
+        // A writer that has spilled into the file but not committed; copying both files now is what a kill leaves.
+        db.execute_batch("PRAGMA cache_size = 10; PRAGMA cache_spill = 10; BEGIN IMMEDIATE; UPDATE decisions SET at = 200").unwrap();
+        let copy = dir.path().join("copy.db");
+        std::fs::copy(dir.db(), &copy).unwrap();
+        std::fs::copy(dir.path().join("t.db-journal"), dir.path().join("copy.db-journal")).unwrap();
+
+        // A file that may not be written cannot be rolled back, and is not read as it stands.
+        let writable = std::fs::metadata(&copy).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&copy, read_only).unwrap();
+        let refused = Reader::open(&copy).latest_decisions(&repos(&["o/r"]));
+        assert!(matches!(refused, Err(ReadError::Broken(_))), "{refused:?}");
+        std::fs::set_permissions(&copy, writable).unwrap();
+
+        let rows = Reader::open(&copy).latest_decisions(&repos(&["o/r"])).unwrap();
+        assert_eq!(rows.len(), 2000);
+        assert!(rows.iter().all(|r| r.at == 100), "the uncommitted change is not seen");
     }
 
     #[test]

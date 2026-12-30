@@ -14,6 +14,8 @@ pub enum Route {
         station: String,
         started_at: i64,
     },
+    /// Every project, to pause and resume.
+    Projects,
     Health,
 }
 
@@ -30,6 +32,7 @@ impl Route {
         match segments.as_slice() {
             ["overview"] => Route::Overview,
             ["health"] => Route::Health,
+            ["projects"] => Route::Projects,
             // `line` is the page's old name: its links still open the pipeline.
             ["pipeline"] | ["line"] => Route::Pipeline(String::new()),
             ["pipeline", name] | ["line", name] => named(name).map_or(Route::Overview, Route::Pipeline),
@@ -48,6 +51,7 @@ impl Route {
         match self {
             Route::Overview => "#/overview".to_string(),
             Route::Health => "#/health".to_string(),
+            Route::Projects => "#/projects".to_string(),
             Route::Pipeline(name) if name.is_empty() => "#/pipeline".to_string(),
             Route::Pipeline(name) => format!("#/pipeline/{}", encode(name)),
             Route::Run(id) => format!("#/run/{id}"),
@@ -104,6 +108,7 @@ mod tests {
             Route::Issue("CLM-904".into()),
             Route::Run(12),
             Route::Health,
+            Route::Projects,
             agent("CLM-904", "implement", 100),
         ]
     }
@@ -120,6 +125,12 @@ mod tests {
         assert_eq!(Route::parse("#/pipeline/street%20editor"), Route::Pipeline("street editor".into()));
         assert_eq!(Route::Pipeline("street editor".into()).href(), "#/pipeline/street%20editor");
         assert_eq!(Route::parse(&Route::Pipeline(String::new()).href()), Route::Pipeline(String::new()));
+    }
+
+    #[test]
+    fn the_projects_page_has_a_route() {
+        assert_eq!(Route::parse("#/projects"), Route::Projects);
+        assert_eq!(Route::Projects.href(), "#/projects");
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! The bits of HTTP/1.1 both proxy endpoints share: reading a request header within limits, and answering a refusal.
+//! The bits of HTTP/1.1 that both proxy endpoints and the daemon's webhook receiver (`daemon::receiver`, open to the
+//! internet) share: reading a request header within limits, and answering a refusal.
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -34,6 +35,11 @@ pub(crate) enum HeadError {
 
 /// Reads one request header into `buf`, all of it before `deadline`. Bytes read past the header stay in `buf`.
 pub(crate) fn read_head(stream: &mut TcpStream, buf: &mut Vec<u8>, deadline: Instant) -> Result<Head, HeadError> {
+    read_head_idle(stream, buf, Duration::MAX, deadline)
+}
+
+/// As [`read_head`], with no single read waiting longer than `idle`.
+pub(crate) fn read_head_idle(stream: &mut TcpStream, buf: &mut Vec<u8>, idle: Duration, deadline: Instant) -> Result<Head, HeadError> {
     let mut chunk = [0u8; 4096];
     loop {
         let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
@@ -53,7 +59,7 @@ pub(crate) fn read_head(stream: &mut TcpStream, buf: &mut Vec<u8>, deadline: Ins
             Err(_) => return Err(HeadError::Bad),
         }
         let Some(left) = remaining(deadline) else { return Err(HeadError::Gone) };
-        if stream.set_read_timeout(Some(left)).is_err() {
+        if stream.set_read_timeout(Some(idle.min(left))).is_err() {
             return Err(HeadError::Gone);
         }
         match stream.read(&mut chunk) {

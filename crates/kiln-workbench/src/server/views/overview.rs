@@ -30,13 +30,7 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         }
         attempts.iter().find(|a| a.issue == key).map(|a| format!("{} {}", a.station, a.outcome))
     };
-    // A product of several repositories has each project once per repository.
-    let mut listed: Vec<&crate::server::catalog::CatalogProject> = Vec::new();
-    for p in &catalog.projects {
-        if !listed.iter().any(|l| l.project_id == p.project_id) {
-            listed.push(p);
-        }
-    }
+    let listed = catalog.listed_projects();
     let mut projects: Vec<ProjectSummary> = listed
         .iter()
         .map(|p| ProjectSummary {
@@ -82,16 +76,20 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     check.splice(0..0, app.reader.open_merge_stops(&repos)?.iter().map(merge_stop_row));
     let no_action = no_action_rows(app, &catalog, &configured)?;
     let completed = completed(app, &catalog, &repos, &rows)?;
-    Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, check, no_action, completed, unlisted_issues })
+    let metrics = app.reader.metrics_months(&repos)?;
+    Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, check, no_action, completed, metrics, unlisted_issues })
 }
 
-/// The row for one of the merge loop's open stops. No page shows more of it, so it links nowhere and names the command.
+/// The row for one of the merge loop's open stops. No page shows more of it, so it links nowhere and says where the way to close it is.
 fn merge_stop_row(stop: &StopRow) -> AttentionRow {
     AttentionRow {
         key: None,
         title: if stop.repo.is_empty() { "Merging is stopped".into() } else { format!("Merging is stopped in {}", stop.repo) },
         detail: format!("Stopped at {}: {}", stop.step, stop.reason),
-        link: Link { label: "Put it right, then run: kiln-runtime merge clear --config <kiln.toml>".into(), href: String::new() },
+        link: Link {
+            label: r#"Put it right, then close the stop in Kiln's database (docs/guide/loops/merge.md, "Clearing a stop")"#.into(),
+            href: String::new(),
+        },
     }
 }
 
@@ -218,6 +216,34 @@ mod tests {
     }
 
     #[test]
+    fn the_overview_carries_the_metrics_rows() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        assert_eq!(body(&app(&dir)).metrics, vec![]);
+        let row = kiln_api::MetricsRow {
+            month: "2026-12".into(),
+            requests: 2,
+            lead_median_s: 100,
+            lead_p90_s: 200,
+            human_wait_share: 0.5,
+            change_failure_rate: Some(0.0),
+            batches: 0,
+            failed_batches: 0,
+            built_line: 2,
+            past_work: 1,
+            hand_backs: 1,
+            hand_back_reasons: vec![("tests fail".into(), 1)],
+            left_out: 0,
+        };
+        db.execute(
+            "INSERT INTO metrics_months (repo, month, json, computed_at) VALUES (?1, '2026-12', ?2, 5)",
+            rusqlite::params![REPO, serde_json::to_string(&row).unwrap()],
+        )
+        .unwrap();
+        assert_eq!(body(&app(&dir)).metrics, vec![row]);
+    }
+
+    #[test]
     fn an_open_merge_stop_is_something_to_check() {
         let dir = TempDir::new();
         let db = db(&dir);
@@ -229,7 +255,10 @@ mod tests {
             (check[0].key.as_deref(), check[0].title.as_str(), check[0].detail.as_str()),
             (None, "Merging is stopped", "Stopped at deploy: deploy pending")
         );
-        assert_eq!((check[0].link.label.as_str(), check[0].link.href.as_str()), ("Put it right, then run: kiln-runtime merge clear --config <kiln.toml>", ""));
+        assert_eq!(
+            (check[0].link.label.as_str(), check[0].link.href.as_str()),
+            (r#"Put it right, then close the stop in Kiln's database (docs/guide/loops/merge.md, "Clearing a stop")"#, "")
+        );
         db.execute("UPDATE merge_stops SET cleared_at = 20", []).unwrap();
         assert_eq!(body(&app(&dir)).check, vec![]);
     }
@@ -270,6 +299,7 @@ mod tests {
             ("Closed", PlaceName::Closed),
             ("WatchDeploy", PlaceName::WatchDeploy),
             ("WaitingForPerson", PlaceName::WaitingForPerson),
+            ("AwaitPlanApproval", PlaceName::AwaitPlanApproval),
             ("InReview", PlaceName::InReview),
             ("RejectedNotBuilt { k: 2 }", PlaceName::RejectedNotBuilt { k: 2 }),
             ("FindingsAtHead", PlaceName::FindingsAtHead),
@@ -300,7 +330,11 @@ mod tests {
                 }
             }
         }
-        assert!(expected.iter().any(|(_, w)| *w == Waiting::Decide) && expected.iter().any(|(_, w)| *w == Waiting::Approve));
+        assert!(
+            expected.iter().any(|(_, w)| *w == Waiting::Decide)
+                && expected.iter().any(|(_, w)| *w == Waiting::Approve)
+                && expected.iter().any(|(_, w)| *w == Waiting::ApprovePlan)
+        );
         let o = body(&app(&dir));
         let mut got: Vec<_> = o.waiting.iter().map(|r| (r.key.clone(), r.what)).collect();
         got.sort_by(|a, b| a.0.cmp(&b.0));
@@ -313,6 +347,7 @@ mod tests {
                 match r.what {
                     Waiting::Decide => "Handed back: decide whether the code, the plan or a test is wrong",
                     Waiting::Approve => "PR awaiting your approval on GitHub",
+                    Waiting::ApprovePlan => "Plan awaiting your approval: move the work item out of Plan Review to approve it",
                 }
             );
         }

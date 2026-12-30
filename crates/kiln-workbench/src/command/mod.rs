@@ -18,25 +18,10 @@ pub fn bind_addr(config: &Config) -> SocketAddr {
     SocketAddr::from((BIND_ADDRESS, config.port))
 }
 
-/// What to tell someone whose file still sets keys that are no longer read; `None` when it sets none.
-pub fn ignored_keys(config: &Config) -> Option<String> {
-    let mut keys = Vec::new();
-    if config.repo.is_some() {
-        keys.push("repo");
-    }
-    if !config.projects.is_empty() {
-        keys.push("projects");
-    }
-    (!keys.is_empty()).then(|| format!("{} no longer used: the repositories and projects come from the store", keys.join(" and ")))
-}
-
-/// Builds the app over the read-only store; a configured token file must load.
+/// Builds the app over the store at `db_path`; a configured token file must load.
 pub fn build_app(config: &Config, now: Box<dyn Fn() -> i64 + Send + Sync>) -> Result<App, String> {
-    if let Some(said) = ignored_keys(config) {
-        eprintln!("kiln-workbench: {said}");
-    }
     let workbench = WorkbenchConfig { stale_after_secs: config.stale_after_secs, heavy_builds: None, hidden_token_file: config.hidden_token_file.clone() };
-    // The reader opens nothing here: a missing database reads as empty and is never created.
+    // Nothing is opened here: a missing database reads as empty, and neither a read nor a write creates it.
     // Phase 3 (the daemon) supplies the real judging and hidden-test sources; until then the
     // defaults (judging unavailable, no hidden reports) stay.
     let mut app = App::new(Reader::open(&config.db_path), workbench, config.port, now);
@@ -81,7 +66,7 @@ mod tests {
     }
 
     fn config(dir: &TempDir, port: u16) -> Config {
-        Config { db_path: dir.db(), repo: None, port, static_dir: dir.path().join("site"), hidden_token_file: None, stale_after_secs: 1800, projects: vec![] }
+        Config { db_path: dir.db(), port, static_dir: dir.path().join("site"), hidden_token_file: None, stale_after_secs: 1800 }
     }
 
     #[test]
@@ -108,28 +93,28 @@ mod tests {
 
     /// The webhook listener is a separate program of phase 3 that does not exist here yet, so there is no
     /// port to compare with. What is checked: this program has no key that could make it listen for webhooks or
-    /// share a port, the shipped example uses one fixed port for the API only, and `docs/coordinator.md` says the API
+    /// share a port, the shipped example uses one fixed port for the API only, and `docs/guide/workbench.md` says the API
     /// stays on a port other than the webhook listener's.
     #[test]
     fn the_api_has_its_own_port_and_no_key_offers_a_webhook_port() {
-        let minimal = "db_path = \"/d\"\nrepo = \"o/r\"\nport = 8788\nstatic_dir = \"/s\"\n";
+        let minimal = "db_path = \"/d\"\n[workbench]\nport = 8788\nstatic_dir = \"/s\"\n";
         for line in ["webhook_port = 8787", "webhook = true", "webhook_listener = \"127.0.0.1:8787\"", "listen = \"0.0.0.0:8787\"", "ports = [8788, 8787]"] {
             let err = Config::parse(&format!("{minimal}{line}\n")).unwrap_err();
             assert!(err.contains("unknown field"), "{line}: {err}");
         }
-        let example = Config::parse(include_str!("../../../../deploy/kiln-workbench.example.toml")).unwrap();
+        let example = Config::parse(include_str!("../../../../deploy/kiln.example.toml")).unwrap();
         assert_eq!(example.port, 8788);
-        // The folder build-workbench.sh writes, which `docs/coordinator.md` names too.
+        // The folder build-workbench.sh writes, which `docs/guide/workbench.md` names too.
         assert!(example.static_dir.ends_with("crates/kiln-workbench/dist"), "{:?}", example.static_dir);
         assert!(include_str!("../../../../scripts/build-workbench.sh").contains("crates/kiln-workbench"));
-        let readme = include_str!("../../../../docs/coordinator.md");
-        assert!(readme.contains("other than the webhook listener's"), "docs/coordinator.md no longer says the API port differs from the webhook listener's");
-        assert!(readme.contains("There is no bind option"), "docs/coordinator.md no longer says there is no bind option");
+        let guide = include_str!("../../../../docs/guide/workbench.md");
+        assert!(guide.contains("other than the webhook listener's"), "docs/guide/workbench.md no longer says the API port differs from the webhook listener's");
+        assert!(guide.contains("There is no bind option"), "docs/guide/workbench.md no longer says there is no bind option");
     }
 
     #[test]
     fn the_guide_says_how_to_leave_the_old_names() {
-        let guide = include_str!("../../../../docs/coordinator.md");
+        let guide = include_str!("../../../../docs/guide/upgrading.md");
         for said in [
             "launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui",
             "kiln-workbench.toml",
@@ -137,8 +122,9 @@ mod tests {
             "deploy/kiln.workbench.plist.example",
             "rm -rf crates/kiln-gui crates/kiln-gui-server crates/kiln-gui-bin",
             "started it by hand",
+            "## Upgrading from `kiln-workbench.toml`",
         ] {
-            assert!(guide.contains(said), "docs/coordinator.md does not say {said}");
+            assert!(guide.contains(said), "docs/guide/upgrading.md does not say {said}");
         }
         let plist = include_str!("../../../../deploy/kiln.workbench.plist.example");
         assert!(plist.contains("<string>app.cityloom.kiln.workbench</string>"), "{plist}");

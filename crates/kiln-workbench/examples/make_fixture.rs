@@ -451,7 +451,7 @@ fn write_running(db: &Connection, now: i64, newest: i64, existing: &Path) {
 fn config_text(db: &Path, static_dir: &Path) -> String {
     format!(
         "# A fixture for looking at the workbench: made by `make_fixture`, which reads nothing real.\n\
-         db_path = {}\nport = 8788\nstatic_dir = {}\n",
+         db_path = {}\n\n[workbench]\nport = 8788\nstatic_dir = {}\n",
         toml_str(&db.display().to_string()),
         toml_str(&static_dir.display().to_string()),
     )

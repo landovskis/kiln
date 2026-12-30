@@ -44,7 +44,8 @@ pub fn pick(
 ) -> Result<Pick, SourceError> {
     let mut in_flight = 0;
     for issue in src.working_items(team, working)? {
-        if issue.labels.iter().any(|l| cfg.wait_labels.contains(l)) {
+        // A parent only tracks its sub-issues: they are the work, and take the room.
+        if issue.has_sub_issues || issue.labels.iter().any(|l| cfg.wait_labels.contains(l)) {
             continue;
         }
         if !prs.prs_for_branch(&issue.branch)?.pr.is_some_and(|pr| pr.open) {
@@ -296,12 +297,28 @@ mod tests {
             branch: format!("alex/{}", id.to_lowercase()),
             labels: labels.iter().map(|l| l.to_string()).collect(),
             project_id: None,
+            has_sub_issues: false,
         };
         let mut f = todo(vec![cand("CLM-1", "Todo", 1, 1)]);
         f.working = vec![w("CLM-10", &[]), w("CLM-11", &["needs-review"]), w("CLM-12", &[]), w("CLM-13", &["other"]), w("CLM-14", &[])];
         f.with_pr_branch = vec!["alex/clm-12".into()];
         // in flight: CLM-10, CLM-13, CLM-14 = 3; room = min(5-3, 3-0) = 2
         assert_eq!(run(&f, 9).unwrap().room, 2);
+    }
+
+    #[test]
+    fn a_parent_of_sub_issues_is_not_in_flight() {
+        let w = |id: &str, has_sub_issues: bool| WorkingIssue {
+            identifier: id.into(),
+            branch: format!("alex/{}", id.to_lowercase()),
+            labels: vec![],
+            project_id: None,
+            has_sub_issues,
+        };
+        let mut f = todo(vec![cand("CLM-1", "Todo", 1, 1)]);
+        f.working = vec![w("CLM-10", true), w("CLM-11", true), w("CLM-12", true), w("CLM-13", true), w("CLM-14", false)];
+        // in flight: CLM-14 alone; room = min(5-1, 3-0) = 3
+        assert_eq!(run(&f, 9).unwrap().room, 3);
     }
 
     #[test]
@@ -323,7 +340,7 @@ mod tests {
 
     #[test]
     fn a_closed_or_merged_pr_on_the_branch_does_not_take_the_issue_out_of_flight() {
-        let w = WorkingIssue { identifier: "CLM-10".into(), branch: "alex/clm-10".into(), labels: vec![], project_id: None };
+        let w = WorkingIssue { identifier: "CLM-10".into(), branch: "alex/clm-10".into(), labels: vec![], project_id: None, has_sub_issues: false };
         struct Closed;
         impl PrSource for Closed {
             fn prs_for_branch(&self, _: &str) -> Result<BranchPrs, SourceError> {
@@ -333,8 +350,10 @@ mod tests {
         let f = Fake { working: vec![w], ..todo(vec![]) };
         // in flight 1: room = min(5-1, 3-0) = 3
         assert_eq!(pick(&cfg(), "Cityloom", "In Progress", 9, &f, &Closed, &f, &f).unwrap().room, 3);
-        let f =
-            Fake { working: vec![WorkingIssue { identifier: "CLM-10".into(), branch: "b".into(), labels: vec![], project_id: None }; 5], ..Fake::default() };
+        let f = Fake {
+            working: vec![WorkingIssue { identifier: "CLM-10".into(), branch: "b".into(), labels: vec![], project_id: None, has_sub_issues: false }; 5],
+            ..Fake::default()
+        };
         let why = pick(&cfg(), "Cityloom", "In Progress", 9, &f, &Closed, &f, &f).unwrap().none_reason.unwrap();
         assert!(why.contains("caps.inFlight"), "five issues with only a closed PR are five in flight: {why}");
     }

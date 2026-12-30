@@ -7,6 +7,7 @@ use crate::ui::health::view::HealthScreen;
 use crate::ui::issue::view::IssueScreen;
 use crate::ui::overview::view::OverviewScreen;
 use crate::ui::pipeline::view::PipelineScreen;
+use crate::ui::projects::view::ProjectsScreen;
 use crate::ui::run::view::RunScreen;
 use crate::ui::shared::browser::use_route;
 use crate::ui::shared::nav::nav_items;
@@ -49,6 +50,7 @@ fn screen(route: &Route, product: Signal<String>) -> AnyView {
         Route::Pipeline(_) => view! { <PipelineScreen product=product /> }.into_any(),
         Route::Run(id) => view! { <RunScreen id=*id /> }.into_any(),
         Route::Issue(key) => view! { <IssueScreen key=key.clone() /> }.into_any(),
+        Route::Projects => view! { <ProjectsScreen /> }.into_any(),
         Route::Health => view! { <HealthScreen /> }.into_any(),
     }
 }

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use crate::gates::warm_image::WarmImages;
 use crate::implement::accept::OwnerInputs;
-use crate::implement::answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
+use crate::implement::answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WalkthroughAnswer, WriterAnswer};
 use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
 use crate::implement::import_check::{ImportLimits, Mode, parse_raw_diff};
 use crate::implement::pr_text::PrInput;
@@ -39,7 +39,7 @@ use crate::implement::pass::{
 };
 use crate::implement::workspace::{self, WorkIssue, Workspace, WorkspaceProblem, issue_number};
 use crate::intake::pass::{STOP_LIMIT, STOP_LOGIN, is_bad_answer};
-use crate::intake::triage_cmd::{issue_block_all, run_result};
+use crate::intake::station_host::{issue_block_all, run_result};
 use crate::merge::real::MergeRunner;
 use crate::merge::station::{Halt, StationResult};
 use crate::sandbox::Sandbox;
@@ -326,6 +326,7 @@ fn agent_name(station: Station) -> &'static str {
         Station::Merge => "merge",
         Station::Capture => "capture",
         Station::Ideate => "ideate",
+        Station::Walkthrough => "walkthrough",
     }
 }
 
@@ -365,6 +366,22 @@ impl ImplementStations for ClaudeImplementStations<'_> {
         };
         let block = code::reviewer_block(brief, &base, k, report);
         match ran(self.run(Station::Reviewer, brief, &block, Some(answers::REVIEWER_SCHEMA), false, &[]), answers::parse_reviewer) {
+            Reply::Done(written) => Reply::Done(written.answer),
+            Reply::Bad(why) => Reply::Bad(why),
+            Reply::Failed(why) => Reply::Failed(why),
+            Reply::Wasted(why) => Reply::Wasted(why),
+            Reply::Stop(stop) => Reply::Stop(stop),
+        }
+    }
+
+    fn walkthrough(&self, brief: &Brief, k: u32) -> Reply<WalkthroughAnswer> {
+        // Like the reviewer, it reads `git diff <base>..<head>`: its base is where the branch started.
+        let base = match fork_of(brief.dir, &self.cfg.github_base) {
+            Ok(base) => base,
+            Err(why) => return Reply::Failed(why),
+        };
+        let block = format!("{}\nWalkthrough attempt: {k}\n", brief_block(brief, &base));
+        match ran(self.run(Station::Walkthrough, brief, &block, Some(answers::WALKTHROUGH_SCHEMA), false, &[]), answers::parse_walkthrough) {
             Reply::Done(written) => Reply::Done(written.answer),
             Reply::Bad(why) => Reply::Bad(why),
             Reply::Failed(why) => Reply::Failed(why),
@@ -724,6 +741,10 @@ impl Publisher for HostPub<'_> {
     fn set_owner_block(&self, number: u64, block: Option<&str>) -> Result<(), PrError> {
         self.publisher.set_owner_block(number, block)
     }
+
+    fn post_pr_comment(&self, pr: u64, body: &str) -> Result<(), String> {
+        self.publisher.post_pr_comment(pr, body)
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------------ tests
@@ -749,6 +770,7 @@ mod tests {
             Station::Triage,
             Station::Merge,
             Station::Ideate,
+            Station::Walkthrough,
         ] {
             let name = agent_name(station);
             let text = std::fs::read_to_string(agents.join(format!("{name}.md"))).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -767,6 +789,7 @@ mod tests {
             (Station::Reviewer, "reviewer"),
             (Station::EvidenceCheck, "evidence-check"),
             (Station::Planner, "planner"),
+            (Station::Walkthrough, "walkthrough"),
         ] {
             assert_eq!(agent_name(station), name);
         }
@@ -1003,6 +1026,7 @@ mod tests {
         IssueText {
             identifier: "CLM-7".to_string(),
             title: "Docs".to_string(),
+            state: String::new(),
             description: "Write it".to_string(),
             labels: vec![],
             comments: vec![

@@ -2,11 +2,12 @@
 //! It never takes a pass lock and never waits on a worker; it only reads configuration and writes `deliveries`,
 //! `wakeups` and `hook_sources`. Nothing from a payload (and no secret or signature) reaches a log line or a row.
 
-use std::io::{Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::io::Write;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver as Queue, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -14,8 +15,10 @@ use kiln_core::hooks::{Expect, Reject, Source, map_github, map_linear, verify_gi
 use kiln_core::wake::{LoopKind, Reason, Window};
 
 use crate::config::daemon::HooksConfig;
+use crate::daemon::request;
 use crate::daemon::scheduler::Clock;
 use crate::daemon::worker::Notify;
+use crate::proxy::http::{Head, answer, remaining};
 use crate::store::Store;
 
 /// The two webhook secrets. Debug-printing never shows them.
@@ -43,16 +46,14 @@ pub struct Accept {
 /// Where the receiver's one line per delivery goes. The daemon passes its own log, so a test can read every line.
 pub type LogFn = Arc<dyn Fn(String) + Send + Sync>;
 
-/// The longest body taken.
-const BODY_LIMIT: usize = 1024 * 1024;
-/// Handler threads behind the front door.
+/// Threads that act on deliveries, each with its own database connection.
 const HANDLERS: usize = 4;
-/// The limits the front door puts on a connection.
+/// The limits put on a connection.
 #[derive(Clone, Copy)]
 struct Limits {
     /// Longest wait for one read.
     read: Duration,
-    /// The whole connection, both directions, is closed after this however it behaves.
+    /// How long a connection has, from being accepted to being answered.
     lifetime: Duration,
     /// Connections served at once; more are dropped unanswered.
     max_conns: usize,
@@ -80,11 +81,9 @@ impl Receiver {
 }
 
 impl Drop for Receiver {
-    /// Sets the stop flag and joins. Nothing here blocks on the network: the front door polls a non-blocking listener,
-    /// every relay loop checks the flag at each read tick (at most `Limits::read`; the client read of a whole request
-    /// waits longer, and is woken when the answer loop closes the socket), and a handler stuck on a stalled
-    /// client is freed when that client's relay closes. Worst case: one read timeout (5 s), and never past the
-    /// connection lifetime (10 s).
+    /// Sets the stop flag and joins the front door and the handlers. An idle one sees the flag within a few hundred
+    /// milliseconds; a handler acting on a delivery finishes it first, which the database's busy timeout bounds. Queued
+    /// deliveries are dropped. The connection threads are not joined: each ends by itself shortly after its lifetime.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         for t in self.threads.drain(..) {
@@ -95,10 +94,9 @@ impl Drop for Receiver {
 
 /// Starts the receiver on 127.0.0.1 only.
 ///
-/// Design notes. `tiny_http` has no read timeout of its own, so a front door sits on the public loopback port: it
-/// accepts each connection, gives it a read timeout and a lifetime, and passes the bytes to the `tiny_http` server on
-/// a second, ephemeral loopback port, where `HANDLERS` threads serve the requests. A client that stalls is closed
-/// by the front door, which frees whatever `tiny_http` held for it.
+/// Design notes. Each connection has its own thread, which reads one request (see `request`), queues it for the
+/// `HANDLERS` threads, waits for the outcome and closes. A client that stalls or lies holds only its own thread, and
+/// only until its lifetime ends.
 ///
 /// Order of work for a delivery: size, signature, freshness (Linear), delivery id, map, then queue each wake-up and
 /// only then record the delivery id and `hook_sources.last_delivery`. The id is checked first without being
@@ -145,8 +143,6 @@ fn start_with(
 ) -> Result<Receiver, String> {
     let front = TcpListener::bind(("127.0.0.1", cfg.listen_port)).map_err(|e| format!("cannot listen on 127.0.0.1:{}: {e}", cfg.listen_port))?;
     let addr = front.local_addr().map_err(|e| format!("cannot read the listening address: {e}"))?;
-    let inner = Arc::new(tiny_http::Server::http(("127.0.0.1", 0)).map_err(|e| format!("cannot start the HTTP server: {e}"))?);
-    let inner_addr = inner.server_addr().to_ip().ok_or("the HTTP server has no address")?;
     let capture_dir = cfg.capture.then(|| store_path.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf).join("hook-capture"));
     let ctx = Arc::new(Ctx {
         public_host: cfg.public_host.clone(),
@@ -162,16 +158,18 @@ fn start_with(
         panic_next: AtomicBool::new(false),
     });
     let stop = Arc::new(AtomicBool::new(false));
+    let (jobs, queue) = sync_channel::<Job>(limits.max_conns);
+    let queue = Arc::new(Mutex::new(queue));
     let mut threads = Vec::new();
     for _ in 0..HANDLERS {
         // Each handler has its own connection; open them here so a bad database path fails the start.
         let store = Store::open(store_path).map_err(|e| e.to_string())?;
-        let (ctx, inner, stop) = (ctx.clone(), inner.clone(), stop.clone());
-        threads.push(std::thread::spawn(move || handler_loop(&ctx, &store, &inner, &stop)));
+        let (ctx, queue, stop) = (ctx.clone(), queue.clone(), stop.clone());
+        threads.push(std::thread::spawn(move || handler_loop(&ctx, &store, &queue, &stop)));
     }
-    let front_stop = stop.clone();
+    let (front_ctx, front_stop) = (ctx.clone(), stop.clone());
     threads.push(std::thread::spawn(move || {
-        front_door(&front, inner_addr, &front_stop, limits);
+        front_door(&front, &front_ctx, &jobs, &front_stop, limits);
     }));
     Ok(Receiver {
         addr,
@@ -182,20 +180,43 @@ fn start_with(
     })
 }
 
-fn handler_loop(ctx: &Ctx, store: &Store, server: &tiny_http::Server, stop: &AtomicBool) {
+/// A request for a hook route, read whole.
+struct Delivery {
+    source: Source,
+    head: Head,
+    body: Vec<u8>,
+}
+
+/// A delivery for a handler, and where its status goes.
+struct Job {
+    delivery: Delivery,
+    reply: SyncSender<u16>,
+}
+
+fn handler_loop(ctx: &Ctx, store: &Store, queue: &Mutex<Queue<Job>>, stop: &AtomicBool) {
     while !stop.load(Ordering::SeqCst) {
-        match server.recv_timeout(Duration::from_millis(100)) {
-            Ok(Some(request)) => handle(ctx, store, request),
-            Ok(None) => {}
-            Err(_) => break,
+        // The lock is held only while waiting for a job, never while acting on one.
+        let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv_timeout(Duration::from_millis(100));
+        match job {
+            // The client may have given up: the delivery is taken all the same.
+            Ok(job) => drop(job.reply.send(handle(ctx, store, &job.delivery))),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
+    }
+    // What is still queued will not be taken: name it, so that it can be sent again.
+    let queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
+    while let Ok(job) = queue.try_recv() {
+        dropped(ctx, &job.delivery, "shutting down, dropped");
     }
 }
 
 /// Accepts connections and serves each on its own thread. The listener is non-blocking and polled, so `stop` is seen
 /// within a tick and an accept error (e.g. out of descriptors) cannot spin.
-fn front_door(listener: &TcpListener, inner: SocketAddr, stop: &Arc<AtomicBool>, limits: Limits) {
-    let live = Arc::new(AtomicUsize::new(0));
+fn front_door(listener: &TcpListener, ctx: &Arc<Ctx>, jobs: &SyncSender<Job>, stop: &AtomicBool, limits: Limits) {
+    // Every connection's thread holds one `live`, and drops it however it ends.
+    let live = Arc::new(());
+    let (mut full, mut cannot_spawn) = (false, false);
     if listener.set_nonblocking(true).is_err() {
         return;
     }
@@ -211,208 +232,88 @@ fn front_door(listener: &TcpListener, inner: SocketAddr, stop: &Arc<AtomicBool>,
         if client.set_nonblocking(false).is_err() {
             continue;
         }
-        if live.fetch_add(1, Ordering::SeqCst) >= limits.max_conns {
-            live.fetch_sub(1, Ordering::SeqCst);
-            continue; // dropped: closed without an answer
+        let open = Arc::strong_count(&live) - 1;
+        if first_of_a_spell(&mut full, open >= limits.max_conns) {
+            (ctx.log)(format!("kiln-runtime daemon: hook connections are being dropped: {open} already open"));
         }
-        let (live, stop) = (live.clone(), stop.clone());
-        std::thread::spawn(move || {
-            relay(client, inner, &stop, limits);
-            live.fetch_sub(1, Ordering::SeqCst);
+        if full {
+            continue; // closed without an answer
+        }
+        let (slot, ctx, jobs) = (live.clone(), ctx.clone(), jobs.clone());
+        let log = ctx.log.clone();
+        let spawned = std::thread::Builder::new().spawn(move || {
+            let _slot = slot;
+            connection(client, &ctx, &jobs, limits);
         });
-    }
-}
-
-enum Got {
-    Data(usize),
-    /// The peer finished sending.
-    Eof,
-    /// Nothing came within the read's wait.
-    Quiet,
-    /// An error, the deadline or the stop flag: the connection ends.
-    Cut,
-}
-
-/// Reads once with a timeout of `read` or what is left of the lifetime, whichever is shorter.
-fn read_within(from: &mut TcpStream, buf: &mut [u8], read: Duration, deadline: Instant, stop: &AtomicBool) -> Got {
-    let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
-        return Got::Cut;
-    };
-    if stop.load(Ordering::SeqCst) || from.set_read_timeout(Some(read.min(left))).is_err() {
-        return Got::Cut;
-    }
-    match from.read(buf) {
-        Ok(0) => Got::Eof,
-        Ok(n) => Got::Data(n),
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Got::Quiet,
-        Err(_) => Got::Cut,
-    }
-}
-
-/// The most the first line of a request may take before the front door gives up on it. Also the most its headers may
-/// take for `Framing` to call it whole.
-const HEAD_LIMIT: usize = 8192;
-
-/// Whether `head` has a line ended by LF alone: such a request is refused, never forwarded.
-fn bare_lf(head: &[u8]) -> bool {
-    head.iter().position(|b| *b == b'\n').is_some_and(|i| i == 0 || head[i - 1] != b'\r')
-}
-
-/// `head` with a `Connection: close` header line added after its first line (the request line or the status line); `None`
-/// when that line is not complete in `head`, which is then passed on unchanged.
-fn with_connection_close(head: &[u8]) -> Option<Vec<u8>> {
-    let end = head.windows(2).position(|w| w == b"\r\n")? + 2;
-    let mut out = Vec::with_capacity(head.len() + 19);
-    out.extend_from_slice(&head[..end]);
-    out.extend_from_slice(b"Connection: close\r\n");
-    out.extend_from_slice(&head[end..]);
-    Some(out)
-}
-
-/// Follows a request as it is forwarded, to tell when all of it has arrived: the headers, then `Content-Length` bytes
-/// of body. A chunked request, one with two `Content-Length`s that differ, or one with more than `HEAD_LIMIT` bytes of
-/// headers is never called whole.
-#[derive(Default)]
-struct Framing {
-    /// The header bytes seen, until the blank line that ends them.
-    head: Vec<u8>,
-    /// The body bytes still to come, once the headers are complete.
-    left: Option<usize>,
-}
-
-impl Framing {
-    /// Takes the next bytes of the request and says whether it is now whole.
-    fn take(&mut self, bytes: &[u8]) -> bool {
-        if let Some(left) = &mut self.left {
-            *left = left.saturating_sub(bytes.len());
-        } else if self.head.len() <= HEAD_LIMIT {
-            self.head.extend_from_slice(bytes);
-            if let Some(end) = self.head.windows(4).position(|w| w == b"\r\n\r\n").filter(|end| end + 4 <= HEAD_LIMIT) {
-                let body = self.head.len() - (end + 4);
-                self.left = body_length(&self.head[..end]).map(|n| n.saturating_sub(body));
-            }
-        }
-        self.left == Some(0)
-    }
-}
-
-/// The body length the headers announce: 0 when they name none, `None` when it cannot be told (chunked, or not a
-/// number).
-fn body_length(head: &[u8]) -> Option<usize> {
-    let mut length = None;
-    for line in String::from_utf8_lossy(head).lines().skip(1) {
-        let Some((name, value)) = line.trim().split_once(':') else { continue };
-        if name.eq_ignore_ascii_case("Transfer-Encoding") {
-            return None;
-        }
-        if name.eq_ignore_ascii_case("Content-Length") {
-            let n = value.trim().parse().ok()?;
-            if length.replace(n).is_some_and(|before| before != n) {
-                return None;
-            }
+        if first_of_a_spell(&mut cannot_spawn, spawned.is_err())
+            && let Err(e) = spawned
+        {
+            log(format!("kiln-runtime daemon: hook connections are being dropped: {e}"));
         }
     }
-    Some(length.unwrap_or(0))
 }
 
-/// Copies one connection to the HTTP server and back. Every connection serves one request: the request gets a
-/// `Connection: close` header, which makes `tiny_http` close after answering (it ignores the header on a response), and
-/// so does the answer, which tells the client. Otherwise a client that pools connections (cloudflared does) could send
-/// a delivery on one this side had just closed, get a 502 and the sender would not redeliver. Every read has `limits.read`
-/// (except of a client whose request is whole: it is silent because it waits for the answer), every write 5 s, and the whole
-/// connection (both directions, the response included) `limits.lifetime`. Any end closes both sockets, which
-/// unblocks the server's read of a stalled client.
-fn relay(client: TcpStream, inner: SocketAddr, stop: &Arc<AtomicBool>, limits: Limits) {
-    let Ok(upstream) = TcpStream::connect_timeout(&inner, Duration::from_secs(1)) else {
-        return;
-    };
-    let write_timeout = Some(Duration::from_secs(5));
-    let _ = client.set_write_timeout(write_timeout);
-    let _ = upstream.set_write_timeout(write_timeout);
+/// Reads one request, answers it and closes. Every connection serves one request, and the answer says so: a client that
+/// pools connections (cloudflared does) could otherwise send a delivery on one this side had just closed, get a 502,
+/// and the sender would not redeliver.
+fn connection(mut client: TcpStream, ctx: &Ctx, jobs: &SyncSender<Job>, limits: Limits) {
     let deadline = Instant::now() + limits.lifetime;
-    let (Ok(mut client_r), Ok(mut upstream_w), Ok(client_w), Ok(upstream_r)) =
-        (client.try_clone(), upstream.try_clone(), client.try_clone(), upstream.try_clone())
-    else {
+    if client.set_write_timeout(Some(Duration::from_secs(5))).is_err() {
         return;
-    };
-    // Client to server on a helper thread. A client that finishes sending only half-closes the server's side.
-    let (inward_stop, read) = (stop.clone(), limits.read);
-    let inward = std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        // The request line is held back until it is whole (at most `HEAD_LIMIT` bytes, within the read timeout), so
-        // `Connection: close` is always injected after it. A client that sends none, or an LF without its CR, is cut
-        // off with nothing forwarded.
-        let mut head: Vec<u8> = Vec::new();
-        let mut injected = false;
-        let mut framing = Framing::default();
-        let mut whole = false;
-        loop {
-            // Once the request is whole, only the lifetime (or the answer's end) ends the wait for more.
-            let wait = if whole { limits.lifetime } else { read };
-            match read_within(&mut client_r, &mut buf, wait, deadline, &inward_stop) {
-                Got::Data(n) if injected => {
-                    whole = framing.take(&buf[..n]);
-                    if upstream_w.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
-                Got::Data(n) => {
-                    head.extend_from_slice(&buf[..n]);
-                    if bare_lf(&head) {
-                        break;
-                    }
-                    match with_connection_close(&head) {
-                        Some(out) => {
-                            if upstream_w.write_all(&out).is_err() {
-                                break;
-                            }
-                            injected = true;
-                            whole = framing.take(&head);
-                            head = Vec::new();
-                        }
-                        None if head.len() >= HEAD_LIMIT => break,
-                        None => {}
-                    }
-                }
-                Got::Eof if injected => {
-                    let _ = upstream_w.shutdown(Shutdown::Write); // the response path stays open
-                    return;
-                }
-                _ => break,
-            }
-        }
-        let _ = upstream_w.shutdown(Shutdown::Both);
-        let _ = client_r.shutdown(Shutdown::Both);
-    });
-    // Server to client. The answer may take as long as the lifetime allows: a quiet read only looks at the stop flag and
-    // the deadline again. A request that stalls is ended by the other direction, which closes the server's side.
-    let (mut from, mut to) = (upstream_r, client_w);
-    let mut buf = [0u8; 8192];
-    let mut first = true;
-    loop {
-        let n = match read_within(&mut from, &mut buf, limits.read, deadline, stop) {
-            Got::Data(n) => n,
-            Got::Quiet => continue,
-            Got::Eof | Got::Cut => break,
-        };
-        let chunk = if std::mem::take(&mut first) { with_connection_close(&buf[..n]) } else { None };
-        if to.write_all(chunk.as_deref().unwrap_or(&buf[..n])).is_err() {
-            break;
-        }
     }
-    let _ = to.shutdown(Shutdown::Both);
-    let _ = from.shutdown(Shutdown::Both);
-    let _ = inward.join();
+    // Set once the request is a delivery, so that one refused while its body is read still shows in the log. A scanner's
+    // requests never get that far.
+    let mut routed = None;
+    let read = request::read(&mut client, limits.read, deadline, |head| route(ctx, head).inspect(|source| routed = Some((*source, names(*source, head)))));
+    if let (Err(refused), Some((source, (event, id)))) = (&read, routed) {
+        let outcome = refused.map_or_else(|| "no whole body".to_string(), |status| format!("refused {status}"));
+        (ctx.log)(hook_line(source, &event, &id, &outcome));
+    }
+    let status = match read {
+        Ok((source, head, body)) => {
+            let (reply, outcome) = sync_channel(1);
+            if let Err(refused) = jobs.try_send(Job { delivery: Delivery { source, head, body }, reply }) {
+                let (job, why) = match refused {
+                    TrySendError::Full(job) => (job, "queue full, dropped"),
+                    TrySendError::Disconnected(job) => (job, "shutting down, dropped"),
+                };
+                dropped(ctx, &job.delivery, why);
+                return;
+            }
+            let Some(status) = remaining(deadline).and_then(|left| outcome.recv_timeout(left).ok()) else {
+                return;
+            };
+            status
+        }
+        Err(Some(status)) => status,
+        Err(None) => return,
+    };
+    answer(client, status, status_text(status), "", "text/plain; charset=utf-8", status_text(status).as_bytes());
 }
 
-/// One request's outcome: the status, and for a hook route the words for the log line.
+/// Whether a request is a delivery, from its headers alone: the source it is from, or the status that refuses it.
+fn route(ctx: &Ctx, head: &Head) -> Result<Source, u16> {
+    let source = match head.target.as_str() {
+        "/hooks/github" => Source::Github,
+        "/hooks/linear" => Source::Linear,
+        _ => return Err(404),
+    };
+    let host = header(head, "Host").map(host_of);
+    if !host.is_some_and(|h| h.eq_ignore_ascii_case(&ctx.public_host) || matches!(h, "127.0.0.1" | "localhost" | "[::1]")) {
+        return Err(404);
+    }
+    if head.method != "POST" {
+        return Err(405);
+    }
+    Ok(source)
+}
+
+/// One delivery's outcome: the status, and the words for the log line.
 struct Answer {
     status: u16,
-    log: Option<(Source, String, String, &'static str)>, // source, event, delivery id, outcome
-}
-
-fn plain(status: u16) -> Answer {
-    Answer { status, log: None }
+    event: String,
+    id: String,
+    outcome: &'static str,
 }
 
 fn status_text(status: u16) -> &'static str {
@@ -422,13 +323,15 @@ fn status_text(status: u16) -> &'static str {
         401 => "unauthorized",
         404 => "not found",
         405 => "method not allowed",
+        411 => "length required",
         413 => "payload too large",
         _ => "error",
     }
 }
 
-fn header<'a>(req: &'a tiny_http::Request, name: &str) -> Option<&'a str> {
-    req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str())
+/// The first value of the header `name`, if it is text.
+fn header<'a>(head: &'a Head, name: &'a str) -> Option<&'a str> {
+    head.values(name).next().and_then(|v| std::str::from_utf8(v).ok())
 }
 
 /// The host part of a `Host` header value, without a port.
@@ -449,17 +352,48 @@ fn clean_id(s: Option<&str>) -> Option<&str> {
     s.filter(|i| !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
-fn handle(ctx: &Ctx, store: &Store, mut req: tiny_http::Request) {
-    let source = if req.url() == "/hooks/linear" { Source::Linear } else { Source::Github };
+fn handle(ctx: &Ctx, store: &Store, delivery: &Delivery) -> u16 {
     // A panic on hostile input must not take the handler thread with it: answer 500 and say only that it happened.
-    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(ctx, store, &mut req)))
-        .unwrap_or_else(|_| Answer { status: 500, log: Some((source, "?".to_string(), "?".to_string(), "panic")) });
-    if let Some((source, event, id, outcome)) = &answer.log {
-        (ctx.log)(format!("kiln-runtime daemon: hook {} {event} {id} -> {outcome}", source.name()));
-    }
-    let response = tiny_http::Response::from_string(status_text(answer.status)).with_status_code(answer.status);
-    // (tiny_http ignores a `Connection` header set on a response: the front door adds it, see `relay`.)
-    let _ = req.respond(response);
+    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(ctx, store, delivery))).unwrap_or_else(|_| Answer {
+        status: 500,
+        event: "?".to_string(),
+        id: "?".to_string(),
+        outcome: "panic",
+    });
+    let Answer { status, event, id, outcome } = answer;
+    (ctx.log)(hook_line(delivery.source, &event, &id, outcome));
+    status
+}
+
+/// The delivery id of a request from `source`, if it has a usable one.
+fn delivery_id(source: Source, head: &Head) -> Option<&str> {
+    clean_id(header(head, if source == Source::Github { "X-GitHub-Delivery" } else { "Linear-Delivery" }))
+}
+
+/// The one line per delivery, whether or not a handler took it. `event` and `id` are cleaned, and `?` when not known.
+fn hook_line(source: Source, event: &str, id: &str, outcome: &str) -> String {
+    format!("kiln-runtime daemon: hook {} {event} {id} -> {outcome}", source.name())
+}
+
+/// The event and delivery id as the headers name them, cleaned: what a line says of a delivery no handler read.
+/// Linear's event is in the body, which only a handler reads.
+fn names(source: Source, head: &Head) -> (String, String) {
+    let named = header(head, "X-GitHub-Event").filter(|_| source == Source::Github);
+    let event = named.map_or_else(|| "?".to_string(), |e| clean_event(Some(e)));
+    (event, delivery_id(source, head).unwrap_or("?").to_string())
+}
+
+/// Logs a delivery that was read whole and will not be acted on.
+fn dropped(ctx: &Ctx, delivery: &Delivery, why: &str) {
+    let (event, id) = names(delivery.source, &delivery.head);
+    (ctx.log)(hook_line(delivery.source, &event, &id, why));
+}
+
+/// Whether this is the first failure since the last success: a lasting trouble is logged once, not once a connection.
+fn first_of_a_spell(said: &mut bool, failing: bool) -> bool {
+    let first = failing && !*said;
+    *said = failing;
+    first
 }
 
 /// What the daemon accepts for one paired repository.
@@ -467,45 +401,21 @@ fn expect_for<'a>(ctx: &'a Ctx, repo: &'a str) -> Expect<'a> {
     Expect { repo, tracker_org: &ctx.tracker_org, linear_projects: &ctx.accept.linear_projects, default_branch: &ctx.default_branch }
 }
 
-fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
+fn process(ctx: &Ctx, store: &Store, delivery: &Delivery) -> Answer {
     #[cfg(test)]
     if ctx.panic_next.swap(false, Ordering::SeqCst) {
         panic!("injected fault");
     }
-    let host = header(req, "Host").map(host_of);
-    let host_ok = host.is_some_and(|h| h.eq_ignore_ascii_case(&ctx.public_host) || matches!(h, "127.0.0.1" | "localhost" | "[::1]"));
-    let source = match req.url() {
-        "/hooks/github" => Source::Github,
-        "/hooks/linear" => Source::Linear,
-        _ => return plain(404),
-    };
-    if !host_ok {
-        return plain(404);
-    }
-    if *req.method() != tiny_http::Method::Post {
-        return plain(405);
-    }
-    let too_big = plain(413);
-    if req.body_length().is_some_and(|n| n > BODY_LIMIT) {
-        return too_big;
-    }
-    let mut body = Vec::new();
-    if req.as_reader().take(BODY_LIMIT as u64 + 1).read_to_end(&mut body).is_err() {
-        return plain(400);
-    }
-    if body.len() > BODY_LIMIT {
-        return too_big;
-    }
+    let Delivery { source, ref head, ref body } = *delivery;
     let now = ctx.clock.wall();
-    let id_header = header(req, if source == Source::Github { "X-GitHub-Delivery" } else { "Linear-Delivery" });
-    let sig_header = header(req, if source == Source::Github { "X-Hub-Signature-256" } else { "Linear-Signature" });
-    let github_event = header(req, "X-GitHub-Event");
-    let id_for_log = clean_id(id_header).unwrap_or("?").to_string();
-    let refuse = |status: u16, event: &str, outcome: &'static str| Answer { status, log: Some((source, event.to_string(), id_for_log.clone(), outcome)) };
+    let sig_header = header(head, if source == Source::Github { "X-Hub-Signature-256" } else { "Linear-Signature" });
+    let github_event = header(head, "X-GitHub-Event");
+    let id_for_log = delivery_id(source, head).unwrap_or("?").to_string();
+    let refuse = |status: u16, event: &str, outcome: &'static str| Answer { status, event: event.to_string(), id: id_for_log.clone(), outcome };
 
     let verified = match source {
-        Source::Github => verify_github(&ctx.secrets.github, &body, sig_header),
-        Source::Linear => verify_linear(&ctx.secrets.linear, &body, sig_header, now.saturating_mul(1000)),
+        Source::Github => verify_github(&ctx.secrets.github, body, sig_header),
+        Source::Linear => verify_linear(&ctx.secrets.linear, body, sig_header, now.saturating_mul(1000)),
     };
     match verified {
         Ok(()) => {}
@@ -517,14 +427,14 @@ fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
     // Only now, with the signature good, is the body parsed.
     let event = match source {
         Source::Github => clean_event(github_event),
-        Source::Linear => clean_event(serde_json::from_slice::<serde_json::Value>(&body).ok().as_ref().and_then(|v| v.get("type")).and_then(|t| t.as_str())),
+        Source::Linear => clean_event(serde_json::from_slice::<serde_json::Value>(body).ok().as_ref().and_then(|v| v.get("type")).and_then(|t| t.as_str())),
     };
     if let Some(dir) = &ctx.capture_dir
-        && capture(dir, source, &event, &body).is_err()
+        && capture(dir, source, &event, body).is_err()
     {
         (ctx.log)(format!("kiln-runtime daemon: hook {} {event} {id_for_log} -> capture failed", source.name()));
     }
-    let Some(id) = clean_id(id_header) else {
+    let Some(id) = delivery_id(source, head) else {
         return refuse(400, &event, "no delivery id");
     };
     match store.has_delivery(source, id) {
@@ -534,9 +444,9 @@ fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
     }
     let wakes = match source {
         // A delivery names one repository; it is accepted when that is any of the paired ones, compared exactly.
-        Source::Github => ctx.accept.repos.iter().flat_map(|repo| map_github(github_event.unwrap_or(""), &body, &expect_for(ctx, repo))).collect(),
+        Source::Github => ctx.accept.repos.iter().flat_map(|repo| map_github(github_event.unwrap_or(""), body, &expect_for(ctx, repo))).collect(),
         // Linear's mapping never reads the repository.
-        Source::Linear => map_linear(&body, &expect_for(ctx, "")),
+        Source::Linear => map_linear(body, &expect_for(ctx, "")),
     };
     let reason = if source == Source::Github { Reason::Github } else { Reason::Linear };
     // Still a 200 with the delivery recorded: only the wake-ups of loops this daemon does not run are dropped.
@@ -570,13 +480,13 @@ fn capture(dir: &Path, source: Source, event: &str, body: &[u8]) -> std::io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::http::MAX_HEAD;
     use hmac::{Hmac, KeyInit, Mac};
     use kiln_core::hooks::Source;
     use rusqlite::Connection;
     use sha2::Sha256;
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    use std::sync::Mutex;
     use std::sync::atomic::AtomicI64;
 
     const GH_SECRET: &[u8] = b"gh-secret-value-1";
@@ -896,6 +806,30 @@ mod tests {
         reply.matches("HTTP/1.1 ").count()
     }
 
+    /// A length no body has, on a request that need not be signed: the receiver must neither allocate it nor die of
+    /// it. More of them than there are handlers, so that one lost to each would leave none.
+    fn survives_a_declared_length(length: &str) {
+        let h = Harness::new(false);
+        let hostile = format!("POST /hooks/github HTTP/1.1\r\nHost: hooks.example.com\r\nContent-Length: {length}\r\n\r\n");
+        for _ in 0..=HANDLERS {
+            let (reply, _, eof) = exchange(&h, &[hostile.as_bytes()]);
+            assert!(reply.starts_with("HTTP/1.1 413"), "{reply:?}");
+            assert!(eof);
+        }
+        let (reply, _, _) = exchange(&h, &[&signed_post("after-hostile", "")]);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+    }
+
+    #[test]
+    fn the_largest_content_length_does_not_stop_the_receiver() {
+        survives_a_declared_length("18446744073709551615");
+    }
+
+    #[test]
+    fn a_content_length_no_allocation_can_hold_does_not_stop_the_receiver() {
+        survives_a_declared_length("4611686018427387904");
+    }
+
     #[test]
     fn a_client_sent_keep_alive_or_upgrade_cannot_keep_the_connection_open() {
         let h = Harness::new(false);
@@ -920,14 +854,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_lf_request_is_refused_or_closed_without_injecting_into_the_body() {
+    fn a_bare_lf_request_is_closed_unanswered() {
         let h = Harness::new(false);
         let lf = "POST /hooks/github HTTP/1.1\nHost: hooks.example.com\nX-GitHub-Event: push\nX-GitHub-Delivery: lf-1\nContent-Length: 2\n\n{}";
         let (reply, took, eof) = exchange(&h, &[lf.as_bytes()]);
-        assert_eq!(answers(&reply), 0, "a bare-LF request was forwarded: {reply:?}");
+        assert_eq!(answers(&reply), 0, "a bare-LF request was answered: {reply:?}");
         assert!(eof && took < Duration::from_secs(3), "eof={eof} after {took:?}");
         assert_eq!((h.count("deliveries"), h.count("wakeups")), (0, 0));
-        // The same without any CR in the first chunk but a body that holds a CRLF: still not forwarded.
+        // The same without any CR in the first chunk but a body that holds a CRLF: still not taken.
         let sneaky = "POST /hooks/github HTTP/1.1\nHost: x\n\nbody\r\n";
         let (reply, _, eof) = exchange(&h, &[sneaky.as_bytes()]);
         assert_eq!(answers(&reply), 0, "{reply:?}");
@@ -949,9 +883,9 @@ mod tests {
     }
 
     #[test]
-    fn a_request_line_that_never_ends_is_cut_off_with_nothing_forwarded() {
+    fn a_request_line_that_never_ends_is_closed_unanswered() {
         let h = Harness::new(false);
-        let (reply, took, eof) = exchange(&h, &[&vec![b'a'; HEAD_LIMIT + 1]]);
+        let (reply, took, eof) = exchange(&h, &[&vec![b'a'; MAX_HEAD + 1]]);
         assert_eq!(answers(&reply), 0, "{reply:?}");
         assert!(eof && took < Duration::from_secs(3), "eof={eof} after {took:?}");
     }
@@ -1068,58 +1002,248 @@ mod tests {
         writer.join().unwrap();
     }
 
-    /// The end of a chunked body is not tracked, so its sender's silence still counts against the read timeout.
-    #[test]
-    fn a_chunked_request_is_still_cut_off_at_the_read_timeout() {
-        let h = short_read(Duration::from_secs(8));
-        let writer = hold_database(&h, Duration::from_secs(3));
+    /// A signed push sent chunked, in two chunks, with an extension on one.
+    fn chunked_post(id: &str) -> String {
         let sig = format!("sha256={}", sign(GH_SECRET, PUSH_MAIN.as_bytes()));
-        let request = format!(
-            "POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: chunked\r\nX-Hub-Signature-256: {sig}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{PUSH_MAIN}\r\n0\r\n\r\n",
-            PUSH_MAIN.len()
-        );
-        let (reply, took, eof) = exchange(&h, &[request.as_bytes()]);
-        assert_eq!(answers(&reply), 0, "{reply:?}");
-        assert!(eof && took < Duration::from_secs(2), "eof={eof} after {took:?}");
+        let (a, b) = PUSH_MAIN.split_at(PUSH_MAIN.len() / 2);
+        format!(
+            "POST /hooks/github HTTP/1.1\r\nHost: hooks.example.com\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: {id}\r\nX-Hub-Signature-256: {sig}\r\nTransfer-Encoding: Chunked\r\n\r\n{:x}\r\n{a}\r\n{:X};x=y\r\n{b}\r\n0\r\n\r\n",
+            a.len(),
+            b.len()
+        )
+    }
+
+    #[test]
+    fn a_chunked_request_waits_for_a_slow_answer_like_any_other() {
+        let h = short_read(Duration::from_secs(8));
+        let writer = hold_database(&h, Duration::from_millis(1200));
+        let (reply, _, _) = exchange(&h, &[chunked_post("chunked").as_bytes()]);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+        assert_eq!(h.count("deliveries"), 1);
+        writer.join().unwrap();
+    }
+
+    /// Requests whose framing is read one way or not at all. Each is refused, and the receiver goes on.
+    #[test]
+    fn a_request_with_doubtful_framing_is_refused() {
+        let h = Harness::new(false);
+        let huge = "4611686018427387904";
+        let start = "POST /hooks/github HTTP/1.1\r\nHost: hooks.example.com\r\n";
+        for (rest, status) in [
+            (format!("cOnTeNt-LeNgTh: {huge}\r\n\r\n"), "413"),
+            (format!(" Content-Length: {huge}\r\n\r\n"), "400"),
+            (format!("\tContent-Length: {huge}\r\n\r\n"), "400"),
+            (format!("Content-Length : {huge}\r\n\r\n"), "400"),
+            (format!("Content-Length: 0\r\nContent-Length: {huge}\r\n\r\n"), "400"),
+            (format!("Content-Length: {huge}\r\nContent-Length: 0\r\n\r\n"), "400"),
+            ("Content-Length: +2\r\n\r\n{}".to_string(), "400"),
+            ("Content-Length: 18446744073709551616\r\n\r\n".to_string(), "400"),
+            (format!("Content-Length: {huge}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), "400"),
+            ("Transfer-Encoding: gzip\r\n\r\n".to_string(), "400"),
+            ("Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".to_string(), "400"),
+            ("Transfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n".to_string(), "413"),
+            ("Transfer-Encoding: chunked\r\n\r\n10000000000000000\r\n".to_string(), "400"),
+            ("Transfer-Encoding: chunked\r\n\r\n+2\r\n{}\r\n0\r\n\r\n".to_string(), "400"),
+            ("Transfer-Encoding: chunked\r\n\r\n2\r\n{}0\r\n\r\n".to_string(), "400"),
+            ("\r\n".to_string(), "411"),
+        ] {
+            let (reply, _, eof) = exchange(&h, &[format!("{start}{rest}").as_bytes()]);
+            assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{rest:?}: {reply:?}");
+            assert!(eof, "{rest:?}");
+        }
+        // A version this receiver does not speak ends the connection; what follows it is never read as a request.
+        let mut smuggled = b"GET / HTTP/2.0\r\nHost: hooks.example.com\r\n\r\n".to_vec();
+        smuggled.extend_from_slice(format!("{start}Content-Length: {huge}\r\n\r\n").as_bytes());
+        let (reply, _, eof) = exchange(&h, &[&smuggled]);
+        assert_eq!(answers(&reply), 1, "{reply:?}");
+        assert!(reply.starts_with("HTTP/1.1 400") && eof, "{reply:?}");
+        assert_eq!(h.count("deliveries"), 0);
+        let (reply, _, _) = exchange(&h, &[&signed_post("after-doubt", "")]);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+    }
+
+    #[test]
+    fn a_client_that_expects_continue_is_asked_for_its_body() {
+        let h = Harness::new(false);
+        let request = signed_post("expect", "Expect: 100-continue\r\n");
+        let (head, body) = request.split_at(request.len() - PUSH_MAIN.len());
+        let mut s = TcpStream::connect(h.addr()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(head).unwrap();
+        let mut asked = [0u8; 25];
+        s.read_exact(&mut asked).unwrap();
+        assert_eq!(&asked, b"HTTP/1.1 100 Continue\r\n\r\n");
+        s.write_all(body).unwrap();
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+        // A refused one is not asked.
+        let (reply, _, _) = exchange(&h, &[b"POST /nope HTTP/1.1\r\nHost: 127.0.0.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n"]);
+        assert!(reply.starts_with("HTTP/1.1 404"), "{reply:?}");
+    }
+
+    /// A connection that gives up leaves its job queued, so a stalled database can fill the queue.
+    #[test]
+    fn a_delivery_dropped_for_a_full_queue_is_logged() {
+        let h = Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime: Duration::from_millis(300), max_conns: 1 });
+        let writer = hold_database(&h, Duration::from_secs(5));
+        // One each for the handlers, one to wait in the queue, and one too many.
+        for i in 0..(HANDLERS + 2) {
+            let (reply, _, _) = exchange(&h, &[&signed_post(&format!("q-{i}"), "")]);
+            assert_eq!(answers(&reply), 0, "{reply:?}");
+        }
+        // It names the lost delivery, so that it can be sent again.
+        assert_eq!(h.log_lines(), vec![format!("kiln-runtime daemon: hook github push q-{} -> queue full, dropped", HANDLERS + 1)]);
+        writer.join().unwrap();
+    }
+
+    /// The line is written before the signature is checked, so what a sender puts in it is cleaned first.
+    #[test]
+    fn the_line_for_a_dropped_delivery_holds_only_clean_names() {
+        let h = Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime: Duration::from_millis(300), max_conns: 1 });
+        let writer = hold_database(&h, Duration::from_secs(5));
+        for i in 0..=HANDLERS {
+            exchange(&h, &[&signed_post(&format!("q-{i}"), "")]);
+        }
+        let post = |path: &str, headers: &str| format!("POST {path} HTTP/1.1\r\nHost: hooks.example.com\r\n{headers}Content-Length: 14\r\n\r\nPAYLOAD-MARKER");
+        exchange(&h, &[post("/hooks/linear", "Linear-Delivery: l-1\r\n").as_bytes()]);
+        exchange(&h, &[post("/hooks/github", "X-GitHub-Event: a b\r\nX-GitHub-Delivery: bad id!\r\n").as_bytes()]);
+        exchange(&h, &[post("/hooks/linear", "").as_bytes()]);
+        let dropped = |what: &str| format!("kiln-runtime daemon: hook {what} -> queue full, dropped");
+        assert_eq!(h.log_lines(), vec![dropped("linear ? l-1"), dropped("github unknown ?"), dropped("linear ? ?")]);
         writer.join().unwrap();
     }
 
     #[test]
-    fn a_request_is_whole_once_its_headers_and_announced_body_have_arrived() {
-        let mut f = Framing::default();
-        assert!(!f.take(b"POST / HTTP/1.1\r\nContent-Le"));
-        assert!(!f.take(b"ngth: 4\r\n\r"));
-        assert!(!f.take(b"\nab"));
-        assert!(f.take(b"cd"));
-        assert!(Framing::default().take(b"GET / HTTP/1.1\r\n\r\n"), "no body announced");
-        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"));
-        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\nContent-Length: many\r\n\r\n"));
+    fn deliveries_still_queued_at_shutdown_are_logged() {
+        let mut h = Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime: Duration::from_millis(300), max_conns: 1 });
+        let writer = hold_database(&h, Duration::from_secs(3));
+        for i in 0..=HANDLERS {
+            exchange(&h, &[&signed_post(&format!("s-{i}"), "")]);
+        }
+        h.rx.take().unwrap().stop();
+        let dropped = format!("kiln-runtime daemon: hook github push s-{HANDLERS} -> shutting down, dropped");
+        assert!(h.log_lines().contains(&dropped), "{:?}", h.log_lines());
+        writer.join().unwrap();
     }
 
     #[test]
-    fn header_names_are_read_in_any_case_and_extra_bytes_are_ignored() {
-        let mut f = Framing::default();
-        assert!(f.take(b"POST / HTTP/1.1\r\ncontent-length: 2\r\n\r\nabcd"));
-        assert!(f.take(b"more"));
-        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n"));
+    fn a_spell_of_trouble_is_said_once() {
+        let mut said = false;
+        let heard: Vec<bool> = [true, true, false, true].into_iter().map(|failing| first_of_a_spell(&mut said, failing)).collect();
+        assert_eq!(heard, [true, false, false, true]);
     }
 
     #[test]
-    fn two_content_lengths_that_differ_are_never_called_whole() {
-        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\nContent-Length: 9\r\nContent-Length: 0\r\n\r\n"));
+    fn a_connection_over_the_cap_is_closed_unanswered() {
+        let h = Harness::with_limits(false, Limits { read: Duration::from_secs(3), lifetime: Duration::from_secs(5), max_conns: 1 });
+        let held = TcpStream::connect(h.addr()).unwrap();
+        let (reply, took, eof) = exchange(&h, &[&signed_post("over", "")]);
+        assert_eq!(answers(&reply), 0, "{reply:?}");
+        assert!(eof && took < Duration::from_secs(2), "eof={eof} after {took:?}");
+        exchange(&h, &[&signed_post("over-again", "")]);
+        assert_eq!(h.log_lines(), vec!["kiln-runtime daemon: hook connections are being dropped: 1 already open".to_string()]);
+        drop(held);
+        std::thread::sleep(Duration::from_millis(200));
+        let (reply, _, _) = exchange(&h, &[&signed_post("freed", "")]);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
     }
 
-    /// `tiny_http` trims a header line, so it waits for this body: the request is not whole without it.
+    /// Sends `request`, then finishes sending, and returns all that comes back.
+    fn send_and_finish(h: &Harness, request: &[u8]) -> String {
+        let mut s = TcpStream::connect(h.addr()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(request).unwrap();
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).unwrap();
+        reply
+    }
+
+    const PUBLIC_POST: &str = "POST /hooks/github HTTP/1.1\r\nHost: hooks.example.com\r\n";
+
     #[test]
-    fn an_indented_header_line_counts() {
-        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\n Content-Length: 9\r\n\r\n"));
-        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\n\tTransfer-Encoding: chunked\r\n\r\n"));
+    fn a_body_that_ends_early_or_is_badly_chunked_is_400() {
+        let h = Harness::new(false);
+        let chunked = |chunks: &str| format!("Transfer-Encoding: chunked\r\n\r\n{chunks}");
+        for rest in [
+            "Content-Length: 9\r\n\r\n{}".to_string(),
+            chunked("9\r\n{}"),
+            chunked("2\r\n{}\r\n"),
+            chunked(&format!("2;{}\r\n{{}}\r\n0\r\n\r\n", "x".repeat(200))),
+            chunked("\r\n"),
+            chunked("2\n{}\r\n0\r\n\r\n"),
+            chunked("2\r\n{}\n0\r\n\r\n"),
+        ] {
+            let reply = send_and_finish(&h, format!("{PUBLIC_POST}{rest}").as_bytes());
+            assert!(reply.starts_with("HTTP/1.1 400"), "{rest:?}: {reply:?}");
+        }
+        assert_eq!(h.log_lines(), vec!["kiln-runtime daemon: hook github ? ? -> refused 400".to_string(); 7]);
     }
 
     #[test]
-    fn headers_over_the_limit_are_never_called_whole() {
-        let long = format!("GET / HTTP/1.1\r\nX-Long: {}\r\n\r\n", "a".repeat(HEAD_LIMIT));
-        assert!(!Framing::default().take(long.as_bytes()));
+    fn a_chunked_body_that_stalls_is_closed_unanswered() {
+        let h = short_read(Duration::from_secs(8));
+        let request = format!("{PUBLIC_POST}Transfer-Encoding: chunked\r\n\r\n9\r\n{{}}");
+        let (reply, took, eof) = exchange(&h, &[request.as_bytes()]);
+        assert_eq!(answers(&reply), 0, "{reply:?}");
+        assert!(eof && took < Duration::from_secs(2), "eof={eof} after {took:?}");
+    }
+
+    /// A sender whose deliveries are refused before they are verified must still show in the log.
+    #[test]
+    fn a_hook_request_refused_while_being_read_is_logged() {
+        let h = short_read(Duration::from_secs(8));
+        send_and_finish(&h, format!("{PUBLIC_POST}X-GitHub-Event: push\r\nX-GitHub-Delivery: lost-1\r\n\r\n").as_bytes());
+        send_and_finish(&h, format!("{PUBLIC_POST}Content-Length: 2000000\r\n\r\n").as_bytes());
+        exchange(&h, &[format!("{PUBLIC_POST}Content-Length: 9\r\n\r\n{{}}").as_bytes()]);
+        // Not a delivery at all: a scanner's requests add no lines.
+        send_and_finish(&h, b"POST /nope HTTP/1.1\r\nHost: hooks.example.com\r\n\r\n");
+        send_and_finish(&h, b"GET /hooks/github HTTP/1.1\r\nHost: hooks.example.com\r\n\r\n");
+        let line = |outcome: &str| format!("kiln-runtime daemon: hook github ? ? -> {outcome}");
+        send_and_finish(&h, b"POST /hooks/linear HTTP/1.1\r\nHost: hooks.example.com\r\nContent-Length: +1\r\n\r\nPAYLOAD-MARKER");
+        let linear = "kiln-runtime daemon: hook linear ? ? -> refused 400".to_string();
+        let named = "kiln-runtime daemon: hook github push lost-1 -> refused 411".to_string();
+        assert_eq!(h.log_lines(), vec![named, line("refused 413"), line("no whole body"), linear]);
+    }
+
+    #[test]
+    fn a_head_over_a_limit_is_closed_unanswered() {
+        let h = Harness::new(false);
+        for extra in ["X: a\r\n".repeat(65), format!("X-Long: {}\r\n", "a".repeat(MAX_HEAD))] {
+            let (reply, _, eof) = exchange(&h, &[&signed_post("too-much-head", &extra)]);
+            assert_eq!(answers(&reply), 0, "{reply:?}");
+            assert!(eof);
+        }
+        assert_eq!(h.count("deliveries"), 0);
+        assert!(h.log_lines().is_empty(), "{:?}", h.log_lines());
+    }
+
+    #[test]
+    fn a_body_of_exactly_the_limit_is_taken_sized_or_chunked() {
+        let h = Harness::new(false);
+        // JSON allows the padding, so only the length is in question.
+        let body = format!("{PUSH_MAIN}{}", " ".repeat(request::BODY_LIMIT - PUSH_MAIN.len()));
+        assert_eq!(h.github("push", "sized-at-limit", &body), 200);
+        let sig = format!("sha256={}", sign(GH_SECRET, body.as_bytes()));
+        let (a, b) = body.split_at(request::BODY_LIMIT / 2);
+        let chunked = format!(
+            "{PUBLIC_POST}X-GitHub-Event: push\r\nX-GitHub-Delivery: chunked-at-limit\r\nX-Hub-Signature-256: {sig}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\nX-Trailer: 1\r\n\r\n",
+            a.len(),
+            b.len()
+        );
+        let (reply, _, _) = exchange(&h, &[chunked.as_bytes()]);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+        assert_eq!(h.count("deliveries"), 2);
+    }
+
+    #[test]
+    fn a_body_is_not_asked_for_when_its_framing_is_refused() {
+        let h = Harness::new(false);
+        for (rest, status) in [("Content-Length: 2000000\r\n", "413"), ("Content-Length: +2\r\n", "400"), ("Transfer-Encoding: gzip\r\n", "400"), ("", "411")] {
+            let reply = send_and_finish(&h, format!("{PUBLIC_POST}Expect: 100-continue\r\n{rest}\r\n").as_bytes());
+            assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{rest:?}: {reply:?}");
+        }
     }
 
     #[test]
@@ -1201,38 +1325,32 @@ mod tests {
     }
 
     /// Opens a connection whose request has complete headers (a body of 100 bytes) and then trickles the body.
-    fn trickler(addr: SocketAddr, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+    /// Returns how long the receiver let it go on, giving up after ten seconds.
+    fn trickler(addr: SocketAddr) -> std::thread::JoinHandle<Duration> {
         std::thread::spawn(move || {
-            let Ok(mut s) = TcpStream::connect(addr) else {
-                return;
-            };
-            if s.write_all(b"POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n").is_err() {
-                return;
-            }
-            while !stop.load(Ordering::SeqCst) {
+            let started = Instant::now();
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(b"POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n").unwrap();
+            while started.elapsed() < Duration::from_secs(10) && s.write_all(b"x").is_ok() {
                 std::thread::sleep(Duration::from_millis(300));
-                if s.write_all(b"x").is_err() {
-                    return; // cut off by the receiver
-                }
             }
+            started.elapsed()
         })
     }
 
     #[test]
-    fn a_trickling_client_is_cut_off_at_the_lifetime_and_frees_the_handler() {
-        // Each byte arrives well inside the read timeout, so only the lifetime can end these connections. The push below has
-        // the same lifetime, and waits for theirs to end: it is answered if they started enough before it. So the wait
-        // between them is half the lifetime: 2.5 s for a slow machine to start them, and as much to answer.
+    fn trickling_clients_are_cut_off_at_the_lifetime_and_block_nobody() {
+        // Each byte arrives well inside the read timeout, so only the lifetime can end these connections. They reach no
+        // handler, so the push is answered at once.
         let h = Harness::with_limits(false, Limits { read: Duration::from_secs(3), lifetime: Duration::from_secs(5), max_conns: 64 });
-        let done = Arc::new(AtomicBool::new(false));
-        let tricklers: Vec<_> = (0..HANDLERS).map(|_| trickler(h.addr(), done.clone())).collect();
-        std::thread::sleep(Duration::from_millis(2500)); // all four handlers are now waiting on a body
+        let tricklers: Vec<_> = (0..HANDLERS).map(|_| trickler(h.addr())).collect();
+        std::thread::sleep(Duration::from_millis(500));
         let started = Instant::now();
         assert_eq!(h.github("push", "after-trickle", PUSH_MAIN), 200);
-        assert!(started.elapsed() < Duration::from_secs(15), "answered after {:?}", started.elapsed());
-        done.store(true, Ordering::SeqCst);
+        assert!(started.elapsed() < Duration::from_secs(3), "answered after {:?}", started.elapsed());
         for t in tricklers {
-            t.join().unwrap();
+            let lasted = t.join().unwrap();
+            assert!(lasted >= Duration::from_millis(4500) && lasted < Duration::from_secs(8), "cut off after {lasted:?}");
         }
     }
 

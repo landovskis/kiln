@@ -8,6 +8,7 @@
 use std::fmt;
 
 use crate::facts::RawIssue;
+use crate::history::HistoryEvent;
 use crate::record::Comment;
 
 /// An issue in a state the queue reads, with what the rules need of it.
@@ -32,12 +33,21 @@ pub struct Candidate {
 
 /// Everything Kiln asks of a tracker of work items. Implemented for every type that has each part.
 pub trait Tracker:
-    WorkItemSource + TeamLister + WorkItemReader + QueueSource + ProjectLister + TeamStates + WorkItemWriter + WorkItemCreator + ProposalWriter
+    WorkItemSource + TeamLister + WorkItemReader + QueueSource + ProjectLister + TeamStates + WorkItemWriter + WorkItemCreator + ProposalWriter + WorkItemHistory
 {
 }
 
 impl<T> Tracker for T where
-    T: WorkItemSource + TeamLister + WorkItemReader + QueueSource + ProjectLister + TeamStates + WorkItemWriter + WorkItemCreator + ProposalWriter
+    T: WorkItemSource
+        + TeamLister
+        + WorkItemReader
+        + QueueSource
+        + ProjectLister
+        + TeamStates
+        + WorkItemWriter
+        + WorkItemCreator
+        + ProposalWriter
+        + WorkItemHistory
 {
 }
 
@@ -92,23 +102,44 @@ pub trait TeamLister {
     fn list_team_work_items(&self, team: &str) -> Result<Vec<TeamWorkItem>, SourceError>;
 }
 
-/// A work item as a station is shown it: its text and labels, nothing about where it is in the factory's flow.
+/// A work item of a team with what the delivery figures read of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamWorkItemFacts {
+    pub identifier: String,
+    /// Milliseconds since the Unix epoch.
+    pub created_at: i64,
+    /// When the tracker completed it, in milliseconds; `None` when it is not completed.
+    pub completed_at: Option<i64>,
+    pub cancelled: bool,
+    pub labels: Vec<String>,
+    /// The identifiers of the work items it is related to, whichever way the relation was made.
+    pub related_to: Vec<String>,
+}
+
+/// Lists every work item of a team with its creation, completion and relations. Read only.
+pub trait TeamFactsLister {
+    /// An error, never a shorter list, when any work item or any of its relations could not be read.
+    fn list_team_facts(&self, team: &str) -> Result<Vec<TeamWorkItemFacts>, SourceError>;
+}
+
+/// A work item as a station is shown it: its text and labels, and the state the tracker has it in (nothing of where it is
+/// in the factory's flow).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkItemText {
     pub identifier: String,
     pub title: String,
+    /// The tracker's state name; empty when the answer carried none.
+    pub state: String,
     /// Empty when the work item has no description.
     pub description: String,
     pub labels: Vec<String>,
     pub comments: Vec<Comment>,
 }
 
-/// Reads work items for a station. Read methods only: the triage commands write nothing to the tracker.
+/// Reads work items for a station. Read methods only.
 pub trait WorkItemReader {
     /// One work item by its identifier (for example `ABC-12`), with every comment.
     fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError>;
-    /// The most recently created `limit` work items of the team (by name) that carry at least one of `labels`, newest first.
-    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<WorkItemText>, SourceError>;
 }
 
 /// A work item in the working state, with what the in-flight count needs.
@@ -119,6 +150,8 @@ pub struct WorkingItem {
     pub labels: Vec<String>,
     /// The project of the work item, if it has one.
     pub project_id: Option<String>,
+    /// A parent of other work items: it tracks them and is not work of its own.
+    pub has_sub_issues: bool,
 }
 
 pub trait QueueSource {
@@ -150,7 +183,32 @@ pub trait WorkItemWriter {
     fn remove_label(&self, identifier: &str, label: &str) -> Result<(), SourceError>;
 }
 
-/// Files a bug found while building a work item, in the team's Triage, related to that work item.
+/// A work item Kiln files itself, in a state it names, related to every work item it was filed for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixRequest<'a> {
+    pub team: &'a str,
+    /// Empty for a work item in no project.
+    pub project_id: &'a str,
+    /// The state it is filed in: the team's intake state, so it goes through the whole line like any work item.
+    pub state: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    /// Full identifiers; the new work item is related to each. Never empty.
+    pub related_to: &'a [String],
+    /// The tracker's priority: 0 none, 1 urgent to 4 low.
+    pub priority: u8,
+}
+
+/// A fix filed, and the work items it could not be related to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixFiled {
+    pub identifier: String,
+    /// Each work item the relation to failed, with why. The fix exists all the same.
+    pub unrelated: Vec<(String, String)>,
+}
+
+/// Files a bug found while building a work item, in the team's Triage, related to that work item; and a fix for a failed
+/// deploy, in the intake state.
 pub trait WorkItemCreator {
     /// Files the bug in the team's Triage state, in the project, and relates it to
     /// `related_to` (a full identifier). Returns the new work item's identifier.
@@ -158,12 +216,52 @@ pub trait WorkItemCreator {
     fn create_in_triage(&self, team: &str, project_id: &str, title: &str, description: &str, related_to: &str) -> Result<String, SourceError>;
     /// The identifier of the bug of that title Kiln already filed for `related_to`, if any.
     fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError>;
+    /// Files the work item in `req.state` with `req.priority` and relates it to every work item of `req.related_to`.
+    /// An error means nothing was created. A relation that failed after the work item was created does not undo it: the
+    /// work item is answered, with the relations that failed.
+    fn create_fix(&self, req: &FixRequest) -> Result<FixFiled, SourceError>;
+    /// Relates the fix to each of `related_to` it is not yet related to; the relations that failed, each with why.
+    fn relate_fix(&self, fix: &str, related_to: &[String]) -> Result<Vec<(String, String)>, SourceError>;
 }
 
 /// Creates a work item the ideate loop proposes: in the named state of the team, in a project if one is given.
 pub trait ProposalWriter {
     /// Returns the new work item's identifier. A state the team lacks creates nothing.
     fn create_proposal(&self, team: &str, title: &str, description: &str, state: &str, project_id: Option<&str>) -> Result<String, SourceError>;
+}
+
+/// Reads a work item's state and label changes.
+pub trait WorkItemHistory {
+    /// Every state and label change of the work item, oldest first, each with its actor and time (milliseconds). An
+    /// error, never a shorter list, when any part of it could not be read.
+    fn history(&self, identifier: &str) -> Result<Vec<HistoryEvent>, SourceError>;
+}
+
+/// Who Kiln itself is in the tracker.
+pub trait OwnIdentity {
+    /// The tracker user id the key Kiln acts with belongs to. Kiln's own moves are made by this user, which the history
+    /// cannot tell from a person's.
+    fn own_user_id(&self) -> Result<String, SourceError>;
+}
+
+/// Who a work item is assigned to after [`Notifier::assign_if_unassigned`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Assignee {
+    /// The work item had no assignee, and the person now is it.
+    Assigned,
+    /// The work item already had another assignee, who is kept.
+    AlreadyAssignedTo { email: String },
+}
+
+/// Tells a person that a work item waits for them. Separate from [`WorkItemWriter`]: a loop asks only for what it uses.
+/// People are named by email, which the tracker resolves to a user.
+pub trait Notifier {
+    /// Assigns the work item to the person when it has no assignee; one already assigned keeps its assignee, who is
+    /// answered. An email no user has is an error.
+    fn assign_if_unassigned(&self, id: &str, person_email: &str) -> Result<Assignee, SourceError>;
+    /// Posts `text` as a comment that mentions the person, after the text. A tracker that cannot make a mention it
+    /// knows to work writes nothing and answers an error.
+    fn mention(&self, id: &str, person_email: &str, text: &str) -> Result<(), SourceError>;
 }
 
 #[cfg(test)]
@@ -194,9 +292,6 @@ mod tests {
     impl WorkItemReader for Memory {
         fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError> {
             Err(not_found(identifier))
-        }
-        fn recent_with_labels(&self, _team: &str, _labels: &[String], _limit: usize) -> Result<Vec<WorkItemText>, SourceError> {
-            Ok(Vec::new())
         }
     }
     impl QueueSource for Memory {
@@ -242,11 +337,43 @@ mod tests {
         fn find_filed(&self, _related_to: &str, _title: &str) -> Result<Option<String>, SourceError> {
             Ok(None)
         }
+        fn create_fix(&self, _req: &FixRequest) -> Result<FixFiled, SourceError> {
+            Ok(FixFiled { identifier: "T-4".into(), unrelated: vec![] })
+        }
+        fn relate_fix(&self, _fix: &str, _related_to: &[String]) -> Result<Vec<(String, String)>, SourceError> {
+            Ok(vec![])
+        }
     }
     impl ProposalWriter for Memory {
         fn create_proposal(&self, _team: &str, _title: &str, _description: &str, _state: &str, _project_id: Option<&str>) -> Result<String, SourceError> {
             Ok("T-3".into())
         }
+    }
+
+    impl WorkItemHistory for Memory {
+        fn history(&self, _identifier: &str) -> Result<Vec<HistoryEvent>, SourceError> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl Notifier for Memory {
+        fn assign_if_unassigned(&self, id: &str, person_email: &str) -> Result<Assignee, SourceError> {
+            self.writes.borrow_mut().push(format!("{id}: assign {person_email}"));
+            Ok(Assignee::Assigned)
+        }
+        fn mention(&self, id: &str, person_email: &str, text: &str) -> Result<(), SourceError> {
+            self.writes.borrow_mut().push(format!("{id}: mention {person_email} {text}"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_notifier_is_a_part_of_its_own() {
+        let memory = Memory::default();
+        let notifier: &dyn Notifier = &memory;
+        assert_eq!(notifier.assign_if_unassigned("T-1", "a@b.c").unwrap(), Assignee::Assigned);
+        notifier.mention("T-1", "a@b.c", "look").unwrap();
+        assert_eq!(*memory.writes.borrow(), ["T-1: assign a@b.c", "T-1: mention a@b.c look"]);
     }
 
     #[test]
@@ -256,6 +383,7 @@ mod tests {
         assert_eq!(tracker.team_projects("T").unwrap(), [("p1".to_string(), "Docs".to_string())]);
         assert!(tracker.state_exists("T", "Proposed").unwrap());
         assert_eq!(tracker.create_proposal("T", "x", "y", "Proposed", None).unwrap(), "T-3");
+        assert!(tracker.history("T-1").unwrap().is_empty());
     }
 
     #[test]

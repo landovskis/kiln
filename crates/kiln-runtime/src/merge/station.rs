@@ -25,6 +25,7 @@ use crate::git::write::{Pub, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
 use crate::merge::github::PrState;
 use crate::merge::sonar::{SonarReads, SonarReport};
+use crate::sandbox::runner::budget_hand_back;
 use crate::store::Store;
 pub use kiln_core::code_host::PrHost;
 use kiln_core::task::Stop;
@@ -483,6 +484,10 @@ fn fix(env: &PrepEnv, issue: &str, pr: u64, head: &str, failing: &str, summary: 
     let answer = match result.answer {
         Ok(answer) => answer,
         Err(e) => {
+            // Over its token cap: the reason `budget` leads the text, with no `PR #` before it.
+            if let Some(text) = budget_hand_back(&e, "merge station") {
+                return Err(PrepOutcome::HandedBack(shown(env, &text)));
+            }
             return hand_back(env, pr, &format!("the merge station gave no usable answer ({summary} remain): {e}"));
         }
     };
@@ -1326,6 +1331,20 @@ mod tests {
         rig.station.answers.borrow_mut().push(StationResult { answer: Err("interrupted".into()), bundle: Some(vec![1]), halt: Some(Halt::Interrupted) });
         assert_eq!(rig.run(), PrepOutcome::Interrupted);
         assert!(rig.pusher.calls.borrow().is_empty() && rig.importer.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_merge_station_over_its_budget_hands_back_with_the_reason_budget_and_an_unreadable_count_does_not() {
+        let rig = Rig::new();
+        *rig.sonar.0.borrow_mut() = Ok(issue_report());
+        let refused = |why: &str| StationResult { answer: Err(why.into()), bundle: None, halt: None };
+        rig.station.answers.borrow_mut().push(refused("REFUSED budget: CLM-12 has spent 1200 tokens, and its cap is 1000"));
+        let text = handed_back(rig.run());
+        assert!(text.starts_with("budget\n\n") && text.contains("1200 tokens"), "{text}");
+        assert!(rig.pusher.calls.borrow().is_empty() && rig.importer.calls.borrow().is_empty());
+        rig.station.answers.borrow_mut().push(refused("REFUSED budget unreadable: the proxy is unreachable"));
+        let text = handed_back(rig.run());
+        assert!(!text.starts_with("budget") && text.contains("no usable answer"), "{text}");
     }
 
     #[test]

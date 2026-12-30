@@ -186,6 +186,32 @@ fn a_test_that_catches_nothing_goes_back_once_then_to_the_planner_once_then_a_ha
 }
 
 #[test]
+fn a_replanned_plan_waits_for_a_persons_approval_like_a_new_one() {
+    use kiln_core::history::{Actor, ActorKind, Change, HistoryEvent};
+    let moved = |at: i64, kind: ActorKind, from: &str, to: &str| HistoryEvent {
+        at,
+        actor: Actor { id: "bot".into(), kind },
+        change: Change::State { from: Some(from.into()), to: to.into() },
+    };
+    let mut rig = tests_rig();
+    rig.cfg.place.plan_review = Some("Plan Review".to_string());
+    rig.cfg.plan = Ok(crate::config::PlanConfig { enabled: true, require_approval_from: Some(0) });
+    // A person approved the first plan, posted at 2000 ms, long before the planner is asked again.
+    rig.w.s.borrow_mut().history =
+        Some(vec![moved(2500, ActorKind::Bot, "In Progress", "Plan Review"), moved(3000, ActorKind::Person, "Plan Review", "In Progress")]);
+    rig.w.s.borrow_mut().own_id = Some("kiln".into());
+    for _ in 0..3 {
+        rig.w.s.borrow_mut().gates.push_back(fail(brief_catches_nothing()));
+    }
+    let report = rig.run();
+    assert_eq!(rig.w.called("replan"), 1, "{report:?}");
+    // The revised plan is a new plan: nothing runs under it until a person has approved it.
+    assert_eq!(rig.w.called("gate"), 2, "the third gate must wait for the approval: {:?}", rig.w.calls.borrow());
+    assert!(rig.w.written().iter().any(|w| w == "state Plan Review"), "{:?}", rig.w.written());
+    assert_eq!((report.handed_back, report.waiting), (0, 1), "{report:?}");
+}
+
+#[test]
 fn a_replan_that_is_unusable_is_a_hand_back_with_the_full_report() {
     let cases: Vec<(&str, Reply<String>, Option<FaultsOutcome>)> = vec![
         ("which faults?", Reply::Done("QUESTION: which faults?".into()), None),
@@ -232,6 +258,44 @@ fn a_replan_that_is_unusable_is_a_hand_back_with_the_full_report() {
     }
     rig.run();
     assert_eq!(rig.w.s.borrow().labels, ["S-needs-setup"]);
+}
+
+/// Runs `replan` on the rig's issue with `reply` as the planner's answer, as the step that asks for it does; the end it came to.
+fn replanned(rig: &Rig, reply: Reply<String>) -> String {
+    rig.w.s.borrow_mut().replans.push_back(reply);
+    rig.with_env(|env| {
+        let raw = rig.w.raw();
+        let (facts, text) = read_facts(env, &raw).unwrap();
+        let ws = Workspace { dir: rig.w.dir.clone(), port: 20007 };
+        let flow = issue_flow(&facts, env.trust);
+        let work = WorkIssue { key: ID.into(), branch: BRANCH.into(), flow };
+        let head = sha(7);
+        let plan = plan_body(&facts, &text, env.trust).unwrap();
+        let cx = Ctx { id: ID, raw: &raw, facts: &facts, text: &text, plan, ws, head, work, flow };
+        match super::super::tests_flow::replan(env, &cx, "FULL REPORT") {
+            Ok(Next::End(End::HandedBack(s))) => format!("handed back: {s}"),
+            Err(End::Failed(s)) => format!("failed: {s}"),
+            Ok(_) => "went on".to_string(),
+            Err(_) => "another end".to_string(),
+        }
+    })
+}
+
+// Not ignored: it calls the step itself, so it holds while the flow is off.
+#[test]
+fn a_replan_over_its_budget_hands_back_with_the_reason_budget_and_an_unreadable_count_does_not() {
+    let rig = tests_rig();
+    let end = replanned(&rig, Reply::Failed("REFUSED budget: CLM-12 has spent 1200 tokens, and its cap is 1000".into()));
+    assert_eq!(end, "handed back: budget");
+    let text = handed_back(&rig);
+    assert_eq!(text.lines().nth(2), Some("budget"), "{text}");
+    assert!(text.contains("1200 tokens"), "{text}");
+    assert_eq!(rig.w.s.borrow().labels, ["S-needs-review"], "the label keeps it out of the next pass");
+
+    let rig = tests_rig();
+    let end = replanned(&rig, Reply::Failed("REFUSED budget unreadable: the proxy is unreachable".into()));
+    assert!(end.starts_with("failed: ") && end.contains("the proxy is unreachable"), "{end}");
+    assert!(rig.w.s.borrow().labels.is_empty());
 }
 
 #[test]
@@ -844,7 +908,8 @@ fn a_fix_the_merge_station_imported_is_checked_then_pushed_over_two_passes() {
     let third = rig.run_over(&gates, &prepare);
     assert_eq!(leases.started.get(), 1, "{third:?}");
     assert_eq!((third.handed_back, rig.w.s.borrow().pushed.clone()), (0, Some(sha(2))), "{third:?}");
-    assert_eq!(rig.w.written().last().map(String::as_str), Some("state In Review"), "{:?} {third:?}", rig.w.written());
+    let written = rig.w.written();
+    assert_eq!(written[written.len() - 5..], to_review("H2"), "{written:?} {third:?}");
 }
 
 #[test]

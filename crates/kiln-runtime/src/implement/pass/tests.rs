@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::implement::accept::OwnerInputs;
-use crate::implement::answers::{Bug, Finding as AnswerFinding, Proof, TestWriterDone, WriterDone};
+use crate::implement::answers::{Bug, Finding as AnswerFinding, Proof, TestWriterDone, WalkthroughAnswer, WriterDone};
 use crate::implement::code_answers::{ImplementAnswer, ImplementDone, RedAnswer, RedDone};
 use kiln_core::approval::Review;
 use kiln_core::facts::{IssueKey, PrFacts, WorktreeFacts};
@@ -33,6 +33,33 @@ fn sha(n: u32) -> String {
 
 fn pass_answer() -> ReviewerAnswer {
     ReviewerAnswer { verdict: ReviewVerdict::Pass, findings: vec![], test_notes: "reads well".into(), changes_stored_data: false }
+}
+
+const WALKTHROUGH: &str = "## What changed\n- the page\n\n## Evidence\n- the screenshot";
+
+fn walkthrough_answer() -> WalkthroughAnswer {
+    WalkthroughAnswer { walkthrough: WALKTHROUGH.into() }
+}
+
+/// What a pass writes to move a PR whose head is `head` to review: its walkthrough (the PR comment, then the record), the move,
+/// and the notification of the pull gate's person (`Rig::new` has one).
+fn to_review(head: &str) -> Vec<String> {
+    vec![
+        format!("pr comment walkthrough for {head}\n\n{WALKTHROUGH}\n"),
+        format!("comment **Factory \u{b7} walkthrough** `{head}`"),
+        "state In Review".to_string(),
+        "assign ada@example.com".to_string(),
+        "mention ada@example.com".to_string(),
+    ]
+}
+
+/// `writes` as the kill sweeps compare them: a walkthrough comment posted again (a pass killed between it and its record does) taken out
+/// once, and the pull gate's notification left out (a pass killed between the move to review and the notification loses it: it is
+/// best-effort, and the reminders find the work item later; `review_move` says so on its own).
+fn settled(mut writes: Vec<String>) -> Vec<String> {
+    writes.dedup_by(|a, b| a.starts_with("pr comment walkthrough for ") && a == b);
+    writes.retain(|w| w != "assign ada@example.com" && w != "mention ada@example.com");
+    writes
 }
 
 fn findings_answer() -> ReviewerAnswer {
@@ -89,6 +116,8 @@ struct State {
     writers: VecDeque<Reply<Written<WriterAnswer>>>,
     reviewers: VecDeque<Reply<ReviewerAnswer>>,
     evidence: VecDeque<Reply<EvidenceAnswer>>,
+    /// The walkthrough station's replies, in turn; a valid walkthrough when none is left.
+    walkthroughs: VecDeque<Reply<WalkthroughAnswer>>,
     captures: VecDeque<Result<Captured, CaptureError>>,
     head_lie: bool,
     // The tests flow.
@@ -148,6 +177,10 @@ struct State {
     past_conflict: bool,
     /// The merge base cannot be read.
     merge_base_fails: bool,
+    /// The work item's history, oldest first; `None` is a history that cannot be read.
+    history: Option<Vec<kiln_core::history::HistoryEvent>>,
+    /// Kiln's own tracker user id; `None` cannot be read.
+    own_id: Option<String>,
 }
 
 type Hook = Box<dyn Fn(&World)>;
@@ -161,6 +194,8 @@ struct World {
     problems_seen: RefCell<Vec<Option<String>>>,
     /// The round and the gate report each reviewer call was given.
     reviewer_seen: RefCell<Vec<(u32, String)>>,
+    /// The attempt each walkthrough call was given.
+    walkthrough_seen: RefCell<Vec<u32>>,
     prepared: RefCell<Vec<u32>>,
     /// Runs when the merge station answers `Ready`: what changes in the world between that answer and the pass's fresh reads.
     on_ready: RefCell<Option<Hook>>,
@@ -264,12 +299,13 @@ fn brief_catches_nothing() -> String {
 impl World {
     fn new(dir: &Path, flow_line: &str) -> World {
         let w = World {
-            s: RefCell::new(State { pr_bot: true, ..State::default() }),
+            s: RefCell::new(State { pr_bot: true, history: Some(Vec::new()), own_id: Some("u-kiln".into()), ..State::default() }),
             writes: RefCell::default(),
             calls: RefCell::default(),
             gate_reqs: RefCell::default(),
             problems_seen: RefCell::default(),
             reviewer_seen: RefCell::default(),
+            walkthrough_seen: RefCell::default(),
             prepared: RefCell::default(),
             on_ready: RefCell::default(),
             nwrites: Cell::new(0),
@@ -387,14 +423,11 @@ impl IssueReader for World {
         Ok(IssueText {
             identifier: identifier.into(),
             title: "Document the page".into(),
+            state: String::new(),
             description: "Please.".into(),
             labels: s.labels.clone(),
             comments: s.comments.clone(),
         })
-    }
-
-    fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
-        Ok(vec![])
     }
 }
 
@@ -462,6 +495,30 @@ impl IssueWriter for World {
     }
 }
 
+impl kiln_core::tracker::WorkItemHistory for World {
+    fn history(&self, _: &str) -> Result<Vec<kiln_core::history::HistoryEvent>, SourceError> {
+        self.call("history");
+        self.s.borrow().history.clone().ok_or_else(|| SourceError::Transport("linear is down".into()))
+    }
+}
+
+impl kiln_core::tracker::OwnIdentity for World {
+    fn own_user_id(&self) -> Result<String, SourceError> {
+        self.call("own_user_id");
+        self.s.borrow().own_id.clone().ok_or_else(|| SourceError::Transport("the viewer is unreadable".into()))
+    }
+}
+
+impl kiln_core::tracker::Notifier for World {
+    fn assign_if_unassigned(&self, _: &str, email: &str) -> Result<kiln_core::tracker::Assignee, SourceError> {
+        self.write(&format!("assign {email}")).map_err(SourceError::Command)?;
+        Ok(kiln_core::tracker::Assignee::Assigned)
+    }
+    fn mention(&self, _: &str, email: &str, _: &str) -> Result<(), SourceError> {
+        self.write(&format!("mention {email}")).map_err(SourceError::Command)
+    }
+}
+
 impl IssueCreator for World {
     fn create_in_triage(&self, _: &str, _: &str, title: &str, _: &str, related_to: &str) -> Result<String, SourceError> {
         assert_eq!(related_to, ID);
@@ -470,6 +527,14 @@ impl IssueCreator for World {
         let key = format!("CLM-{}", 100 + s.bugs.len());
         s.bugs.push((title.to_string(), key.clone()));
         Ok(key)
+    }
+
+    fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+        unreachable!("the implement loop files no fix")
+    }
+
+    fn relate_fix(&self, _: &str, _: &[String]) -> Result<Vec<(String, String)>, SourceError> {
+        unreachable!("the implement loop files no fix")
     }
 
     fn find_filed(&self, _: &str, title: &str) -> Result<Option<String>, SourceError> {
@@ -500,6 +565,12 @@ impl ImplementStations for World {
         self.s.borrow_mut().reviewers.pop_front().unwrap_or(Reply::Done(pass_answer()))
     }
 
+    fn walkthrough(&self, _: &Brief, k: u32) -> Reply<WalkthroughAnswer> {
+        self.call("walkthrough");
+        self.walkthrough_seen.borrow_mut().push(k);
+        self.s.borrow_mut().walkthroughs.pop_front().unwrap_or(Reply::Done(walkthrough_answer()))
+    }
+
     fn evidence_check(&self, _: &Brief, _: &Captured) -> Reply<EvidenceAnswer> {
         self.call("evidence_check");
         self.s.borrow_mut().evidence.pop_front().unwrap_or(Reply::Done(evidence_pass()))
@@ -524,6 +595,7 @@ impl ImplementStations for World {
             restricted_uid: 2001,
             claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
             per_station: Default::default(),
+            max_tokens_per_work_item: None,
         };
         let prompt = crate::sandbox::claude_cmd::station_prompt("AGENT", sj.issue_block, &crate::sandbox::claude_cmd::allowed_tools(sj.station, &runner));
         let argv =
@@ -797,6 +869,13 @@ impl Publisher for World {
         Ok(())
     }
 
+    fn post_pr_comment(&self, pr: u64, body: &str) -> Result<(), String> {
+        assert_eq!(pr, 9);
+        self.write(&format!("pr comment {body}"))?;
+        self.after_write();
+        Ok(())
+    }
+
     fn set_owner_block(&self, number: u64, block: Option<&str>) -> Result<(), PrError> {
         assert_eq!(number, 9);
         let held = self.s.borrow().body_extra.clone();
@@ -977,6 +1056,9 @@ impl Rig {
         cfg.repo = "o/r".into();
         cfg.needs_review_label = "S-needs-review".into();
         cfg.needs_setup_label = "S-needs-setup".into();
+        cfg.plan = Ok(crate::config::PlanConfig { enabled: true, require_approval_from: None });
+        // A move to review tells the person of the pull gate; the other gates have none here, so a hand-back tells no one.
+        cfg.notify = Ok(crate::notify::config::NotifyConfig { configured: true, pull: Some("ada@example.com".into()), ..Default::default() });
         cfg.implement = Ok(ImplementConfig {
             enabled: true,
             scratch_dir: tmp.path().join("scratch"),
@@ -1011,7 +1093,9 @@ impl Rig {
         let now = || self.now.get();
         let interrupted = || self.stop.get();
         let secrets = self.secrets.borrow().clone();
+        let notify = crate::notify::testkit::env(&self.cfg, &self.trust, &self.w);
         let env = ImplementEnv {
+            notify: notify.as_ref(),
             cfg: &self.cfg,
             trust: &self.trust,
             issues: &self.w,
@@ -1019,6 +1103,8 @@ impl Rig {
             prs: &self.w,
             worktrees: &self.w,
             writer: &self.w,
+            history: &self.w,
+            identity: &self.w,
             creator: &self.w,
             stations: &self.w,
             faults: &self.w,
@@ -1051,7 +1137,9 @@ impl Rig {
     fn run_over_all(&self, gates: &dyn Gates, prepare: &dyn Preparer, accept_gates: &dyn AcceptGates) -> ImplementReport {
         let now = || self.now.get();
         let interrupted = || self.stop.get();
+        let notify = crate::notify::testkit::env(&self.cfg, &self.trust, &self.w);
         let env = ImplementEnv {
+            notify: notify.as_ref(),
             cfg: &self.cfg,
             trust: &self.trust,
             issues: &self.w,
@@ -1059,6 +1147,8 @@ impl Rig {
             prs: &self.w,
             worktrees: &self.w,
             writer: &self.w,
+            history: &self.w,
+            identity: &self.w,
             creator: &self.w,
             stations: &self.w,
             faults: &self.w,
@@ -1193,7 +1283,8 @@ fn a_read_failure_posts_and_pushes_nothing_for_that_issue_and_the_pass_reports_i
 
 #[test]
 fn a_gate_fail_goes_back_to_the_writer_with_the_problems_and_stops_at_rounds_green() {
-    let rig = Rig::new();
+    let mut rig = Rig::new();
+    rig.cfg.place.handed_back = Some("Handed Back".into());
     for _ in 0..10 {
         rig.w
             .s
@@ -1209,12 +1300,52 @@ fn a_gate_fail_goes_back_to_the_writer_with_the_problems_and_stops_at_rounds_gre
     assert!(seen[1..].iter().all(|p| p.as_deref().is_some_and(|p| p.contains("fr-CA twin"))), "{seen:?}");
     assert_eq!(report.handed_back, 1, "{report:?}");
     let writes = rig.w.written();
-    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(writes.len(), 3, "{writes:?}");
     assert!(writes[0].starts_with("comment **Factory \u{b7} handed back** (implement)"));
     assert_eq!(writes[1], "label+ S-needs-review");
+    assert_eq!(writes[2], "state Handed Back");
     let last = rig.w.s.borrow().comments.last().unwrap().body.clone();
     assert!(last.contains("fr-CA twin") && last.contains("failed 4 times"), "{last}");
     assert!(!writes.iter().any(|w| w.starts_with("push")), "nothing is pushed before the gate passes");
+}
+
+#[test]
+fn a_hand_back_notifies_the_person_after_it_moves_the_issue() {
+    let mut rig = Rig::new();
+    rig.cfg.place.handed_back = Some("Handed Back".into());
+    rig.cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+    for _ in 0..10 {
+        rig.w.s.borrow_mut().gates.push_back(GateState::Done { verdict: GateVerdict::Fail("FAIL docs gate".into()), report: String::new() });
+    }
+    let report = rig.run();
+    assert_eq!(report.handed_back, 1, "{report:?}");
+    let writes = rig.w.written();
+    let n = writes.len();
+    assert_eq!(&writes[n - 3..], ["state Handed Back", "assign ada@example.com", "mention ada@example.com"]);
+}
+
+#[test]
+fn a_failed_notification_leaves_the_hand_back_intact_and_is_reported() {
+    let rig = || {
+        let mut rig = Rig::new();
+        rig.cfg.place.handed_back = Some("Handed Back".into());
+        rig.cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        for _ in 0..10 {
+            rig.w.s.borrow_mut().gates.push_back(GateState::Done { verdict: GateVerdict::Fail("FAIL docs gate".into()), report: String::new() });
+        }
+        rig
+    };
+    // A first pass counts the writes: the hand-back ends with the move, the assignment and the mention.
+    let first = rig();
+    first.run();
+    let total = first.w.nwrites.get();
+    let second = rig();
+    second.w.fail_at.set(Some(total - 1));
+    let report = second.run();
+    assert_eq!(report.handed_back, 1, "{report:?}");
+    let writes = second.w.written();
+    assert_eq!(writes.last().unwrap(), "state Handed Back", "the hand-back is intact and nothing follows: {writes:?}");
+    assert!(report.errors.iter().any(|e| e.contains("could not be assigned")), "{:?}", report.errors);
 }
 
 #[test]
@@ -1321,6 +1452,40 @@ fn a_failed_station_run_writes_nothing() {
     let report = rig.run();
     assert!(rig.w.written().is_empty());
     assert!(report.errors[0].contains("timed out"));
+}
+
+#[test]
+fn a_station_refused_for_the_budget_hands_the_work_item_back_with_the_reason_budget() {
+    let rig = Rig::new();
+    rig.w.s.borrow_mut().writers.push_back(Reply::Failed("REFUSED budget: CLM-12 has spent 1200 tokens, and its cap is 1000".into()));
+    let report = rig.run();
+    assert_eq!((report.handed_back, report.errors.len()), (1, 0), "{report:?}");
+    let body = rig.w.s.borrow().comments.last().unwrap().body.clone();
+    // The reason a hand-back gives is the first line under its header, and `metrics` groups by it.
+    assert_eq!(body.lines().nth(2), Some("budget"), "{body}");
+    assert!(body.contains("1200 tokens") && body.contains("max_tokens_per_work_item"), "{body}");
+    assert_eq!(rig.w.written().last().map(String::as_str), Some("label+ S-needs-review"));
+}
+
+#[test]
+fn a_station_whose_budget_cannot_be_read_is_not_handed_back() {
+    let rig = Rig::new();
+    rig.w.s.borrow_mut().writers.push_back(Reply::Failed("REFUSED budget unreadable: the proxy is unreachable".into()));
+    let report = rig.run();
+    assert_eq!(report.handed_back, 0);
+    assert!(report.errors[0].contains("the proxy is unreachable"), "{report:?}");
+    assert!(rig.w.written().is_empty());
+}
+
+#[test]
+fn a_hand_back_with_the_status_unset_writes_exactly_what_it_did() {
+    let rig = Rig::new();
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
+    rig.run();
+    let writes = rig.w.written();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(writes[0].starts_with("comment **Factory \u{b7} handed back** (implement)"));
+    assert_eq!(writes[1], "label+ S-needs-review");
 }
 
 #[test]
@@ -1528,14 +1693,11 @@ fn a_dry_run_says_what_it_would_do_and_does_nothing() {
 }
 
 #[test]
-fn max_and_an_interrupt_bound_the_pass() {
+fn an_interrupt_bounds_the_pass() {
     let rig = Rig::new();
     rig.stop.set(true);
     rig.run();
     assert!(rig.w.calls.borrow().iter().all(|c| c == "sweep"), "{:?}", rig.w.calls.borrow());
-    let rig = Rig::new();
-    let report = rig.run_with(ImplementOpts { max: Some(0), ..Default::default() });
-    assert!(report.lines.is_empty() && rig.w.written().is_empty());
 }
 
 #[test]
@@ -1575,6 +1737,7 @@ fn an_interrupt_before_the_push_pushes_nothing() {
     let now = || rig.now.get();
     let interrupted = || rig.stop.get();
     let env = ImplementEnv {
+        notify: None,
         cfg: &rig.cfg,
         trust: &rig.trust,
         issues: &rig.w,
@@ -1582,6 +1745,8 @@ fn an_interrupt_before_the_push_pushes_nothing() {
         prs: &rig.w,
         worktrees: &rig.w,
         writer: &rig.w,
+        history: &rig.w,
+        identity: &rig.w,
         creator: &rig.w,
         stations: &rig.w,
         faults: &rig.w,
@@ -1618,9 +1783,6 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
             assert_ne!(identifier, "CLM-8", "the second issue was read after the interrupt");
             self.0.w.work_item(identifier)
         }
-        fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError> {
-            self.0.w.recent_with_labels(team, labels, limit)
-        }
     }
     struct Ctrl<'a>(&'a Rig);
     impl IssueWriter for Ctrl<'_> {
@@ -1646,6 +1808,7 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
     let now = || rig.now.get();
     let interrupted = || rig.stop.get();
     let env = ImplementEnv {
+        notify: None,
         cfg: &rig.cfg,
         trust: &rig.trust,
         issues: &two,
@@ -1653,6 +1816,8 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
         prs: &rig.w,
         worktrees: &rig.w,
         writer: &ctrl,
+        history: &rig.w,
+        identity: &rig.w,
         creator: &rig.w,
         stations: &rig.w,
         faults: &rig.w,
@@ -1842,7 +2007,7 @@ fn rig_with_others() -> Rig {
 }
 
 fn dry(rig: &Rig, project: Option<&str>, issue: Option<&str>) -> Vec<String> {
-    let opts = ImplementOpts { dry_run: true, project: project.map(str::to_string), issue: issue.map(str::to_string), ..Default::default() };
+    let opts = ImplementOpts { dry_run: true, project: project.map(str::to_string), issue: issue.map(str::to_string) };
     let report = rig.run_with(opts);
     assert!(report.errors.is_empty(), "{report:?}");
     report.lines
@@ -1887,7 +2052,7 @@ fn unrestricted_pass_is_unchanged() {
     let a = Rig::new();
     let plain = a.run();
     let b = Rig::new();
-    let explicit = b.run_with(ImplementOpts { max: None, dry_run: false, project: None, issue: None });
+    let explicit = b.run_with(ImplementOpts { dry_run: false, project: None, issue: None });
     // What the pass reported before the restriction existed (the workspace's path differs from rig to rig).
     for report in [&plain, &explicit] {
         assert_eq!((report.advanced, report.handed_back, report.waiting, report.stopped.clone()), (1, 0, 1, None), "{report:?}");

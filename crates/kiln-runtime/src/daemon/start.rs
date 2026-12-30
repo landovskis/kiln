@@ -23,9 +23,9 @@ fn candidates(cfg: &Config) -> Vec<LoopKind> {
     kinds
 }
 
-/// Which loops the daemon runs. A dry run runs every loop that is configured. A live daemon runs a loop only when `kiln <loop> once` would
-/// not refuse it: each loop's own refusal function decides, so the two cannot drift apart, and its first message line
-/// is the reason a loop is skipped.
+/// Which loops the daemon runs. A dry run runs every loop that is configured. A live daemon runs a loop only when the loop's own
+/// refusal function does not refuse it, so the two cannot drift apart; its first message line is the reason a loop is
+/// skipped.
 pub fn eligible_loops(cfg: &Config, dry_run: bool) -> Eligibility {
     let kinds = candidates(cfg);
     if dry_run {
@@ -56,10 +56,10 @@ pub fn eligible_loops_all(roots: &[(PathBuf, Config)], dry_run: bool) -> Eligibi
     out
 }
 
-/// Why `kiln <loop> once` would refuse to run live, by the loop's own check.
+/// Why the loop would refuse to run live, by its own check.
 fn refusal(kind: LoopKind, cfg: &Config) -> Result<(), String> {
     match kind {
-        // `--apply` is the live deploy pass.
+        // `true` asks for the live deploy pass.
         LoopKind::Deploy => crate::deploy_dry_run(cfg, true).map(|_| ()),
         LoopKind::Merge => crate::loops::merge_refusal(cfg, false),
         LoopKind::Intake => crate::intake_refusal(cfg, false),
@@ -121,10 +121,10 @@ mod tests {
 
     fn cfg_with(s: &Sections) -> Config {
         let mut cfg = testutil::config(vec![]);
-        cfg.deploy = Ok(config::DeployConfig { enabled: s.deploy });
+        cfg.deploy = Ok(config::DeployConfig { enabled: s.deploy, timeout_minutes: 120, file_fix: true });
         cfg.intake = Ok(config::IntakeConfig { enabled: s.intake });
-        cfg.plan = Ok(config::PlanConfig { enabled: s.plan });
-        cfg.merge = Ok(config::MergeConfig { enabled: s.merge, integration_dir: "i".into(), test_timeout_minutes: 180 });
+        cfg.plan = Ok(config::PlanConfig { enabled: s.plan, require_approval_from: None });
+        cfg.merge = Ok(config::MergeConfig { enabled: s.merge, integration_dir: "i".into(), test_timeout_minutes: 180, bisect_max_runs: 3 });
         cfg.implement = Ok(config::ImplementConfig {
             enabled: s.implement,
             scratch_dir: "s".into(),
@@ -162,6 +162,7 @@ mod tests {
                 restricted_uid: 1000,
                 claude_allowed_tools: vec![],
                 per_station: Default::default(),
+                max_tokens_per_work_item: None,
             });
         }
         cfg

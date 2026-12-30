@@ -41,6 +41,8 @@ pub(crate) trait NetworkControl {
     fn set(&self, name: &str, network: &Network) -> Result<(), SandboxError>;
     /// The container is gone, or its creation failed: whatever `prepare` and `register` made for it goes.
     fn forget(&self, name: &str);
+    /// What `Sandbox::work_item_tokens` does.
+    fn work_item_tokens(&self, work_item: &str) -> Result<u64, String>;
 }
 
 /// The capabilities root's setup needs, added back after `--cap-drop ALL`.
@@ -464,6 +466,10 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
             self.drop_stage(name, &dir);
         }
         placed
+    }
+
+    fn work_item_tokens(&self, work_item: &str) -> Result<u64, String> {
+        self.net.work_item_tokens(work_item)
     }
 
     fn database_url(&self, name: &str) -> Result<String, SandboxError> {
@@ -895,6 +901,10 @@ mod tests {
         }
         fn forget(&self, name: &str) {
             self.log.borrow_mut().push(format!("net forget {name}"));
+        }
+        fn work_item_tokens(&self, work_item: &str) -> Result<u64, String> {
+            self.log.borrow_mut().push(format!("net tokens {work_item}"));
+            if work_item == "WI-12" { Ok(1234) } else { Err("no proxy".into()) }
         }
     }
 
@@ -1718,6 +1728,16 @@ mod tests {
     }
 
     #[test]
+    fn a_work_items_tokens_are_read_through_the_network_control_and_a_failure_is_an_error() {
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![]);
+        let docker = docker(&fake, &log);
+        assert_eq!(docker.work_item_tokens("WI-12"), Ok(1234));
+        assert_eq!(docker.work_item_tokens("WI-13"), Err("no proxy".to_string()));
+        assert_eq!(*log.borrow(), ["net tokens WI-12", "net tokens WI-13"]);
+    }
+
+    #[test]
     fn list_named_filters_by_prefix() {
         let log = Log::default();
         // Docker's filter matches anywhere in the name, so the answer is filtered again.
@@ -1870,6 +1890,9 @@ mod tests {
         }
         fn set(&self, _name: &str, _network: &Network) -> Result<(), SandboxError> {
             Ok(())
+        }
+        fn work_item_tokens(&self, _work_item: &str) -> Result<u64, String> {
+            Ok(0)
         }
         fn forget(&self, _name: &str) {
             let _ = crate::sandbox::Process.run("docker", &strings(&["network", "rm", &self.0]), None, Duration::from_secs(60));
@@ -2039,6 +2062,9 @@ mod tests {
         }
         fn set(&self, _name: &str, _network: &Network) -> Result<(), SandboxError> {
             Ok(())
+        }
+        fn work_item_tokens(&self, _work_item: &str) -> Result<u64, String> {
+            Ok(0)
         }
         fn forget(&self, _name: &str) {
             let _ = crate::sandbox::Process.run(

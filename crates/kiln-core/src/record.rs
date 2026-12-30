@@ -78,6 +78,18 @@ pub enum RecordKind {
     HandedBack {
         station: String,
     },
+    /// A reminder that the work item still waits in `state`.
+    Reminder {
+        state: String,
+    },
+    /// The guided walkthrough posted on the PR for the head `sha`.
+    Walkthrough {
+        sha: String,
+    },
+    /// The Urgent work item filed after this item's deploy failed.
+    DeployFix {
+        fix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +119,7 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
         "green" => RecordKind::Green { sha: sha(tail)?, fixes_rejection: fixes_rejection(lines) },
         "docs" => RecordKind::Docs { sha: sha(tail)? },
         "tests" => RecordKind::Tests { sha: sha(tail)? },
+        "walkthrough" => RecordKind::Walkthrough { sha: sha(tail)? },
         "PR" => RecordKind::Pr { url: url_first(tail)?.0 },
         "judging" => RecordKind::Judging { sha: sha(tail).unwrap_or_default() },
         "judging void" => RecordKind::JudgingVoid { sha: sha(tail)? },
@@ -124,6 +137,14 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
                 return None;
             }
             RecordKind::HandedBack { station: station.to_string() }
+        }
+        "deploy-fix" => RecordKind::DeployFix { fix: tail.split_whitespace().next()?.to_string() },
+        "reminder" => {
+            let state = tail.strip_prefix('(')?.strip_suffix(')')?;
+            if state.is_empty() {
+                return None;
+            }
+            RecordKind::Reminder { state: state.to_string() }
         }
         _ => {
             if let Some(k) = name.strip_prefix("rejected ") {
@@ -229,6 +250,14 @@ mod tests {
             Some(RecordKind::Deployed { url: s("https://github.com/o/r/actions/runs/1") })
         );
         assert_eq!(parse("**Factory \u{b7} handed back** (build)\nwhy"), Some(RecordKind::HandedBack { station: s("build") }));
+        assert_eq!(parse("**Factory \u{b7} walkthrough** `abc123`\nbody"), Some(RecordKind::Walkthrough { sha: s("abc123") }));
+    }
+
+    #[test]
+    fn a_deploy_fix_record_names_the_fix() {
+        assert_eq!(parse("**Factory \u{b7} deploy-fix** CLM-150"), Some(RecordKind::DeployFix { fix: s("CLM-150") }));
+        assert_eq!(parse("**Factory \u{b7} deploy-fix** CLM-150\nwhy"), Some(RecordKind::DeployFix { fix: s("CLM-150") }));
+        assert_eq!(parse("**Factory \u{b7} deploy-fix**"), None, "a fix with no identifier is no record");
     }
 
     const CLM95_DEPLOYED: &str = "**Factory \u{b7} deployed** https://github.com/alandovskis/cityloom/actions/runs/46292014168 (nothing to deploy)\n\n#344 merged as `3b9266b1`; its Postsubmit run passed every check and skipped Build for deploy and Deploy to Railway, as nothing the site is built from changed (tests and the version only). https://cityloom.app/ answers 200, and `/api/me` answers 401 `{\"error\":\"signed-out\"}`.";
@@ -308,8 +337,25 @@ mod tests {
             "**Factory \u{b7} review 1: maybe** `abc`",
             "**Factory \u{b7} rejected** `abc`",
             "**Factory \u{b7} handed back**",
+            "**Factory \u{b7} walkthrough**",
+            "**Factory \u{b7} walkthrough** abc123",
         ] {
             assert_eq!(parse(body), None, "{body:?}");
         }
+    }
+
+    #[test]
+    fn a_walkthrough_record_parses_with_its_sha() {
+        assert_eq!(parse("**Factory \u{b7} walkthrough** `abc123`"), Some(RecordKind::Walkthrough { sha: s("abc123") }));
+        assert_eq!(parse("**Factory \u{b7} walkthrough**"), None);
+        assert_eq!(parse("**Factory \u{b7} walkthrough** abc123"), None);
+        assert_eq!(parse("**Factory \u{b7} walkthrough** ``"), None);
+    }
+
+    #[test]
+    fn a_reminder_record_parses_with_its_state() {
+        assert_eq!(parse("**Factory \u{b7} reminder** (Plan Review)\nstill waiting"), Some(RecordKind::Reminder { state: s("Plan Review") }));
+        assert_eq!(parse("**Factory \u{b7} reminder**"), None);
+        assert_eq!(parse("**Factory \u{b7} reminder** ()"), None);
     }
 }

@@ -25,12 +25,13 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use crate::implement::accept::OwnerInputs;
-use crate::implement::answers::{EvidenceAnswer, EvidenceVerdict, ReviewVerdict, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
+use crate::implement::answers::{EvidenceAnswer, EvidenceVerdict, ReviewVerdict, ReviewerAnswer, TestWriterAnswer, WalkthroughAnswer, WriterAnswer};
 use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
 use crate::implement::import_check::Mode;
 use crate::implement::pr_text::{PrInput, ProofItem, Release, RiskLevel, evidence_url};
 use crate::implement::rules::{RoundK, Step, issue_flow, latest_plan, latest_review, next_step, review_round};
 use crate::implement::text::{self as implement_text, Finding};
+use crate::sandbox::runner::budget_hand_back;
 use crate::sandbox::runner_provision::FETCH_REFUSED;
 use kiln_core::claude::{redact, redact_except};
 use kiln_core::facts::{IssueFacts, RawIssue};
@@ -44,11 +45,13 @@ use crate::gates::cmd_accept::AcceptGates;
 use crate::git::write::{Found, PrError, PrRef, PrWrite, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
+use crate::intake::plan_approval::{self, Approval};
 use crate::intake::queue::OpenPrs;
 use crate::linear::projects::{Projects, Scope};
 use crate::linear::write::{IssueCreator, IssueWriter};
 use crate::merge::integrate::pr_number_of;
 use crate::merge::station::PrepOutcome;
+use crate::shared::handback::enter_handed_back;
 use crate::shared::source::{BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts};
 use crate::store::Store;
 use kiln_core::faults::FaultsCheck;
@@ -140,6 +143,9 @@ pub trait ImplementStations {
     /// Reads the head against the plan: `report` is the gate's report.
     fn reviewer(&self, brief: &Brief, k: u32, report: &str) -> Reply<ReviewerAnswer>;
     fn evidence_check(&self, brief: &Brief, captured: &Captured) -> Reply<EvidenceAnswer>;
+    /// The pull request walkthrough: reads the diff, the plan and the issue and writes the guided walkthrough the PR gets before
+    /// the work item moves to review. Read-only: no bundle. `k` is the attempt.
+    fn walkthrough(&self, brief: &Brief, k: u32) -> Reply<WalkthroughAnswer>;
     /// The tests flow's test-writer. The pass hands it a `brief` whose plan is cut of its `## Faults` and whose issue text holds
     /// none of the factory's records; `brief_report` is the tests gate's brief report and `findings` the review's, either may
     /// be empty. It is never given the faults or the full report.
@@ -290,6 +296,8 @@ pub trait Publisher {
     fn edit_pr(&self, number: u64, input: &PrInput) -> Result<(), PrError>;
     /// Sets (`Some`) or removes (`None`) the PR body's `### Product owner` block and changes nothing else of the body.
     fn set_owner_block(&self, number: u64, block: Option<&str>) -> Result<(), PrError>;
+    /// Posts `body` as a comment on the PR `pr`, as the App.
+    fn post_pr_comment(&self, pr: u64, body: &str) -> Result<(), String>;
 }
 
 pub struct PrepareReq<'a> {
@@ -314,12 +322,18 @@ pub trait Preparer {
 
 pub struct ImplementEnv<'a> {
     pub cfg: &'a Config,
+    /// Tells the person a hand-back waits for; `None` when the loop notifies no one.
+    pub notify: Option<&'a crate::notify::NotifyEnv<'a>>,
     pub trust: &'a Trust,
     pub issues: &'a dyn IssueSource,
     pub reader: &'a dyn IssueReader,
     pub prs: &'a dyn PrSource,
     pub worktrees: &'a dyn GitSource,
     pub writer: &'a dyn IssueWriter,
+    /// The work item's state history, read for the approval of a new plan before its worktree is made.
+    pub history: &'a dyn kiln_core::tracker::WorkItemHistory,
+    /// Who Kiln itself is in the tracker: its own moves are never a person's approval.
+    pub identity: &'a dyn kiln_core::tracker::OwnIdentity,
     /// Files the bugs the tests flow finds (task 19).
     pub creator: &'a dyn IssueCreator,
     pub stations: &'a dyn ImplementStations,
@@ -345,7 +359,6 @@ pub struct ImplementEnv<'a> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImplementOpts {
-    pub max: Option<u32>,
     pub dry_run: bool,
     /// Only the issues of the project with this Linear project id.
     pub project: Option<String>,
@@ -396,8 +409,15 @@ fn shown(text: &str) -> String {
 
 // -------------------------------------------------------------------------------------------------------- the pass
 
-/// One pass: the working issues of the docs flow, each as far as it goes. `opts.dry_run` reads and says what it would do.
+/// implement once as the loops run it: the pass, then the notifications it could not send, as errors of its report.
 pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementReport {
+    let mut report = implement_once_run(env, opts);
+    report.errors.extend(crate::notify::take_failures(env.notify));
+    report
+}
+
+/// One pass: the working issues of the docs flow, each as far as it goes. `opts.dry_run` reads and says what it would do.
+fn implement_once_run(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementReport {
     let mut report = ImplementReport::default();
     let implement = match env.cfg.implement() {
         Ok(implement) => implement,
@@ -429,7 +449,7 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
         if (env.interrupted)() || report.stopped.is_some() {
             break;
         }
-        if taken >= cap || opts.max.is_some_and(|max| taken >= max) {
+        if taken >= cap {
             break;
         }
         let id = raw.key.identifier.clone();
@@ -651,6 +671,10 @@ fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &Issu
         }
         _ => {}
     }
+    // The worktree is the first irreversible step: a new plan is checked for a person's approval before it is made.
+    if step == Step::CreateWorkspace {
+        plan_gate(env, id, facts)?;
+    }
     let work = WorkIssue { key: id.to_string(), branch: raw.branch.clone(), flow };
     let ws = match env.git.ensure_workspace(&work, (env.now)()) {
         Ok(ws) => ws,
@@ -673,6 +697,11 @@ fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &Issu
         return failed("the worktree has no head");
     };
     let plan = plan_body(facts, text, env.trust).ok_or_else(|| End::Failed("the plan record's comment cannot be found".to_string()))?;
+    // The tests flow plans an issue again once it is built (`tests_flow::replan`), and that plan is a new one: it needs a person's
+    // approval before anything runs under it, as the first did before the worktree was made.
+    if flow == Flow::Tests {
+        plan_gate(env, id, facts)?;
+    }
     let cx = Ctx { id, raw, facts, text, plan, ws, head, work, flow };
     // A finished gate that nobody needs any more frees its heavy slot. The gate step and Prepare keep theirs: the first collects
     // its own, and Prepare may be driving one (the merge station's project checks of a fix, or the recheck after a rebase) that
@@ -704,6 +733,54 @@ fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &Issu
     }
 }
 
+/// Lets the issue's worktree be made only when its plan needs no approval or a trusted person has approved it. An issue
+/// whose plan waits is moved to Plan Review (and the person told) and ends the pass waiting; one whose history cannot be
+/// read, or whose approval cannot be asked for, builds nothing and fails with the reason.
+///
+/// It runs at the creation of the worktree (`CreateWorkspace`) and, for the tests flow, which plans an issue again after it
+/// was built, at every later step: the newest plan is the one that has to be approved.
+fn plan_gate(env: &ImplementEnv, id: &str, facts: &IssueFacts) -> Result<(), End> {
+    let plan_cfg = env.cfg.plan.as_ref().map_err(|problems| End::Failed(format!("the [plan] section has problems: {}", problems.join("; "))))?;
+    let Some(record) = latest_plan(facts, env.trust) else {
+        return Ok(());
+    };
+    let trusted = |who: &str| env.trust.allows(who);
+    let (review, working) = (env.cfg.place.plan_review.as_deref().unwrap_or_default(), env.cfg.place.working.as_str());
+    let decide = |events: &[kiln_core::history::HistoryEvent]| {
+        plan_approval::decide(record.created_at, plan_cfg.require_approval_from, events, review, working, &trusted)
+    };
+    // With no events the rule answers `NotRequired` exactly when the plan needs no approval: nothing is read for such a plan.
+    let approval = match decide(&[]) {
+        Approval::NotRequired => Approval::NotRequired,
+        _ if review.is_empty() => {
+            return failed(format!("{id}: its plan needs a person's approval, but linear.states.planReview is not configured"));
+        }
+        _ => match env.history.history(id) {
+            Ok(events) => match decide(&events) {
+                // Kiln acts as a user the history cannot tell from a person: its own moves approve nothing.
+                Approval::Approved { by } => match env.identity.own_user_id() {
+                    Ok(own) if own == by => Approval::Waiting,
+                    Ok(_) => Approval::Approved { by },
+                    Err(e) => Approval::Unreadable(format!("{id}: Kiln's own user could not be read, so its plan's approval is unknown: {e}")),
+                },
+                other => other,
+            },
+            Err(e) => Approval::Unreadable(format!("{id}: its history could not be read, so its plan's approval is unknown: {e}")),
+        },
+    };
+    match approval {
+        Approval::NotRequired | Approval::Approved { .. } => Ok(()),
+        Approval::Unreadable(why) => failed(why),
+        Approval::Waiting => {
+            if facts.state != review {
+                env.writer.set_state(id, review).map_err(|e| End::Failed(format!("{id}: the issue could not be moved to {review}: {e}")))?;
+                env.notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, crate::notify::config::Gate::Plan)).map_err(End::Failed)?;
+            }
+            Err(End::Waiting(format!("its plan waits for a person's approval in {review}")))
+        }
+    }
+}
+
 fn plan_body(facts: &IssueFacts, text: &IssueText, trust: &Trust) -> Option<String> {
     let record = latest_plan(facts, trust)?;
     text.comments.iter().find(|c| c.id == record.comment_id).map(|c| c.body.clone())
@@ -711,7 +788,7 @@ fn plan_body(facts: &IssueFacts, text: &IssueText, trust: &Trust) -> Option<Stri
 
 // ----------------------------------------------------------------------------------------------------- hand-backs
 
-/// A person decides: the comment first, then the label, so that a pass killed between the two finds the same hand-back as the
+/// A person decides: the comment first, then the label, then the move to Handed Back (when configured), so that a pass killed between the two finds the same hand-back as the
 /// newest comment next time and only adds the label. The issue is read again first. Text is redacted.
 fn hand_back(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text: &str) -> Result<(), End> {
     let text = redact(&shown(text), env.secrets);
@@ -730,7 +807,8 @@ fn hand_back(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text
     if !now.labels.iter().any(|l| l == label) {
         env.writer.add_label(id, label).map_err(|e| End::Failed(format!("{id}: the label could not be added: {e}")))?;
     }
-    Ok(())
+    enter_handed_back(env.writer, &env.cfg.place, id).map_err(End::Failed)?;
+    env.notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, crate::notify::config::Gate::HandBack)).map_err(End::Failed)
 }
 
 fn handed(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text: &str) -> Result<Next, End> {
@@ -773,7 +851,13 @@ fn ask<T>(env: &ImplementEnv, id: &str, what: &str, mut call: impl FnMut() -> Re
                 let text = format!("The {what} could not start on this branch, and would not on a later pass: {}", code_flow::defused(&why));
                 return Err(code_flow::ends(env, id, &env.cfg.needs_review_label, &text));
             }
-            Reply::Failed(why) => return failed(why),
+            Reply::Failed(why) => {
+                // The work item has spent its token cap: only a person can raise it, and a pass would ask again for ever.
+                return match budget_hand_back(&why, what) {
+                    Some(text) => Err(code_flow::ends(env, id, &env.cfg.needs_review_label, &text)),
+                    None => failed(why),
+                };
+            }
             Reply::Wasted(why) => return Err(wasted(env, id, what, why)?),
             Reply::Stop(stop) => return Err(End::Stop(stop)),
         }

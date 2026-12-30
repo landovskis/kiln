@@ -1218,6 +1218,7 @@ version = "0.1.0"
 dependencies = [
  "any_spawner",
  "chrono",
+ "httparse",
  "js-sys",
  "kiln-api",
  "kiln-core",
@@ -1227,7 +1228,6 @@ dependencies = [
  "send_wrapper",
  "serde",
  "serde_json",
- "tiny_http",
  "toml",
  "wasm-bindgen",
  "wasm-bindgen-futures",

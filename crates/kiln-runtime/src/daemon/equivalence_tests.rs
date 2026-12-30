@@ -15,7 +15,7 @@
 //! What rests on unit tests, not on this module: that the receiver records a delivery id only after it has queued the
 //! wake-ups (`receiver::tests::a_store_error_is_500_and_the_id_is_not_recorded`), and the lock-busy requeue (a busy
 //! loop lock puts the row back, 30 s later, at most 20 times: `worker::tests::lock_busy_requeues_30s_and_drops_after_20`,
-//! and `daemon::cmd::tests::daemon_and_a_running_once_command_never_run_a_loop_twice` for the daemon beside a `once`).
+//! and `daemon::cmd::tests::a_held_loop_lock_keeps_the_daemon_from_running_the_loop_twice` for a lock held elsewhere).
 //!
 //! The idempotence assumption: the fake world is idempotent because every fake pass reads state before it writes. The
 //! real passes' own kill-safety is proved by their per-pass kill-sweep tests, not re-proved here; these tests prove what
@@ -36,7 +36,7 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use sha2::Sha256;
 
 use crate::config::daemon::{DaemonConfig, HooksConfig};
-use crate::daemon::cmd::{AssembleOpts, Daemon, HooksSetup, assemble, status_text};
+use crate::daemon::cmd::{AssembleOpts, Daemon, HooksSetup, assemble};
 use crate::daemon::scheduler::{self, SystemClock};
 use crate::daemon::worker::Runner;
 use crate::loops::LoopOutcome;
@@ -936,17 +936,14 @@ fn no_secret_appears_in_any_table_log_or_status() {
         }
     }
 
-    // The status, as text and as JSON.
-    let (text, ok) = status_text(&db, real_now());
-    assert!(ok && text.contains("webhook sources:"), "{text}");
-    let status = crate::daemon::status::read_status(&rig.store()).unwrap();
-    let json = serde_json::to_string(&status).unwrap();
-    assert!(json.contains("\"queue_depth\""), "{json}");
-    for shown in [&text, &json] {
+    // What the daemon recorded holds neither: the database's own bytes, its write-ahead log's included.
+    for name in [db.clone(), db.with_file_name(format!("{}-wal", db.file_name().unwrap().to_string_lossy()))] {
+        let bytes = std::fs::read(&name).unwrap_or_default();
         for secret in secrets.iter().chain([&PAYLOAD]) {
-            assert!(!shown.contains(secret), "{secret} is in the status");
+            assert!(!contains(&bytes, secret), "{secret} is in {}", name.display());
         }
     }
+    assert!(std::fs::metadata(&db).is_ok_and(|m| m.len() > 0), "the database was read");
 
     // The capture folder holds the raw bodies: the payload text is there (that is what capture is for), a secret never.
     let captured = files_under(&capture_dir);

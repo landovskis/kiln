@@ -271,6 +271,7 @@ mod tests {
         IssueText {
             identifier: "CLM-12".into(),
             title: "Draw a street".into(),
+            state: String::new(),
             description: "Make it".into(),
             labels: vec![],
             comments: vec![Comment { id: "c1".into(), author: "a".into(), created_at: 1, body: "**Factory \u{b7} plan**\nthe plan".into() }],

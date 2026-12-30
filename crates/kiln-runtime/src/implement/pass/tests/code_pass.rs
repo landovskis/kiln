@@ -111,10 +111,11 @@ fn golden_writes() -> Vec<String> {
         "accept H2 1 c1.png,c2.png,c3.png,c4.png",
         "comment **Factory \u{b7} accepted** `H2`",
         "owner block set",
-        "state In Review",
     ]
     .map(String::from)
-    .to_vec()
+    .into_iter()
+    .chain(to_review("H2"))
+    .collect()
 }
 
 // ------------------------------------------------------------------------------------------------------------- the golden pass
@@ -154,10 +155,11 @@ fn a_code_issue_goes_from_its_plan_to_review_in_one_pass() {
         "W:accept H2 1 c1.png,c2.png,c3.png,c4.png",
         "W:comment **Factory \u{b7} accepted** `H2`",
         "W:owner block set",
-        "W:state In Review",
     ]
     .map(String::from)
-    .to_vec();
+    .into_iter()
+    .chain(to_review("H2").into_iter().map(|w| format!("W:{w}")))
+    .collect();
     let got = timeline(&rig);
     assert_eq!(got, want);
     // The two that matter most, said on their own: the red PASS does not push (the first push is the green PASS's), and `accepted` comes
@@ -222,10 +224,11 @@ fn rejected_writes() -> Vec<String> {
         "accept H4 2 c1.png,c2.png,c3.png,c4.png",
         "comment **Factory \u{b7} accepted** `H4`",
         "owner block set",
-        "state In Review",
     ]
     .map(String::from)
-    .to_vec()
+    .into_iter()
+    .chain(to_review("H4"))
+    .collect()
 }
 
 #[test]
@@ -266,10 +269,11 @@ fn a_rejected_then_accepted_issue_goes_through_a_second_round() {
         "W:accept H4 2 c1.png,c2.png,c3.png,c4.png",
         "W:comment **Factory \u{b7} accepted** `H4`",
         "W:owner block set",
-        "W:state In Review",
     ]
     .map(String::from)
-    .to_vec();
+    .into_iter()
+    .chain(to_review("H4").into_iter().map(|w| format!("W:{w}")))
+    .collect::<Vec<String>>();
     assert_eq!(tail, want);
     // The first judging rejected after its verdict gate, and nothing was accepted until the second one's.
     assert!(at(&got, "C:accept_verdict") < at(&got, "W:comment **Factory \u{b7} rejected 1** `H2`"));
@@ -319,11 +323,14 @@ fn in_window(windows: &[(usize, usize)], n: usize, after: bool) -> Option<(usize
 /// - the red test-writer, the implementer, every import, the product owner and the verdict gate NEVER run more than the golden run does
 ///   (their effects are in the worktree or the issue's records before any write a kill can land on);
 /// - two writes may be repeated, and only when the kill came right after them: the evidence branch's publish (it is idempotent) and the
-///   PR body's edit after a PR that was opened but not yet recorded. Nothing else is ever written twice.
+///   PR body's edit after a PR that was opened but not yet recorded. Nothing else is ever written twice, except the walkthrough's PR
+///   comment, posted again by the pass that finds no record of it (`settled` takes that repeat out; the resume test of `review_move`
+///   says it on its own).
 fn sweep(name: &str, make: fn() -> Rig, windows: &[(usize, usize)]) {
     let whole = make();
     settle(&whole);
-    let golden = whole.w.written();
+    // Only a write that applies something can be killed after: the notification of the move is none (`settled`).
+    let golden = settled(whole.w.written());
     let golden_counts = counts(&whole);
     assert!(!whole.w.accepted_early.get(), "{name}");
     for n in 1..=golden.len() {
@@ -339,7 +346,7 @@ fn sweep(name: &str, make: fn() -> Rig, windows: &[(usize, usize)]) {
             rig.w.fail_at.set(None);
             rig.w.kill_after.set(None);
             settle(&rig);
-            let all = rig.w.written();
+            let all = settled(rig.w.written());
             let what = format!("{name}: killed at write {n}, after: {after}\n{all:#?}");
             // Never an acceptance that the verdict gate did not pass, never two outcomes for one judging.
             assert!(!rig.w.accepted_early.get(), "{what}");
@@ -355,10 +362,13 @@ fn sweep(name: &str, make: fn() -> Rig, windows: &[(usize, usize)]) {
                     // The judging stands, the screenshots may or may not be out, and a deferral and the move to review follow: nothing
                     // is accepted or rejected for that judging.
                     assert_eq!((accepted, deferred), (0, 1), "{what}");
-                    let (head, tail) = all.split_at(all.len() - 2);
+                    let (head, tail) = all.split_at(all.len() - 4);
                     assert!(head.len() >= judging && head.len() < outcome, "{what}");
                     assert_eq!(head, &golden[..head.len()], "{what}");
-                    assert!(tail[0].starts_with("comment **Factory \u{b7} deferred**") && tail[1] == "state In Review", "{what}");
+                    // The deferral, then the move to review, with the walkthrough of the head that was judged.
+                    let judged = golden[judging - 1].rsplit('`').nth(1).unwrap().to_string();
+                    assert!(tail[0].starts_with("comment **Factory \u{b7} deferred**"), "{what}");
+                    assert_eq!(tail[1..], to_review(&judged)[..3], "{what}");
                 }
                 None => {
                     // Everything is written once: the golden writes, plus the one repeat a kill right after a write allows.

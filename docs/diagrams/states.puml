@@ -2,29 +2,39 @@
 !include kiln.iuml
 title Kiln: a work item's tracker states
 
-state "To triage" as ToTriage
-state "Needs revision" as NeedsRevision <<human>>
-state "Plan review" as PlanReview <<human>>
-state "Plan approved" as PlanApproved
-state "In progress" as InProgress
-state "In review" as InReview
-state "PR approval" as PRApproval <<human>>
-state "Deploy failed" as DeployFailed <<stop>>
-state "Handed back" as HandedBack <<stop>>
+legend right
+  A state is either a tracker status or a place. A status is a real state in the tracker, kept only where a
+  person acts (To triage, Plan Review, In Review, Handed Back) and for Done and Cancelled. A place is
+  derived by `place` from the work item's records, its worktree and its pull request: the tracker shows
+  In Progress while the line works, and Deploy failed is a label. Needs revision is not a status: it is a
+  reason of Handed Back. Ideation and exploratory testing are stages 2 and 3: not built.
+endlegend
 
-state Done <<done>>
-state Cancelled <<stop>>
+state "To triage\n<size:10>status: the intake state</size>" as ToTriage
+state "Plan review\n<size:10>status: Plan Review</size>" as PlanReview <<human>>
+state "Planning\n<size:10>place</size>" as Planning
+state "Plan approved\n<size:10>place</size>" as PlanApproved
+state "In progress\n<size:10>place</size>" as InProgress
+state "Reviewing\n<size:10>place</size>" as Reviewing
+state "In review\n<size:10>place</size>" as InReview
+state "PR approval\n<size:10>status: In Review</size>" as PRApproval <<human>>
+state "Integrate\n<size:10>place</size>" as Integrate
+state "Deploy\n<size:10>place</size>" as Deploy
+state "Deploy failed\n<size:10>label: deployFailed</size>" as DeployFailed <<stop>>
+state "Handed back\n<size:10>status: Handed Back; reasons: triage,</size>\n<size:10>budget, a limit, a failed gate</size>" as HandedBack <<stop>>
+
+state "Done\n<size:10>status</size>" as Done <<done>>
+state "Cancelled\n<size:10>status</size>" as Cancelled <<stop>>
 
 [*] --> ToTriage : a task is created from a specification,\na bug is judged valid, or a fix is filed
 ToTriage --> Planning : triage passes
-ToTriage --> NeedsRevision : triage finding
-NeedsRevision --> ToTriage : human revises
+ToTriage --> HandedBack : triage finding (the reason is "triage")
 
 Planning --> PlanReview : plan has no findings, and the work item\nhas no approved specification
 Planning --> PlanApproved : plan has no findings, and the task has\nan approved specification
 Planning --> HandedBack : finding left at loop limit
-PlanReview --> PlanApproved : human approves plan
-PlanReview --> Planning : human requests changes
+PlanReview --> PlanApproved : a person moves it to In Progress
+PlanReview --> ToTriage : a person rejects the plan (stage 1: no re-plan,\nthe same plan returns to Plan Review)
 
 PlanApproved --> InProgress : in-progress limit allows
 InProgress --> Reviewing : red gate then green gate pass, test files unchanged
@@ -44,7 +54,7 @@ Deploy --> Done : pipeline and health probe pass
 Deploy --> DeployFailed : pipeline or probe fails, or times out (a stop is recorded)
 DeployFailed --> Done : its fix work item is Done
 
-HandedBack --> ToTriage : human decides
+HandedBack --> ToTriage : human decides (a triage finding is revised here)
 HandedBack --> Planning : human decides
 HandedBack --> PlanApproved : human decides
 HandedBack --> Reviewing : human decides
@@ -54,12 +64,13 @@ Done --> [*]
 Cancelled --> [*]
 
 note right of HandedBack
-  The comment names the loop and the reason.
-  A person chooses where the work item goes next.
+  The comment names the station and the reason.
+  A person chooses where the work item goes next,
+  and the label that named the kind is released then.
   A work item already on main is never handed back.
 end note
 
-state "Feature work items (from a human's request)" as Feature {
+state "Feature work items (from a human's request; stage 2, not built)" as Feature {
     state "Ideating" as Ideating
     state "Needs answers" as NeedsAnswers <<human>>
     state "Spec review" as SpecReview <<human>>
@@ -79,7 +90,7 @@ state "Feature work items (from a human's request)" as Feature {
     InDelivery --> [*] : every task Done or Cancelled
 }
 
-state "Bug review" as BugReview <<human>>
+state "Bug review\n<size:10>stage 3, not built</size>" as BugReview <<human>>
 [*] --> BugReview : exploratory testing finds a bug
 BugReview --> ToTriage : a person judges it valid
 BugReview --> Cancelled : a person judges it not valid

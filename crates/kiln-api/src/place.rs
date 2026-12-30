@@ -9,6 +9,7 @@ pub enum PlaceName {
     Closed,
     WatchDeploy,
     WaitingForPerson,
+    AwaitPlanApproval,
     InReview,
     RejectedNotBuilt { k: u32 },
     FindingsAtHead,
@@ -78,6 +79,8 @@ impl Column {
 pub enum Waiting {
     Decide,
     Approve,
+    /// A new plan in Plan Review, to approve by moving the work item out of it.
+    ApprovePlan,
 }
 
 impl PlaceName {
@@ -93,6 +96,7 @@ impl PlaceName {
             ("Closed", None) => PlaceName::Closed,
             ("WatchDeploy", None) => PlaceName::WatchDeploy,
             ("WaitingForPerson", None) => PlaceName::WaitingForPerson,
+            ("AwaitPlanApproval", None) => PlaceName::AwaitPlanApproval,
             ("InReview", None) => PlaceName::InReview,
             ("FindingsAtHead", None) => PlaceName::FindingsAtHead,
             ("ReviewOwed", None) => PlaceName::ReviewOwed,
@@ -112,12 +116,13 @@ impl PlaceName {
         }
     }
 
-    /// The coordinator's wording (`place_phrase` in `kiln/src/shadow/status.rs`).
+    /// The place in plain words.
     pub fn phrase(&self) -> String {
         match self {
             PlaceName::Closed => "closed".to_string(),
             PlaceName::WatchDeploy => "merged, deploy to watch".to_string(),
             PlaceName::WaitingForPerson => "handed back".to_string(),
+            PlaceName::AwaitPlanApproval => "plan awaits approval".to_string(),
             PlaceName::InReview => "PR in review".to_string(),
             PlaceName::RejectedNotBuilt { k } => format!("rejected {k} times, to build again"),
             PlaceName::FindingsAtHead => "review findings to fix".to_string(),
@@ -151,7 +156,7 @@ impl PlaceName {
             | PlaceName::EvidenceAndPr => Column::Build,
             PlaceName::InReview => Column::Merge,
             PlaceName::WatchDeploy => Column::Deploy,
-            PlaceName::WaitingForPerson => Column::HandedBack,
+            PlaceName::WaitingForPerson | PlaceName::AwaitPlanApproval => Column::HandedBack,
             PlaceName::Closed => Column::Done,
             PlaceName::Unplaced | PlaceName::Unknown(_) => Column::Other,
         }
@@ -193,6 +198,7 @@ impl Owner {
 pub fn waits_for_person(place: &PlaceName, owner: Owner) -> Option<Waiting> {
     match (place, owner) {
         (PlaceName::WaitingForPerson, _) => Some(Waiting::Decide),
+        (PlaceName::AwaitPlanApproval, _) => Some(Waiting::ApprovePlan),
         (PlaceName::InReview, Owner::Merge) => Some(Waiting::Approve),
         _ => None,
     }
@@ -212,6 +218,11 @@ mod tests {
     }
 
     #[test]
+    fn await_plan_approval_round_trips() {
+        assert_eq!(PlaceName::parse("AwaitPlanApproval"), PlaceName::AwaitPlanApproval);
+    }
+
+    #[test]
     fn unknown_text_is_kept_not_guessed() {
         let p = PlaceName::parse("Banana");
         assert_eq!(p, PlaceName::Unknown("Banana".into()));
@@ -226,6 +237,7 @@ mod tests {
             (Closed, "closed"),
             (WatchDeploy, "merged, deploy to watch"),
             (WaitingForPerson, "handed back"),
+            (AwaitPlanApproval, "plan awaits approval"),
             (InReview, "PR in review"),
             (RejectedNotBuilt { k: 3 }, "rejected 3 times, to build again"),
             (FindingsAtHead, "review findings to fix"),
@@ -285,6 +297,7 @@ mod tests {
             (EvidenceAndPr, C::Build),
             (InReview, C::Merge),
             (WaitingForPerson, C::HandedBack),
+            (AwaitPlanApproval, C::HandedBack),
             (WatchDeploy, C::Deploy),
             (Closed, C::Done),
             (Unplaced, C::Other),
@@ -310,6 +323,7 @@ mod tests {
         let owners = [Owner::Intake, Owner::Plan, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::None];
         for o in owners {
             assert_eq!(waits_for_person(&PlaceName::WaitingForPerson, o), Some(Waiting::Decide));
+            assert_eq!(waits_for_person(&PlaceName::AwaitPlanApproval, o), Some(Waiting::ApprovePlan));
             let expected = (o == Owner::Merge).then_some(Waiting::Approve);
             assert_eq!(waits_for_person(&PlaceName::InReview, o), expected);
             for p in [PlaceName::Closed, PlaceName::WatchDeploy, PlaceName::Review, PlaceName::Unplaced, PlaceName::Unknown("Banana".into())] {
@@ -325,6 +339,7 @@ mod tests {
             Place::Closed
             | Place::WatchDeploy
             | Place::WaitingForPerson
+            | Place::AwaitPlanApproval
             | Place::InReview
             | Place::RejectedNotBuilt { .. }
             | Place::FindingsAtHead
@@ -343,6 +358,7 @@ mod tests {
             Place::Closed,
             Place::WatchDeploy,
             Place::WaitingForPerson,
+            Place::AwaitPlanApproval,
             Place::InReview,
             Place::RejectedNotBuilt { k: 2 },
             Place::FindingsAtHead,

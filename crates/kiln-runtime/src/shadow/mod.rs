@@ -127,6 +127,8 @@ pub fn shadow_once(
     for d in &decisions {
         store.record(d)?;
     }
+    // Before the catalog, so that every project the workbench can list, and so toggle, has its row.
+    store.seed_pauses(&cfg.projects, now)?;
     // The time advances only for a pass that read everything, so a repository that stops reading shows as stale.
     store.replace_catalog(&catalog(cfg), errors.is_empty().then_some(now))?;
     Ok(ShadowReport { decisions, unplaced, errors, at: now })
@@ -160,6 +162,7 @@ fn read_issue(raw: &RawIssue, prs: &dyn PrSource, git: &dyn GitSource) -> Result
 mod tests {
     use super::*;
     use crate::shared::testutil::{FakeIssues, FakeOthers, config, issue, project, project_in};
+    use crate::store::pauses::read_pauses;
     use kiln_core::facts::PrFacts;
     use kiln_core::place::{Loop, Place};
     use kiln_core::record::Comment;
@@ -384,7 +387,7 @@ mod tests {
     fn shop(repos: &[&str]) -> Config {
         use crate::config::{ProductConfig, ProductRepo};
         let mut cfg = config(vec![project("p1", false), project("p2", true)]);
-        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect();
+        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None, sonar_project_key: None, sonar_pull_requests: None }).collect();
         cfg.products = vec![ProductConfig { name: "Shop".into(), team: "Cityloom".into(), paused_projects: vec![], repos }];
         cfg.allowed_authors = vec!["bot".into()];
         cfg
@@ -428,6 +431,29 @@ mod tests {
         let path = dir.path().join("t.db");
         assert_eq!(catalog_rows(&path, PROJECTS), ["o/r|p1|Shop|name-p1|0", "o/r|p2|Shop|name-p2|1"]);
         assert_eq!(catalog_rows(&path, REPOS), [format!("o/r|1|5|3|{NOW}")]);
+    }
+
+    #[test]
+    fn a_shadow_pass_seeds_pauses() {
+        let cfg = shop(&["o/r"]);
+        let mut issues = FakeIssues::default();
+        issues.by_team.insert("Cityloom".into(), Ok(vec![]));
+        let dir = tempfile::tempdir().unwrap();
+        run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
+        let pauses = read_pauses(&dir.path().join("t.db")).unwrap();
+        assert_eq!(pauses, std::collections::HashMap::from([("p1".to_string(), false), ("p2".to_string(), true)]));
+    }
+
+    #[test]
+    fn a_shadow_pass_keeps_a_toggle() {
+        let cfg = config(vec![project("p1", false)]);
+        let mut issues = FakeIssues::default();
+        issues.by_team.insert("Cityloom".into(), Ok(vec![]));
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(&dir);
+        store.seed_pauses(&[project("p1", true)], NOW - 10).unwrap();
+        run(&cfg, &issues, &FakeOthers::default(), &store);
+        assert_eq!(read_pauses(&dir.path().join("t.db")).unwrap().get("p1"), Some(&true));
     }
 
     #[test]

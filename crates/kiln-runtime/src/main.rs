@@ -9,6 +9,8 @@ mod intake;
 mod linear;
 mod loops;
 mod merge;
+mod metrics;
+mod notify;
 mod proxy;
 mod sandbox;
 mod shadow;
@@ -30,205 +32,22 @@ use shared::source::SecretString;
 // The merge helpers moved to `loops`; the tests below reach them through here.
 #[cfg(test)]
 use loops::{
-    MergeDeps, MergeLog, Scratch, finish_merge_pass, lexically_normal, main_dir_from, merge_lock_path, merge_refusal, merge_row, preflight, refused_or,
-    run_merge_with,
+    MergeDeps, MergeLog, Scratch, finish_merge_pass, lexically_normal, main_dir_from, merge_lock_path, merge_once_with, merge_refusal, merge_row, preflight,
+    refused_or,
 };
 
 const USAGE: &str = "usage:
-  kiln-runtime shadow once --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln-runtime shadow compare <status.md> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln-runtime deploy once [--apply] --config <kiln.toml> [--root <repository>]
-  kiln-runtime station run triage <ISSUE> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln-runtime triage compare [--limit <N>] --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln-runtime intake once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
-  kiln-runtime plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
-  kiln-runtime ideate once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]
-  kiln-runtime merge once [--dry-run] --config <kiln.toml> [--root <repository>]
-  kiln-runtime merge clear --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln-runtime implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
-  kiln-runtime daemon [--dry-run] --config <kiln.toml> [--root <repository>]
-  kiln-runtime daemon status --config <kiln.toml> [--root <repository>]
-  kiln-runtime daemon check --config <kiln.toml> [--root <repository>]
-  kiln-runtime proxy --key-file <file> --admin-token-file <file> --opa <url> --usage-file <file> --admin-from <cidr> (--help for more)";
+  kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime notify once [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime metrics --config <kiln.toml> [--root <repository>]";
 
-/// The exit code of a station command that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
+/// The exit code of a sandboxed run that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
 const EXIT_INTERRUPTED: u8 = 130;
 
 /// The live site the deploy loop probes (`.claude/agents/deploy.md`, step 3).
 const SITE: &str = "https://cityloom.app";
 
-#[derive(Debug)]
-struct Args {
-    status_file: Option<PathBuf>,
-    config: PathBuf,
-    root: PathBuf,
-    /// `deploy once` rather than `shadow`.
-    deploy: bool,
-    /// `--apply`: act, when `[deploy] enabled` is true. Without it, a dry run.
-    apply: bool,
-    /// `station run triage` or `triage compare`.
-    triage: Option<intake::triage_cmd::TriageCmd>,
-    /// `intake once`, or `plan once` when `plan` is set: the two take the same options.
-    intake: Option<intake::pass::IntakeOpts>,
-    /// `plan once` rather than `intake once`.
-    plan: bool,
-    /// `merge once` or `merge clear`.
-    merge: Option<MergeCmd>,
-    /// `--repo <owner/name>`: which paired repository a single-repository command works in.
-    repo: Option<String>,
-}
-
-/// The merge loop's commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MergeCmd {
-    /// One pass; with `dry_run` it takes no lock, opens no database and runs no command with an effect.
-    Once { dry_run: bool },
-    /// Clears a stopped batch's record so the next pass may start again.
-    Clear,
-}
-
-/// `station run triage <ISSUE>` and `triage compare [--limit N]`.
-fn parse_triage(args: &[String]) -> Result<Args, String> {
-    let mut rest = args.iter();
-    let command = match (rest.next().map(String::as_str), rest.next().map(String::as_str), rest.next().map(String::as_str)) {
-        (Some("station"), Some("run"), Some("triage")) => None,
-        (Some("triage"), Some("compare"), _) => Some(intake::triage_cmd::DEFAULT_LIMIT),
-        _ => return Err(USAGE.to_string()),
-    };
-    // `triage compare` has no further positional word, so the third word was already an option.
-    let mut rest = args.iter().skip(if command.is_some() { 2 } else { 3 });
-    let (mut config, mut root, mut limit, mut identifier, mut repo) = (None, PathBuf::from("."), command, None, None);
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
-            "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
-            "--repo" => repo = Some(rest.next().ok_or("--repo needs a repository (owner/name)")?.clone()),
-            "--limit" if limit.is_some() => {
-                let n = rest.next().ok_or("--limit needs a number")?;
-                limit = Some(n.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| format!("--limit must be a whole number above 0, not {n}"))?);
-            }
-            other if command.is_none() && identifier.is_none() && intake::triage_cmd::valid_identifier(other) => identifier = Some(other.to_string()),
-            other => return Err(format!("unexpected argument {other}\n{USAGE}")),
-        }
-    }
-    let triage = match (limit, identifier) {
-        (Some(limit), None) => intake::triage_cmd::TriageCmd::Compare { limit },
-        (None, Some(identifier)) => intake::triage_cmd::TriageCmd::Run { identifier },
-        _ => {
-            return Err(format!("station run triage needs an issue identifier such as CLM-12\n{USAGE}"));
-        }
-    };
-    let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
-    Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: Some(triage), intake: None, plan: false, merge: None, repo })
-}
-
-/// `intake once` or `plan once`, each `[--max N] [--dry-run] [--project ID] [--issue KEY]`.
-fn parse_intake(args: &[String]) -> Result<Args, String> {
-    let plan = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
-        (Some("intake"), Some("once")) => false,
-        (Some("plan"), Some("once")) => true,
-        _ => return Err(USAGE.to_string()),
-    };
-    let mut rest = args.iter().skip(2);
-    let (mut config, mut root, mut opts) = (None, PathBuf::from("."), intake::pass::IntakeOpts::default());
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
-            "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
-            "--project" => opts.project = Some(rest.next().ok_or("--project needs a Linear project id")?.clone()),
-            "--issue" => opts.issue = Some(rest.next().ok_or("--issue needs an issue identifier such as CLM-12")?.clone()),
-            "--dry-run" => opts.dry_run = true,
-            "--max" => {
-                let n = rest.next().ok_or("--max needs a number")?;
-                opts.max = Some(n.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| format!("--max must be a whole number above 0, not {n}"))?);
-            }
-            other => return Err(format!("unexpected argument {other}\n{USAGE}")),
-        }
-    }
-    let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
-    Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: None, intake: Some(opts), plan, merge: None, repo: None })
-}
-
-/// `merge once [--dry-run]` and `merge clear`.
-fn parse_merge(args: &[String]) -> Result<Args, String> {
-    let once = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
-        (Some("merge"), Some("once")) => true,
-        (Some("merge"), Some("clear")) => false,
-        _ => return Err(USAGE.to_string()),
-    };
-    let mut rest = args.iter().skip(2);
-    let (mut config, mut root, mut dry_run, mut repo) = (None, PathBuf::from("."), false, None);
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
-            "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
-            "--repo" if !once => repo = Some(rest.next().ok_or("--repo needs a repository (owner/name)")?.clone()),
-            "--dry-run" if once => dry_run = true,
-            other => return Err(format!("unexpected argument {other}\n{USAGE}")),
-        }
-    }
-    let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
-    let merge = if once { MergeCmd::Once { dry_run } } else { MergeCmd::Clear };
-    Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: None, intake: None, plan: false, merge: Some(merge), repo })
-}
-
-fn parse(args: &[String]) -> Result<Args, String> {
-    if args.first().map(String::as_str) == Some("merge") {
-        return parse_merge(args);
-    }
-    if matches!(args.first().map(String::as_str), Some("intake" | "plan")) {
-        return parse_intake(args);
-    }
-    if matches!(args.first().map(String::as_str), Some("station" | "triage")) {
-        return parse_triage(args);
-    }
-    let mut rest = args.iter();
-    let deploy = match rest.next().map(String::as_str) {
-        Some("shadow") => false,
-        Some("deploy") => true,
-        _ => return Err(USAGE.to_string()),
-    };
-    let command = match (deploy, rest.next().map(String::as_str)) {
-        (false, Some(c @ ("once" | "compare"))) => c.to_string(),
-        (true, Some("once")) => "once".to_string(),
-        _ => return Err(USAGE.to_string()),
-    };
-    let (mut status_file, mut config, mut root, mut apply, mut repo) = (None, None, PathBuf::from("."), false, None);
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
-            "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
-            "--repo" if !deploy => repo = Some(rest.next().ok_or("--repo needs a repository (owner/name)")?.clone()),
-            "--apply" if deploy => apply = true,
-            other if command == "compare" && status_file.is_none() && !other.starts_with("--") => status_file = Some(PathBuf::from(other)),
-            other => return Err(format!("unexpected argument {other}\n{USAGE}")),
-        }
-    }
-    if command == "compare" && status_file.is_none() {
-        return Err(format!("compare needs a status file\n{USAGE}"));
-    }
-    let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
-    Ok(Args { status_file, config, root, deploy, apply, triage: None, intake: None, plan: false, merge: None, repo })
-}
-
-/// The root of the one repository a single-repository command works in (`--repo`, see `git::repos::root_for`).
-fn single_root(config: &Path, root: &Path, repo: Option<&str>) -> Result<PathBuf, String> {
-    let shell = shared::shell::RealShell { interrupted: sandbox::interrupted };
-    git::repos::root_for(config, root, repo, &shell, &mut std::io::stderr().lock())
-}
-
-/// Runs one pass against the real sources. The token is read only once the
-/// configuration, which checks the token file's mode, has loaded.
-fn run_pass(args: &Args) -> Result<(Config, ShadowReport), String> {
-    shadow_pass(&args.config, &args.root, args.repo.as_deref())
-}
-
-/// `run_pass` for a configuration and root, in the one repository `--repo` picks.
-fn shadow_pass(config: &Path, root: &Path, repo: Option<&str>) -> Result<(Config, ShadowReport), String> {
-    shadow_pass_in(config, &single_root(config, root, repo)?)
-}
-
-/// `shadow_pass` in a repository already picked: `root` is its checkout. The daemon records the decisions with it.
+/// One shadow pass in `root`, a checkout of one repository. The daemon records the decisions with it.
 pub(crate) fn shadow_pass_in(config: &Path, root: &Path) -> Result<(Config, ShadowReport), String> {
     let cfg = linear::team_projects::load_resolved(root, config)?;
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
@@ -241,22 +60,16 @@ pub(crate) fn shadow_pass_in(config: &Path, root: &Path) -> Result<(Config, Shad
     Ok((cfg, report))
 }
 
-/// The text `shadow once` prints, and whether it succeeded: not when a project
-/// or team, or an issue, could not be read (the table is printed all the same).
-fn once_result(report: &ShadowReport, cfg: &Config) -> (String, bool) {
-    (shadow::status::render_status(report, cfg), report.errors.is_empty())
-}
-
-/// Whether this run is a dry run: always, unless `--apply` was given and
-/// `[deploy] enabled = true`. `--apply` without that is refused.
+/// Whether a deploy pass is a dry run: always, unless `apply` is asked and `[deploy] enabled = true`. `apply` without
+/// that is refused.
 pub(crate) fn deploy_dry_run(cfg: &Config, apply: bool) -> Result<bool, String> {
     if !apply {
         return Ok(true);
     }
     match cfg.deploy() {
         Ok(deploy) if deploy.enabled => Ok(false),
-        Ok(_) => Err("--apply is refused: [deploy] enabled is not true in the configuration; run without --apply for a dry run".to_string()),
-        Err(problems) => Err(format!("--apply is refused: the [deploy] section has problems: {}", problems.join("; "))),
+        Ok(_) => Err("the deploy pass is refused: [deploy] enabled is not true in the configuration".to_string()),
+        Err(problems) => Err(format!("the deploy pass is refused: the [deploy] section has problems: {}", problems.join("; "))),
     }
 }
 
@@ -270,6 +83,8 @@ fn describe(action: &Action) -> String {
         Action::HandBack { identifier, merge_sha, .. } => format!("hand back {identifier} (deploy failed, {merge_sha})"),
         Action::Finish { identifier, merge_sha, .. } => format!("finish {identifier}: close and remove its worktree ({merge_sha})"),
         Action::Wait { merge_sha, why } => format!("wait {merge_sha}: {why}"),
+        Action::FileFix { batch, merge_sha, .. } => format!("file an Urgent fix for the failed deploy of {} ({merge_sha})", batch.join(", ")),
+        Action::CloseWithFix { identifier, merge_sha, fix, .. } => format!("close {identifier}: its fix {fix} is Done ({merge_sha})"),
     }
 }
 
@@ -318,53 +133,9 @@ fn require_allowed_writer(linear: &linear::LinearClient, allowed_authors: &[Stri
     Err(format!("refused: the Linear key belongs to user {viewer}, who is not in allowed_authors; Kiln's own records would not be trusted"))
 }
 
-fn run_deploy(args: &Args) -> Result<bool, String> {
-    let largs = loops::LoopArgs { config: args.config.clone(), root: args.root.clone() };
-    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    match loops::run_deploy_loop(&largs, loops::Mode::Live, args.apply, &mut out, &mut err) {
-        loops::LoopOutcome::Ok { .. } | loops::LoopOutcome::LockBusy => Ok(true),
-        loops::LoopOutcome::Errors { .. } => Ok(false),
-        loops::LoopOutcome::Refused(message) => Err(message),
-    }
-}
-
-/// The `[runner]` settings a station command needs, or the exit code and the problems (one per line).
-fn station_config_refusal(cfg: &Config) -> Result<&config::RunnerConfig, (u8, String)> {
-    cfg.runner().map_err(|problems| (intake::triage_cmd::EXIT_REFUSED, problems.join("\n")))
-}
-
-/// Runs a triage command against the real Linear, Docker sandboxes, git and clock. Returns the exit code.
-fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8, String> {
-    let root = single_root(&args.config, &args.root, args.repo.as_deref())?;
-    let cfg = linear::team_projects::load_resolved(&root, &args.config)?;
-    let runner = station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
-    // The read-only key: Linear is only read.
-    let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
-    let secrets = vec![token.expose().to_string()];
-    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
-    let store = store::Store::open(&cfg.db_path).map_err(|e| e.to_string())?;
-    // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
-    sandbox::install_signal_handlers();
-    let (docker, stale) = sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?;
-    let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
-    let env = intake::triage_cmd::Env {
-        cfg: &cfg,
-        runner,
-        root: &root,
-        issues: &linear,
-        sandbox: &docker,
-        infra: &stale,
-        git: &sandbox::Process,
-        store: &store,
-        now: &now,
-        interrupted: &sandbox::interrupted,
-        secrets: &secrets,
-    };
-    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    Ok(match command {
-        intake::triage_cmd::TriageCmd::Run { identifier } => intake::triage_cmd::station_run(&env, identifier, &mut out, &mut err),
-        intake::triage_cmd::TriageCmd::Compare { limit } => intake::triage_cmd::compare(&env, *limit, &mut out, &mut err),
-    })
+/// The `[runner]` settings a station run needs, or the problems (one per line).
+fn station_config_refusal(cfg: &Config) -> Result<&config::RunnerConfig, String> {
+    cfg.runner().map_err(|problems| problems.join("\n"))
 }
 
 /// Why a pass may not run, or `Ok`. A live pass needs `[intake] enabled = true`; a dry run does not (it writes
@@ -393,26 +164,7 @@ pub(crate) fn plan_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
     }
 }
 
-/// `kiln-runtime merge once` and `kiln-runtime merge clear` against the real Linear, GitHub, git and clock.
-fn run_merge(args: &Args, command: MergeCmd) -> Result<bool, String> {
-    let mode = match command {
-        MergeCmd::Clear => {
-            let largs = loops::LoopArgs { config: args.config.clone(), root: single_root(&args.config, &args.root, args.repo.as_deref())? };
-            return loops::run_merge_clear(&largs);
-        }
-        MergeCmd::Once { dry_run: true } => loops::Mode::DryRun,
-        MergeCmd::Once { dry_run: false } => loops::Mode::Live,
-    };
-    let largs = loops::LoopArgs { config: args.config.clone(), root: args.root.clone() };
-    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    match loops::run_merge_loop(&largs, mode, &mut out, &mut err) {
-        loops::LoopOutcome::Ok { .. } | loops::LoopOutcome::LockBusy => Ok(true),
-        loops::LoopOutcome::Errors { .. } => Ok(false),
-        loops::LoopOutcome::Refused(message) => Err(message),
-    }
-}
-
-/// The exit code of a command: 130 when Ctrl-C or SIGTERM ended it, whatever it answered; else 0 (finished), 1
+/// The exit code of a run: 130 when Ctrl-C or SIGTERM ended it, whatever it answered; else 0 (finished), 1
 /// (errors or a stopped batch) or 2 (refused, usage).
 fn exit_code(result: &Result<bool, String>, interrupted: bool) -> u8 {
     match (interrupted, result) {
@@ -594,66 +346,23 @@ impl kiln_core::faults::FaultsCheck for NoStation {
     }
 }
 
-/// `kiln-runtime intake once` and `kiln-runtime plan once`: Ok(true) when the pass finished (or another one runs), Ok(false) when an error stopped
-/// it, Err for a refusal (configuration, owner, self-check, refresh, usage).
-fn run_intake(args: &Args, opts: &intake::pass::IntakeOpts) -> Result<bool, String> {
-    let largs = loops::LoopArgs { config: args.config.clone(), root: args.root.clone() };
-    let mode = if opts.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
-    let restrict = loops::work::Restrict { project: opts.project.clone(), issue: opts.issue.clone() };
-    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    let run = if args.plan { loops::work::run_plan_loop } else { loops::work::run_intake_loop };
-    answer(run(&largs, mode, &restrict, opts.max, &mut out, &mut err))
-}
-
-/// What `kiln-runtime ideate once` was asked.
-#[derive(Debug)]
-struct IdeateArgs {
-    config: PathBuf,
-    root: PathBuf,
-    max: Option<u32>,
-    dry_run: bool,
-}
-
-/// `ideate once [--max N] [--dry-run]`.
-fn parse_ideate(args: &[String]) -> Result<IdeateArgs, String> {
-    if !matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)), (Some("ideate"), Some("once"))) {
-        return Err(USAGE.to_string());
-    }
-    let mut rest = args.iter().skip(2);
-    let (mut config, mut root, mut max, mut dry_run) = (None, PathBuf::from("."), None, false);
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
-            "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
-            "--dry-run" => dry_run = true,
-            "--max" => {
-                let n = rest.next().ok_or("--max needs a number")?;
-                max = Some(n.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| format!("--max must be a whole number above 0, not {n}"))?);
-            }
-            other => return Err(format!("unexpected argument {other}\n{USAGE}")),
-        }
-    }
-    let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
-    Ok(IdeateArgs { config, root, max, dry_run })
-}
-
-/// `kiln-runtime ideate once`: the same answers as `run_intake`.
-fn run_ideate(args: &[String]) -> Result<bool, String> {
-    let parsed = parse_ideate(args)?;
+/// `kiln-runtime notify once`: Ok(true) when the pass finished (or another one runs), Ok(false) when an error stopped it,
+/// Err for a refusal (configuration, usage).
+fn run_notify(args: &[String]) -> Result<bool, String> {
+    let parsed = notify::cmd::parse(args, USAGE)?;
     let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
     let mode = if parsed.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    answer(loops::ideate::run_ideate_loop(&largs, mode, parsed.max, &mut out, &mut err))
+    answer(notify::cmd::run_notify_loop(&largs, mode, &mut out, &mut err))
 }
 
-/// `kiln-runtime implement once`: the same answers as `run_intake`.
-fn run_implement(args: &[String]) -> Result<bool, String> {
-    let parsed = implement::cmd::parse(args)?;
+/// `kiln-runtime metrics`: reads the tracker, prints the monthly figures and stores them for the workbench. Exit 0 when it
+/// finished, 1 when a read or the store failed, 2 when it was refused.
+fn run_metrics(args: &[String]) -> Result<bool, String> {
+    let parsed = metrics::cmd::parse(args, USAGE)?;
     let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
-    let mode = if parsed.opts.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
-    let restrict = loops::work::Restrict { project: parsed.opts.project, issue: parsed.opts.issue };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    answer(loops::work::run_implement_loop(&largs, mode, &restrict, parsed.opts.max, &mut out, &mut err))
+    answer(metrics::cmd::run_metrics(&largs, &mut out, &mut err))
 }
 
 /// A loop's outcome as the command answers it: another pass holding the lock is no failure.
@@ -666,61 +375,21 @@ fn answer(outcome: loops::LoopOutcome) -> Result<bool, String> {
 }
 
 fn run(args: &[String]) -> Result<bool, String> {
-    if args.first().map(String::as_str) == Some("daemon") {
-        return daemon::cmd::run(args);
-    }
-    if args.first().map(String::as_str) == Some("implement") {
-        return run_implement(args);
-    }
-    if args.first().map(String::as_str) == Some("ideate") {
-        return run_ideate(args);
-    }
-    if args.first().map(String::as_str) == Some("proxy") {
+    match args.first().map(String::as_str) {
+        Some("notify") => run_notify(args),
+        Some("metrics") => run_metrics(args),
         // The credential proxy, run in its own container; it serves until killed.
-        return proxy::server::run(&args[1..]);
+        Some("proxy") => proxy::server::run(&args[1..]),
+        // Run by the code flow's steps, never by a person. Exit 0 and 1 are the gate's own; anything else is 2.
+        Some("gate-sandbox") => gates::sandbox::run_cli(args),
+        _ => daemon::cmd::run(args),
     }
-    if args.first().map(String::as_str) == Some("gate-sandbox") {
-        // Hidden: run by the code flow's steps, never by a person. Exit 0 and 1 are the gate's own; anything else is 2.
-        return gates::sandbox::run_cli(args);
-    }
-    let args = parse(args)?;
-    if let Some(opts) = &args.intake {
-        return run_intake(&args, opts);
-    }
-    if let Some(command) = args.merge {
-        return run_merge(&args, command);
-    }
-    if let Some(command) = &args.triage {
-        // Exit codes 0 and 1 are the commands' own; a refusal is the `Err` below (exit 2).
-        return match run_triage(&args, command)? {
-            intake::triage_cmd::EXIT_OK => Ok(true),
-            intake::triage_cmd::EXIT_FAILED => Ok(false),
-            _ => Err(String::new()),
-        };
-    }
-    if args.deploy {
-        return run_deploy(&args);
-    }
-    // Read the saved table first, so a bad path fails before any network use.
-    let saved = match &args.status_file {
-        Some(path) => Some(std::fs::read_to_string(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?),
-        None => None,
-    };
-    let (cfg, report) = run_pass(&args)?;
-    let Some(saved) = saved else {
-        let (text, ok) = once_result(&report, &cfg);
-        print!("{text}");
-        return Ok(ok);
-    };
-    let (text, ok) = shadow::status::render_comparison(&report, &shadow::status::compare(&report, &saved));
-    print!("{text}");
-    Ok(ok)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = run(&args);
-    // Set only by the handlers a station or merge command installs: the run was ended by Ctrl-C or SIGTERM, and its
+    // Set only by the handlers a sandboxed run installs: the run was ended by Ctrl-C or SIGTERM, and its
     // sandbox was removed on the way out.
     let interrupted = sandbox::interrupted();
     match &result {
@@ -735,71 +404,24 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_usage_is_the_daemon_notify_and_metrics() {
+        assert_eq!(
+            USAGE,
+            "usage:
+  kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime notify once [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime metrics --config <kiln.toml> [--root <repository>]"
+        );
+    }
+
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
     }
 
-    #[test]
-    fn once_fails_when_anything_could_not_be_read_and_still_prints_the_table() {
-        let cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        let mut report = ShadowReport { decisions: vec![], unplaced: vec![], errors: vec![], at: 1_796_205_600 };
-        assert!(once_result(&report, &cfg).1);
-        report.errors = vec![shadow::ProjectError { project: "name-p1".into(), message: "CLM-12: boom".into() }];
-        let (text, ok) = once_result(&report, &cfg);
-        assert!(!ok);
-        assert!(text.contains("| Issue |") && text.contains("Project name-p1 could not be read: CLM-12: boom"));
-    }
-
-    #[test]
-    fn repo_is_read_by_the_five_single_repository_commands_only() {
-        for cmd in
-            [&["shadow", "once"][..], &["shadow", "compare", "s.md"], &["station", "run", "triage", "CLM-12"], &["triage", "compare"], &["merge", "clear"]]
-        {
-            let mut a = v(cmd);
-            a.extend(v(&["--config", "t.toml", "--repo", "o/r"]));
-            assert_eq!(parse(&a).unwrap().repo.as_deref(), Some("o/r"), "{cmd:?}");
-            let mut a = v(cmd);
-            a.extend(v(&["--config", "t.toml"]));
-            assert_eq!(parse(&a).unwrap().repo, None, "{cmd:?}");
-            let mut a = v(cmd);
-            a.extend(v(&["--config", "t.toml", "--repo"]));
-            assert!(parse(&a).unwrap_err().contains("--repo needs"), "{cmd:?}");
-        }
-        for cmd in [&["deploy", "once"][..], &["merge", "once"], &["intake", "once"]] {
-            let mut a = v(cmd);
-            a.extend(v(&["--config", "t.toml", "--repo", "o/r"]));
-            assert!(parse(&a).unwrap_err().contains("unexpected argument --repo"), "{cmd:?}");
-        }
-        assert!(implement::cmd::parse(&v(&["implement", "once", "--config", "t.toml", "--repo", "o/r"])).is_err());
-    }
-
-    #[test]
-    fn usage_names_repo_on_exactly_the_five_commands() {
-        let with: Vec<&str> = USAGE.lines().filter(|l| l.contains("--repo")).collect();
-        assert_eq!(with.len(), 5, "{with:?}");
-        for l in with {
-            assert!(l.contains("[--repo <owner/name>]"), "{l}");
-            assert!(!["deploy", "intake", "implement", "daemon", "merge once"].iter().any(|w| l.contains(w)), "{l}");
-        }
-    }
-
-    #[test]
-    fn once_takes_a_config_and_defaults_the_root() {
-        let a = parse(&v(&["shadow", "once", "--config", "t.toml"])).unwrap();
-        assert_eq!((a.status_file, a.root), (None, PathBuf::from(".")));
-    }
-
-    #[test]
-    fn compare_needs_a_status_file_and_a_config() {
-        assert!(parse(&v(&["shadow", "compare", "--config", "t.toml"])).is_err());
-        assert!(parse(&v(&["shadow", "compare", "s.md"])).is_err());
-        let a = parse(&v(&["shadow", "compare", "s.md", "--config", "t.toml", "--root", "r"])).unwrap();
-        assert_eq!(a.status_file, Some(PathBuf::from("s.md")));
-    }
-
     fn cfg_with_deploy(enabled: bool) -> Config {
         let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        cfg.deploy = Ok(config::DeployConfig { enabled });
+        cfg.deploy = Ok(config::DeployConfig { enabled, timeout_minutes: 120, file_fix: true });
         cfg
     }
 
@@ -816,22 +438,15 @@ mod tests {
     }
 
     #[test]
-    fn deploy_once_is_a_dry_run_unless_apply_is_given() {
-        let a = parse(&v(&["deploy", "once", "--config", "t.toml"])).unwrap();
-        assert!(a.deploy && !a.apply);
+    fn a_deploy_pass_is_a_dry_run_unless_it_applies() {
         // A dry run needs no switch, and never acts.
-        assert_eq!(deploy_dry_run(&cfg_with_deploy(false), a.apply), Ok(true));
-        let a = parse(&v(&["deploy", "once", "--apply", "--config", "t.toml"])).unwrap();
-        assert!(a.apply);
-        // --apply belongs to deploy only.
-        assert!(parse(&v(&["shadow", "once", "--apply", "--config", "t.toml"])).is_err());
-        assert!(parse(&v(&["deploy", "compare", "--config", "t.toml"])).is_err());
+        assert_eq!(deploy_dry_run(&cfg_with_deploy(false), false), Ok(true));
     }
 
     #[test]
     fn apply_is_refused_when_deploy_is_not_enabled() {
         let e = deploy_dry_run(&cfg_with_deploy(false), true).unwrap_err();
-        assert!(e.contains("--apply is refused") && e.contains("[deploy] enabled"), "{e}");
+        assert!(e.contains("the deploy pass is refused") && e.contains("[deploy] enabled"), "{e}");
         // A bad [deploy] section is refused with its problems, not read as "off".
         let mut bad = cfg_with_deploy(true);
         bad.deploy = Err(vec!["deploy.enabled must be true or false".to_string()]);
@@ -852,7 +467,7 @@ mod tests {
     #[test]
     fn apply_runs_when_deploy_is_enabled() {
         assert_eq!(deploy_dry_run(&cfg_with_deploy(true), true), Ok(false));
-        // Without --apply it is still a dry run.
+        // Not applying, it is still a dry run.
         assert_eq!(deploy_dry_run(&cfg_with_deploy(true), false), Ok(true));
     }
 
@@ -870,16 +485,27 @@ mod tests {
             Action::HandBack { identifier: "CLM-2".into(), merge_sha: "def".into(), body: String::new() },
             Action::Finish { identifier: "CLM-3".into(), branch: "b3".into(), merge_sha: "abc".into() },
             Action::Wait { merge_sha: "fed".into(), why: "the deploy is still running".into() },
+            Action::FileFix {
+                batch: vec!["CLM-2".into(), "CLM-4".into()],
+                merge_sha: "def".into(),
+                title: "t".into(),
+                project_id: "p".into(),
+                reasons: "r".into(),
+                existing: None,
+            },
+            Action::CloseWithFix { identifier: "CLM-5".into(), branch: "b5".into(), merge_sha: "def".into(), fix: "CLM-9".into(), url: "u".into() },
         ];
         let (text, ok) = render_pass(&pass(actions.clone(), &[], &[]), true);
         assert!(ok);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 5, "{text}");
+        assert_eq!(lines.len(), 7, "{text}");
         assert!(lines[0].starts_with("would post deployed") && lines[0].contains("CLM-1"));
         assert!(lines[1].starts_with("would hand back CLM-2"));
         assert!(lines[2].starts_with("would finish CLM-3"));
         assert_eq!(lines[3], "wait fed: the deploy is still running");
-        assert!(lines[4].starts_with("dry run: nothing was changed in Linear, the worktrees or the Kiln database"));
+        assert_eq!(lines[4], "would file an Urgent fix for the failed deploy of CLM-2, CLM-4 (def)");
+        assert_eq!(lines[5], "would close CLM-5: its fix CLM-9 is Done (def)");
+        assert!(lines[6].starts_with("dry run: nothing was changed in Linear, the worktrees or the Kiln database"));
 
         let (text, ok) = render_pass(&pass(actions, &["abc: the live site could not be reached (timed out)"], &[]), true);
         assert!(!ok);
@@ -897,25 +523,8 @@ mod tests {
 
     fn cfg_with_merge(enabled: bool) -> Config {
         let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: PathBuf::from("/srv/w"), test_timeout_minutes: 180 });
+        cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: PathBuf::from("/srv/w"), test_timeout_minutes: 180, bisect_max_runs: 3 });
         cfg
-    }
-
-    #[test]
-    fn parse_merge_once_and_clear() {
-        let a = parse(&v(&["merge", "once", "--dry-run", "--config", "t.toml"])).unwrap();
-        assert_eq!((a.merge, a.root, a.config), (Some(MergeCmd::Once { dry_run: true }), PathBuf::from("."), PathBuf::from("t.toml")));
-        let a = parse(&v(&["merge", "once", "--config", "t.toml", "--root", "r"])).unwrap();
-        assert_eq!((a.merge, a.root), (Some(MergeCmd::Once { dry_run: false }), PathBuf::from("r")));
-        let a = parse(&v(&["merge", "clear", "--config", "t.toml"])).unwrap();
-        assert_eq!(a.merge, Some(MergeCmd::Clear));
-        assert!(a.intake.is_none() && a.triage.is_none() && !a.deploy);
-        // `merge once` takes no --max, `merge clear` no --dry-run; both need --config and a known word.
-        assert!(parse(&v(&["merge", "once", "--max", "1", "--config", "t.toml"])).unwrap_err().contains("unexpected argument --max"));
-        assert!(parse(&v(&["merge", "clear", "--dry-run", "--config", "t.toml"])).is_err());
-        assert!(parse(&v(&["merge", "once"])).unwrap_err().contains("--config is required"));
-        assert!(parse(&v(&["merge", "--config", "t.toml"])).is_err());
-        assert!(parse(&v(&["merge", "bogus", "--config", "t.toml"])).is_err());
     }
 
     #[test]
@@ -935,38 +544,12 @@ mod tests {
     }
 
     #[test]
-    fn intake_once_parses_max_and_dry_run() {
-        let a = parse(&v(&["intake", "once", "--config", "t.toml"])).unwrap();
-        let o = a.intake.unwrap();
-        assert_eq!((o.max, o.dry_run, a.root), (None, false, PathBuf::from(".")));
-        let a = parse(&v(&["intake", "once", "--max", "3", "--dry-run", "--config", "t.toml", "--root", "r"])).unwrap();
-        let o = a.intake.unwrap();
-        assert_eq!((o.max, o.dry_run, a.root), (Some(3), true, PathBuf::from("r")));
-        assert!(parse(&v(&["intake", "--config", "t.toml"])).is_err());
-        assert!(parse(&v(&["intake", "once", "--bogus", "--config", "t.toml"])).is_err());
-        assert!(parse(&v(&["intake", "once"])).unwrap_err().contains("--config is required"));
-    }
-
-    #[test]
-    fn plan_once_parses_like_intake_once_and_names_the_plan_loop() {
-        let a = parse(&v(&["plan", "once", "--max", "2", "--dry-run", "--project", "p-1", "--issue", "CLM-3", "--config", "t.toml", "--root", "r"])).unwrap();
-        assert!(a.plan);
-        let o = a.intake.unwrap();
-        assert_eq!((o.max, o.dry_run, o.project.as_deref(), o.issue.as_deref()), (Some(2), true, Some("p-1"), Some("CLM-3")));
-        assert!(!parse(&v(&["intake", "once", "--config", "t.toml"])).unwrap().plan);
-        assert!(parse(&v(&["plan", "--config", "t.toml"])).is_err());
-        assert!(parse(&v(&["plan", "once", "--max", "0", "--config", "t.toml"])).is_err());
-        assert!(parse(&v(&["plan", "once"])).unwrap_err().contains("--config is required"));
-        assert!(USAGE.contains("kiln-runtime plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml>"));
-    }
-
-    #[test]
     fn a_live_plan_pass_needs_its_own_switch_and_a_dry_run_none() {
         let mut cfg = cfg_with_intake(true);
-        cfg.plan = Ok(config::PlanConfig { enabled: false });
+        cfg.plan = Ok(config::PlanConfig { enabled: false, require_approval_from: None });
         let e = plan_refusal(&cfg, false).unwrap_err();
         assert!(e.contains("[plan] enabled"), "intake's switch does not plan: {e}");
-        cfg.plan = Ok(config::PlanConfig { enabled: true });
+        cfg.plan = Ok(config::PlanConfig { enabled: true, require_approval_from: None });
         assert_eq!(plan_refusal(&cfg, false), Ok(()));
         cfg.intake = Ok(config::IntakeConfig { enabled: false });
         assert_eq!(plan_refusal(&cfg, false), Ok(()), "planning runs without intake");
@@ -1022,70 +605,6 @@ mod tests {
         finish_plan_pass(&intake::pass::IntakeReport::default(), false, (50, 60), false, Some((&store, "o/r")), &mut out, &mut err);
         let last = store.loop_runs().pop().unwrap();
         assert_eq!((last.2.as_str(), last.3.as_str(), last.4, last.5.as_str()), ("plan", "pass", 60, "finished"));
-    }
-
-    #[test]
-    fn ideate_once_parses_max_dry_run_config_and_root() {
-        let o = parse_ideate(&v(&["ideate", "once", "--config", "c"])).unwrap();
-        assert_eq!((o.max, o.dry_run, o.config, o.root), (None, false, PathBuf::from("c"), PathBuf::from(".")));
-        let o = parse_ideate(&v(&["ideate", "once", "--max", "2", "--dry-run", "--config", "c", "--root", "r"])).unwrap();
-        assert_eq!((o.max, o.dry_run, o.root), (Some(2), true, PathBuf::from("r")));
-    }
-
-    #[test]
-    fn ideate_once_refuses_what_it_does_not_know() {
-        assert!(parse_ideate(&v(&["ideate", "--config", "c"])).is_err());
-        assert!(parse_ideate(&v(&["ideate", "once", "--bogus", "--config", "c"])).unwrap_err().contains("unexpected argument --bogus"));
-        assert!(parse_ideate(&v(&["ideate", "once", "--project", "p", "--config", "c"])).is_err());
-        assert!(parse_ideate(&v(&["ideate", "once"])).unwrap_err().contains("--config is required"));
-        for bad in ["0", "x", "-1"] {
-            assert!(
-                parse_ideate(&v(&["ideate", "once", "--max", bad, "--config", "c"])).unwrap_err().contains("--max must be a whole number above 0"),
-                "{bad}"
-            );
-        }
-        assert!(parse_ideate(&v(&["ideate", "once", "--max"])).is_err());
-        assert!(USAGE.contains("kiln-runtime ideate once [--max <N>] [--dry-run]"));
-    }
-
-    #[test]
-    fn once_parses_project_and_issue_options() {
-        let intake = parse(&v(&["intake", "once", "--project", "p-1", "--issue", "CLM-12", "--max", "2", "--config", "t.toml"])).unwrap().intake.unwrap();
-        assert_eq!((intake.project.as_deref(), intake.issue.as_deref(), intake.max, intake.dry_run), (Some("p-1"), Some("CLM-12"), Some(2), false));
-        let only_issue = parse(&v(&["intake", "once", "--issue", "clm-3", "--dry-run", "--config", "t.toml"])).unwrap().intake.unwrap();
-        assert_eq!((only_issue.project, only_issue.issue.as_deref(), only_issue.dry_run), (None, Some("clm-3"), true));
-        let none = parse(&v(&["intake", "once", "--config", "t.toml"])).unwrap().intake.unwrap();
-        assert_eq!((none.project, none.issue), (None, None));
-        assert!(parse(&v(&["intake", "once", "--project"])).unwrap_err().contains("--project needs"));
-
-        let p = implement::cmd::parse(&v(&["implement", "once", "--issue", "CLM-4", "--project", "p-2", "--config", "t.toml"])).unwrap();
-        assert_eq!((p.opts.project.as_deref(), p.opts.issue.as_deref(), p.opts.max, p.opts.dry_run), (Some("p-2"), Some("CLM-4"), None, false));
-        let none = implement::cmd::parse(&v(&["implement", "once", "--config", "t.toml"])).unwrap();
-        assert_eq!((none.opts.project, none.opts.issue), (None, None));
-        assert!(implement::cmd::parse(&v(&["implement", "once", "--issue"])).unwrap_err().contains("--issue needs"));
-        assert!(USAGE.contains("kiln-runtime intake once") && USAGE.matches("[--project <linear-project-id>] [--issue <KEY>]").count() == 3);
-    }
-
-    #[test]
-    fn deploy_and_merge_once_reject_issue_and_project() {
-        for command in [&["deploy", "once"][..], &["merge", "once"][..], &["merge", "clear"][..], &["shadow", "once"][..]] {
-            for option in [["--issue", "CLM-1"], ["--project", "p-1"]] {
-                let mut args: Vec<&str> = command.to_vec();
-                args.extend(option);
-                args.extend(["--config", "t.toml"]);
-                let e = parse(&v(&args)).unwrap_err();
-                assert!(e.contains(&format!("unexpected argument {}", option[0])), "{args:?}: {e}");
-            }
-        }
-    }
-
-    #[test]
-    fn max_zero_is_a_usage_error() {
-        for bad in ["0", "x", "-1", "2.5", ""] {
-            let e = parse(&v(&["intake", "once", "--max", bad, "--config", "t.toml"])).unwrap_err();
-            assert!(e.contains("--max must be a whole number above 0"), "{bad}: {e}");
-        }
-        assert!(parse(&v(&["intake", "once", "--max"])).is_err());
     }
 
     #[test]
@@ -1262,7 +781,7 @@ mod tests {
         assert!(db.exists());
     }
 
-    // ---- merge once and merge clear ----
+    // ---- the merge pass ----
 
     use std::cell::{Cell, RefCell};
     use std::sync::{Arc, Mutex};
@@ -1300,7 +819,7 @@ mod tests {
             cfg.worktrees = base.join("w");
             cfg.db_path = base.join("state").join("kiln.db");
             cfg.tracker_token_file = token;
-            cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: base.join("integration"), test_timeout_minutes: 180 });
+            cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: base.join("integration"), test_timeout_minutes: 180, bisect_max_runs: 3 });
             MergeWorld { dir, root, cfg }
         }
 
@@ -1348,7 +867,7 @@ mod tests {
 
     /// Runs a merge command with a `gh` that fails every read, a recorded shell (scripted by `script`) and handlers
     /// that only count.
-    fn run_merge_in(w: &MergeWorld, command: MergeCmd, script: Vec<CmdOut>) -> Ran {
+    fn run_merge_in(w: &MergeWorld, dry_run: bool, script: Vec<CmdOut>) -> Ran {
         let (url, linear_seen) = linear_server();
         let gh_calls = RefCell::new(Vec::new());
         let gh = || {
@@ -1367,7 +886,10 @@ mod tests {
         let deps =
             MergeDeps { linear_url: &url, gh: &gh, shell: &recorder, install_handlers: &install, interrupted: &never, sleep: &sleep, now: &now, tmp: &tmp };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let result = run_merge_with(&w.cfg, &w.root, command, &deps, &mut out, &mut err);
+        let result = merge_once_with(&w.cfg, &w.root, dry_run, &deps, &mut out, &mut err).map(|end| match end {
+            loops::MergeEnd::LockBusy => true,
+            loops::MergeEnd::Done { ok, .. } => ok,
+        });
         Ran {
             result,
             out: String::from_utf8(out).unwrap(),
@@ -1389,13 +911,11 @@ mod tests {
         // database, and with no handler installed.
         let mut w = MergeWorld::new(false);
         w.cfg.tracker_token_file = w.root.join("no-such-token");
-        for command in [MergeCmd::Once { dry_run: false }, MergeCmd::Clear] {
-            let ran = run_merge_in(&w, command, vec![]);
-            let e = ran.result.unwrap_err();
-            assert!(e.contains("[merge] enabled"), "{e}");
-            assert_eq!((ran.handlers, ran.gh.len(), ran.shell.len()), (0, 0, 0));
-            assert!(!w.state().exists(), "no state folder, database or lock");
-        }
+        let ran = run_merge_in(&w, false, vec![]);
+        let e = ran.result.unwrap_err();
+        assert!(e.contains("[merge] enabled"), "{e}");
+        assert_eq!((ran.handlers, ran.gh.len(), ran.shell.len()), (0, 0, 0));
+        assert!(!w.state().exists(), "no state folder, database or lock");
     }
 
     #[test]
@@ -1403,7 +923,7 @@ mod tests {
         let w = MergeWorld::new(true);
         std::fs::create_dir_all(w.state()).unwrap();
         let held = shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().unwrap();
-        let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![]);
+        let ran = run_merge_in(&w, false, vec![]);
         assert_eq!(ran.result, Ok(true));
         assert_eq!(ran.out, "another pass is running\n");
         assert!(!w.cfg.db_path.exists(), "a pass that finds the lock held must not open the database");
@@ -1419,9 +939,9 @@ mod tests {
         // instead (no state folder, so no database and no lock; no scratch directory left). Every recorded command is
         // a read.
         let w = MergeWorld::new(false);
-        let ran = run_merge_in(&w, MergeCmd::Once { dry_run: true }, vec![worktree_list(&w)]);
+        let ran = run_merge_in(&w, true, vec![worktree_list(&w)]);
         assert_eq!(ran.result, Ok(false), "every read failed: the pass has errors, so exit 1; err: {}", ran.err);
-        assert!(ran.out.starts_with("kiln-runtime merge once (dry run:"), "{}", ran.out);
+        assert!(ran.out.starts_with("merge pass (dry run:"), "{}", ran.out);
         assert_eq!(ran.handlers, 0, "a dry run installs no signal handler");
         assert!(!w.state().exists(), "a dry run creates no state folder, so no database and no lock");
         assert_eq!(std::fs::read_dir(w.tmp()).unwrap().count(), 0, "the scratch directory is removed");
@@ -1442,7 +962,7 @@ mod tests {
     #[test]
     fn a_live_pass_records_its_row_and_prints_the_status_line_after_the_writer_check() {
         let w = MergeWorld::new(true);
-        let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![worktree_list(&w)]);
+        let ran = run_merge_in(&w, false, vec![worktree_list(&w)]);
         // Every read failed: errors, so exit 1, but the pass ran to its end and left its row.
         assert_eq!(ran.result, Ok(false), "err: {}", ran.err);
         assert_eq!(ran.handlers, 1, "handlers are installed once, for a live pass");
@@ -1450,7 +970,7 @@ mod tests {
         let row = store.last_merge_pass().unwrap().unwrap();
         assert_eq!((row.started_at, row.ended_at, row.dispatched, row.merged), (NOW, NOW, false, 0));
         assert!(row.errors > 0 && row.stopped_on.as_deref().is_some_and(|s| s.starts_with("finished with ")), "{row:?}");
-        assert!(ran.out.contains("kiln-runtime merge once\n") && ran.out.contains("errors:"), "{}", ran.out);
+        assert!(ran.out.contains("merge pass\n") && ran.out.contains("errors:"), "{}", ran.out);
         assert!(ran.out.trim_end().lines().last().unwrap().starts_with("merge: "), "{}", ran.out);
         assert_eq!(std::fs::read_dir(w.tmp()).unwrap().count(), 0, "the scratch directory is removed");
         assert!(shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().is_some(), "the lock is released");
@@ -1461,7 +981,7 @@ mod tests {
     fn a_key_that_may_not_write_is_refused_before_the_handlers_and_the_pass() {
         let mut w = MergeWorld::new(true);
         w.cfg.allowed_authors = vec!["someone-else".into()];
-        let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![]);
+        let ran = run_merge_in(&w, false, vec![]);
         assert!(ran.result.unwrap_err().contains("allowed_authors"));
         assert_eq!((ran.handlers, ran.gh.len(), ran.shell.len()), (0, 0, 0));
     }
@@ -1473,7 +993,7 @@ mod tests {
         assert!(!w.root.join(".claude").exists());
         let script = w.cfg.factory_dir.join("scripts/batch.py");
         std::fs::remove_file(&script).unwrap();
-        let e = run_merge_in(&w, MergeCmd::Once { dry_run: true }, vec![worktree_list(&w)]).result.unwrap_err();
+        let e = run_merge_in(&w, true, vec![worktree_list(&w)]).result.unwrap_err();
         assert!(e.contains(&script.display().to_string()), "{e}");
     }
 
@@ -1488,7 +1008,7 @@ mod tests {
         // Run from a linked worktree, a live pass still asks for the main checkout git names.
         let w = MergeWorld::new(true);
         let elsewhere = w.dir.path().join("elsewhere");
-        let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![Recorder::ok(&format!("worktree {}\n\n", elsewhere.display()))]);
+        let ran = run_merge_in(&w, false, vec![Recorder::ok(&format!("worktree {}\n\n", elsewhere.display()))]);
         let e = ran.result.unwrap_err();
         assert!(e.contains(&elsewhere.display().to_string()), "{e}");
     }
@@ -1499,71 +1019,6 @@ mod tests {
         assert_eq!(lexically_normal(Path::new("/a/b/..")), PathBuf::from("/a"));
         assert_eq!(lexically_normal(Path::new("/srv/w")), PathBuf::from("/srv/w"));
         assert_eq!(lexically_normal(Path::new("/../x")), PathBuf::from("/x"));
-    }
-
-    #[test]
-    fn merge_clear_closes_the_open_stop() {
-        // Clear needs no Linear key: the token file is missing.
-        let mut w = MergeWorld::new(true);
-        w.cfg.tracker_token_file = w.root.join("no-such-token");
-        std::fs::create_dir_all(w.state()).unwrap();
-        let store = store::Store::open(&w.cfg.db_path).unwrap();
-        store
-            .record_stop(&store::MergeStop {
-                id: 0,
-                step: "step 7.1, main's last deploy".into(),
-                reason: "the deploy is still running".into(),
-                integration_pr: Some(50),
-                head: None,
-                at: NOW - 60,
-                cleared_at: None,
-            })
-            .unwrap();
-        let ran = run_merge_in(&w, MergeCmd::Clear, vec![]);
-        assert_eq!(ran.result, Ok(true), "{}", ran.err);
-        assert!(
-            ran.out.contains("closed the open stop") && ran.out.contains("stopped at step 7.1, main's last deploy: the deploy is still running"),
-            "{}",
-            ran.out
-        );
-        assert_eq!(store.open_stop().unwrap(), None);
-        assert_eq!((ran.handlers, ran.gh.len(), ran.shell.len()), (0, 0, 0));
-        assert!(shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().is_some(), "the lock is released");
-    }
-
-    #[test]
-    fn merge_clear_leaves_the_stop_of_another_repository_open() {
-        let mut w = MergeWorld::new(true);
-        w.cfg.tracker_token_file = w.root.join("no-such-token");
-        std::fs::create_dir_all(w.state()).unwrap();
-        let other = store::Store::open(&w.cfg.db_path).unwrap().scoped("o/other-repository").unwrap();
-        let row = store::MergeStop { id: 0, step: "step 7.1".into(), reason: "x".into(), integration_pr: Some(50), head: None, at: NOW - 60, cleared_at: None };
-        other.record_stop(&row).unwrap();
-        let ran = run_merge_in(&w, MergeCmd::Clear, vec![]);
-        assert_eq!(ran.out, "no open stop\n", "{}", ran.err);
-        assert!(other.open_stop().unwrap().is_some());
-    }
-
-    #[test]
-    fn merge_clear_with_no_stop_says_so() {
-        let mut w = MergeWorld::new(true);
-        w.cfg.tracker_token_file = w.root.join("no-such-token");
-        let ran = run_merge_in(&w, MergeCmd::Clear, vec![]);
-        assert_eq!(ran.result, Ok(true), "{}", ran.err);
-        assert_eq!(ran.out, "no open stop\n");
-    }
-
-    #[test]
-    fn merge_clear_while_a_pass_runs_clears_nothing_and_says_so() {
-        let w = MergeWorld::new(true);
-        std::fs::create_dir_all(w.state()).unwrap();
-        let _held = shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().unwrap();
-        let ran = run_merge_in(&w, MergeCmd::Clear, vec![]);
-        // Nothing was cleared, so this is not a success.
-        assert_eq!(ran.result, Ok(false));
-        assert!(ran.err.contains("another pass is running") && ran.err.contains("nothing was cleared"), "{}", ran.err);
-        assert_eq!(ran.out, "", "the notice is on standard error");
-        assert!(!w.cfg.db_path.exists());
     }
 
     // ---- the host tools a batch needs ----
@@ -1628,7 +1083,7 @@ mod tests {
         let w = MergeWorld::new(true);
         let elsewhere = w.dir.path().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![Recorder::ok(&format!("worktree {}\n\n", elsewhere.display()))]);
+        let ran = run_merge_in(&w, false, vec![Recorder::ok(&format!("worktree {}\n\n", elsewhere.display()))]);
         let e = ran.result.unwrap_err();
         assert!(e.contains("--root") && e.contains("main checkout"), "{e}");
         assert_eq!(ran.handlers, 1, "refused only after the lock and the key, but before any read");
@@ -1712,7 +1167,7 @@ mod tests {
                 stopped_on: None,
             }]
         );
-        assert!(out.starts_with("kiln-runtime merge once\n"), "{out}");
+        assert!(out.starts_with("merge pass\n"), "{out}");
         assert_eq!(out.lines().last().unwrap(), "merge: Merged: #50 (0.37.0, merge abc) at 2026-12-02 10:02:05 UTC");
         // A dry run leaves no row and no status line, even with a log at hand.
         let log = FakeMergeLog::default();
@@ -1799,15 +1254,8 @@ mod tests {
     }
 
     #[test]
-    fn proxy_is_its_own_command() {
+    fn proxy_is_its_own_entry_point() {
         let err = run(&v(&["proxy", "--bogus"])).unwrap_err();
         assert!(err.contains("unexpected argument --bogus") && err.contains("kiln-runtime proxy --key-file"), "{err}");
-        assert!(USAGE.contains("kiln-runtime proxy "));
-    }
-
-    #[test]
-    fn anything_else_prints_the_usage() {
-        assert!(parse(&v(&["run"])).is_err());
-        assert!(parse(&v(&["shadow", "once", "--config", "t", "--bogus"])).is_err());
     }
 }

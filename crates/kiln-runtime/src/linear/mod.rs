@@ -1,6 +1,8 @@
 //! Linear, through its GraphQL API. The read methods use a read-only key; the
 //! write methods (see `write.rs`) need a key with write access.
 
+pub(crate) mod history;
+pub(crate) mod notify;
 pub(crate) mod plan_routing;
 pub(crate) mod projects;
 pub(crate) mod team_projects;
@@ -32,13 +34,15 @@ pub struct LinearClient {
     repo: String,
     /// The name of the team's Triage state.
     triage_state: String,
+    /// The state Kiln files its fix work items in, besides Triage for bugs; set where fixes are filed.
+    fix_state: Option<String>,
     agent: ureq::Agent,
 }
 
 impl LinearClient {
     pub fn new(base_url: String, token: SecretString) -> LinearClient {
         let agent: ureq::Agent = crate::shared::tls::trusted(ureq::Agent::config_builder()).timeout_global(Some(Duration::from_secs(30))).build().into();
-        LinearClient { base_url, token, repo: String::new(), triage_state: "Triage".to_string(), agent }
+        LinearClient { base_url, token, repo: String::new(), triage_state: "Triage".to_string(), fix_state: None, agent }
     }
 
     /// The repository the issues belong to; it keys what is saved.
@@ -53,6 +57,17 @@ impl LinearClient {
         self
     }
 
+    /// The state the fix work items are filed in, so a fix whose relation failed is found again there.
+    pub fn with_fix_state(mut self, name: String) -> LinearClient {
+        self.fix_state = Some(name);
+        self
+    }
+
+    /// The states a work item Kiln filed and did not relate may be in.
+    pub(crate) fn filed_states(&self) -> Vec<&str> {
+        std::iter::once(self.triage_state.as_str()).chain(self.fix_state.as_deref()).collect()
+    }
+
     pub(crate) fn triage_state(&self) -> &str {
         &self.triage_state
     }
@@ -62,15 +77,27 @@ impl LinearClient {
     }
 
     pub(crate) fn query(&self, query: &str, variables: Value) -> Result<Value, SourceError> {
-        // A personal API key is sent as it is, without `Bearer`.
-        let mut response =
-            self.agent.post(&self.base_url).header("Authorization", self.token.expose()).send_json(json!({ "query": query, "variables": variables })).map_err(
-                |e| match e {
-                    ureq::Error::StatusCode(code) => SourceError::Status(code),
-                    other => SourceError::Transport(other.to_string()),
-                },
-            )?;
-        let body: Value = response.body_mut().read_json().map_err(|e| SourceError::Malformed(e.to_string()))?;
+        // A personal API key is sent as it is, without `Bearer`. A refused request is read, not turned into an error by the
+        // library, because Linear answers a rate limit with a 400 whose body says `RATELIMITED`.
+        let mut response = self
+            .agent
+            .post(&self.base_url)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", self.token.expose())
+            .send_json(json!({ "query": query, "variables": variables }))
+            .map_err(|e| SourceError::Transport(e.to_string()))?;
+        let status = response.status().as_u16();
+        let body: Result<Value, _> = response.body_mut().read_json();
+        let rate_limited = status == 429 || body.as_ref().is_ok_and(is_rate_limited);
+        if rate_limited {
+            return Err(SourceError::Status(429));
+        }
+        if status >= 400 {
+            return Err(SourceError::Status(status));
+        }
+        let body = body.map_err(|e| SourceError::Malformed(e.to_string()))?;
         if let Some(errors) = body.get("errors") {
             let messages: Vec<&str> = errors.as_array().into_iter().flatten().filter_map(|e| e.get("message")?.as_str()).collect();
             // A server may echo the request, so the key is cut out of what it says.
@@ -193,7 +220,72 @@ impl TeamLister for LinearClient {
     }
 }
 
-const TEXT_FIELDS: &str = "id identifier title description labels { nodes { name } }";
+/// The page sizes of the facts query. Linear refuses a query whose complexity passes 10,000, counting each connection as
+/// its `first` times what its nodes cost, so a page of issues each with labels and both directions of relations must stay
+/// small: with these the worst case is about 1,500.
+const FACTS_PAGE: usize = 25;
+const FACTS_LABELS: usize = 20;
+const FACTS_RELATIONS: usize = 10;
+
+impl kiln_core::tracker::TeamFactsLister for LinearClient {
+    fn list_team_facts(&self, team: &str) -> Result<Vec<kiln_core::tracker::TeamWorkItemFacts>, SourceError> {
+        let query = format!(
+            "query($team: String!, $after: String) {{ \
+             issues(first: {FACTS_PAGE}, after: $after, includeArchived: true, filter: {{ team: {{ name: {{ eq: $team }} }} }}) {{ \
+             nodes {{ identifier createdAt completedAt state {{ type }} \
+             labels(first: {FACTS_LABELS}) {{ nodes {{ name }} pageInfo {{ hasNextPage }} }} \
+             relations(first: {FACTS_RELATIONS}) {{ nodes {{ relatedIssue {{ identifier }} }} pageInfo {{ hasNextPage }} }} \
+             inverseRelations(first: {FACTS_RELATIONS}) {{ nodes {{ issue {{ identifier }} }} pageInfo {{ hasNextPage }} }} }} \
+             pageInfo {{ hasNextPage endCursor }} }} }}"
+        );
+        let mut items = Vec::new();
+        let mut after: Option<String> = None;
+        for pages in 1.. {
+            let data = self.query(&query, json!({ "team": team, "after": after }))?;
+            let page = data.get("issues").ok_or_else(|| missing("issues"))?;
+            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))? {
+                items.push(facts_of(node)?);
+            }
+            match next_cursor(page, after.as_deref(), pages)? {
+                Some(c) => after = Some(c),
+                None => break,
+            }
+        }
+        Ok(items)
+    }
+}
+
+/// One work item's facts. Relations beyond a page are an error: a shorter list would hide a failure.
+fn facts_of(node: &Value) -> Result<kiln_core::tracker::TeamWorkItemFacts, SourceError> {
+    let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string);
+    let identifier = text("/identifier").ok_or_else(|| missing("issue identifier"))?;
+    // More labels than a page would hide the bug label: the run fails rather than count a shorter list.
+    if node.pointer("/labels/pageInfo/hasNextPage").and_then(Value::as_bool) != Some(false) {
+        return Err(SourceError::Malformed(format!("{identifier} has more labels than one page, which are not read")));
+    }
+    let mut related_to = Vec::new();
+    for (field, far) in [("relations", "relatedIssue"), ("inverseRelations", "issue")] {
+        let page = node.get(field).ok_or_else(|| missing(&format!("{identifier} {field}")))?;
+        if page.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool) != Some(false) {
+            return Err(SourceError::Malformed(format!("{identifier} has more {field} than one page, which are not read")));
+        }
+        for relation in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing(&format!("{identifier} {field}.nodes")))? {
+            let other =
+                relation.pointer(&format!("/{far}/identifier")).and_then(Value::as_str).ok_or_else(|| missing(&format!("{identifier} relation {far}")))?;
+            related_to.push(other.to_string());
+        }
+    }
+    Ok(kiln_core::tracker::TeamWorkItemFacts {
+        created_at: parse_time(&text("/createdAt").ok_or_else(|| missing(&format!("{identifier} createdAt")))?)?,
+        completed_at: text("/completedAt").map(|t| parse_time(&t)).transpose()?,
+        cancelled: text("/state/type").as_deref() == Some("canceled"),
+        labels: label_names(node),
+        related_to,
+        identifier,
+    })
+}
+
+const TEXT_FIELDS: &str = "id identifier title state { name } description labels { nodes { name } }";
 
 impl LinearClient {
     /// An issue node as a station is shown it, with every page of its comments.
@@ -208,6 +300,7 @@ impl LinearClient {
         Ok(IssueText {
             identifier: text("/identifier").ok_or_else(|| missing("identifier"))?,
             title: text("/title").ok_or_else(|| missing("title"))?,
+            state: text("/state/name").unwrap_or_default(),
             description: text("/description").unwrap_or_default(),
             labels: node
                 .pointer("/labels/nodes")
@@ -230,38 +323,6 @@ impl IssueReader for LinearClient {
             Some(node) => self.issue_text(node),
             None => Err(SourceError::Malformed(format!("issue {identifier} was not found"))),
         }
-    }
-
-    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError> {
-        let mut issues = Vec::new();
-        if limit == 0 {
-            return Ok(issues);
-        }
-        let size = limit.min(PAGE as usize);
-        let query = format!(
-            "query($team: String!, $labels: [String!], $after: String) {{ \
-             issues(first: {size}, after: $after, orderBy: createdAt, filter: {{ team: {{ name: {{ eq: $team }} }}, labels: {{ name: {{ in: $labels }} }} }}) {{ \
-             nodes {{ {TEXT_FIELDS} comments(first: {PAGE}) {{ {COMMENT_FIELDS} }} }} pageInfo {{ hasNextPage endCursor }} }} }}"
-        );
-        let mut after: Option<String> = None;
-        for pages in 1.. {
-            let data = self.query(&query, json!({ "team": team, "labels": labels, "after": after }))?;
-            let page = data.get("issues").ok_or_else(|| missing("issues"))?;
-            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))? {
-                if issues.len() == limit {
-                    return Ok(issues);
-                }
-                issues.push(self.issue_text(node)?);
-            }
-            if issues.len() == limit {
-                return Ok(issues);
-            }
-            match next_cursor(page, after.as_deref(), pages)? {
-                Some(c) => after = Some(c),
-                None => break,
-            }
-        }
-        Ok(issues)
     }
 }
 
@@ -329,9 +390,13 @@ fn label_names(node: &Value) -> Vec<String> {
     node.pointer("/labels/nodes").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("name")?.as_str().map(str::to_string)).collect()
 }
 
+fn has_sub_issues(node: &Value) -> Result<bool, SourceError> {
+    let nodes = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
+    Ok(!nodes.is_empty())
+}
+
 fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
     let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(p));
-    let sub_issues = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
     let relations = node.get(RELATIONS_FIELD).ok_or_else(|| missing(RELATIONS_FIELD))?;
     let mut open_blockers = Vec::new();
     // More relations than one page: the rest are unread, so the pass fails closed.
@@ -361,7 +426,7 @@ fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
         labels: label_names(node),
         project_id: node.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
         created_at: parse_time(&text("/createdAt")?)?,
-        has_sub_issues: !sub_issues.is_empty(),
+        has_sub_issues: has_sub_issues(node)?,
         open_blockers,
         unreadable_blocker,
     })
@@ -378,7 +443,8 @@ impl QueueSource for LinearClient {
     }
 
     fn working_items(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
-        let nodes = self.issues_in_state(team, working_state, "identifier branchName labels { nodes { name } } project { id }")?;
+        let fields = format!("identifier branchName labels {{ nodes {{ name }} }} project {{ id }} {SUB_ISSUES_FIELD}(first: 1) {{ nodes {{ id }} }}");
+        let nodes = self.issues_in_state(team, working_state, &fields)?;
         nodes
             .iter()
             .map(|n| {
@@ -388,6 +454,7 @@ impl QueueSource for LinearClient {
                     branch: text("branchName")?,
                     labels: label_names(n),
                     project_id: n.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
+                    has_sub_issues: has_sub_issues(n)?,
                 })
             })
             .collect()
@@ -397,6 +464,11 @@ impl QueueSource for LinearClient {
 /// `2026-12-02T10:00:00Z` for seconds since the Unix epoch, as a Linear filter takes it.
 fn iso_time(secs: i64) -> String {
     crate::shadow::status::utc_time(secs).replace(" UTC", "Z").replace(' ', "T")
+}
+
+/// Whether a GraphQL answer says the key is rate limited.
+fn is_rate_limited(body: &Value) -> bool {
+    body.get("errors").and_then(Value::as_array).into_iter().flatten().any(|e| e.pointer("/extensions/code").and_then(Value::as_str) == Some("RATELIMITED"))
 }
 
 fn missing(what: &str) -> SourceError {
@@ -459,6 +531,12 @@ fn parse_time(s: &str) -> Result<i64, SourceError> {
         .flatten()
         .map(|t| t.timestamp_millis())
         .ok_or_else(|| SourceError::Malformed(format!("time {s:?} is not RFC 3339 UTC")))
+}
+
+impl kiln_core::tracker::OwnIdentity for LinearClient {
+    fn own_user_id(&self) -> Result<String, SourceError> {
+        self.viewer_id()
+    }
 }
 
 #[cfg(test)]
@@ -596,6 +674,100 @@ mod tests {
         );
     }
 
+    fn facts_page(nodes: Value) -> (u16, String) {
+        (200, json!({"data": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": false, "endCursor": null}}}}).to_string())
+    }
+
+    #[test]
+    fn team_facts_read_creation_completion_cancellation_labels_and_relations_both_ways() {
+        use kiln_core::tracker::{TeamFactsLister, TeamWorkItemFacts};
+        let url = serve(|_, req| {
+            let query = req["query"].as_str().unwrap();
+            for part in ["createdAt", "completedAt", "state { type }", "includeArchived: true"] {
+                assert!(query.contains(part), "{part}");
+            }
+            // Linear refuses a query whose worst case (every connection full, each multiplied by its `first`) passes its cap.
+            for part in [
+                format!("issues(first: {FACTS_PAGE}"),
+                format!("labels(first: {FACTS_LABELS}"),
+                format!("relations(first: {FACTS_RELATIONS}"),
+                format!("inverseRelations(first: {FACTS_RELATIONS}"),
+            ] {
+                assert!(query.contains(&part), "{part}: {query}");
+            }
+            facts_page(json!([
+                {"identifier": "CLM-1", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": "2026-12-02T10:00:00.000Z", "state": {"type": "completed"},
+                 "labels": {"nodes": [{"name": "Bug"}], "pageInfo": {"hasNextPage": false}},
+                 "relations": {"nodes": [{"relatedIssue": {"identifier": "CLM-2"}}], "pageInfo": {"hasNextPage": false}},
+                 "inverseRelations": {"nodes": [{"issue": {"identifier": "CLM-3"}}], "pageInfo": {"hasNextPage": false}}},
+                {"identifier": "CLM-2", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "canceled"}, "labels": {"nodes": [], "pageInfo": {"hasNextPage": false}},
+                 "relations": {"nodes": [], "pageInfo": {"hasNextPage": false}}, "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": false}}}
+            ]))
+        });
+        let got = client(url).list_team_facts("Cityloom").unwrap();
+        assert_eq!(
+            got,
+            [
+                TeamWorkItemFacts {
+                    identifier: "CLM-1".into(),
+                    created_at: 1_796_119_200_000,
+                    completed_at: Some(1_796_205_600_000),
+                    cancelled: false,
+                    labels: vec!["Bug".into()],
+                    related_to: vec!["CLM-2".into(), "CLM-3".into()],
+                },
+                TeamWorkItemFacts {
+                    identifier: "CLM-2".into(),
+                    created_at: 1_796_119_200_000,
+                    completed_at: None,
+                    cancelled: true,
+                    labels: vec![],
+                    related_to: vec![]
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_facts_query_stays_well_under_linears_complexity_cap() {
+        // A node costs 1; a connection costs its `first` times what each of its nodes costs.
+        let per_issue = 1 + FACTS_LABELS + 2 * FACTS_RELATIONS * (1 + 1) + 1;
+        assert!(FACTS_PAGE * per_issue < 5_000, "{}", FACTS_PAGE * per_issue);
+    }
+
+    #[test]
+    fn team_facts_fail_when_a_work_item_has_more_labels_than_a_page() {
+        use kiln_core::tracker::TeamFactsLister;
+        let url = serve(|_, _| {
+            facts_page(json!([{"identifier": "CLM-1", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "started"},
+                "labels": {"nodes": [], "pageInfo": {"hasNextPage": true}},
+                "relations": {"nodes": [], "pageInfo": {"hasNextPage": false}}, "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": false}}}]))
+        });
+        assert!(matches!(client(url).list_team_facts("Cityloom"), Err(SourceError::Malformed(m)) if m.contains("labels")));
+    }
+
+    #[test]
+    fn a_rate_limited_answer_is_a_429_whatever_status_linear_gave_it() {
+        let url = serve(|_, _| (400, json!({"errors": [{"message": "Rate limit exceeded", "extensions": {"code": "RATELIMITED"}}]}).to_string()));
+        assert_eq!(client(url).viewer_id().unwrap_err(), SourceError::Status(429));
+        let url = serve(|_, _| (400, json!({"errors": [{"message": "bad query"}]}).to_string()));
+        assert_eq!(client(url).viewer_id().unwrap_err(), SourceError::Status(400));
+        let url = serve(|_, _| (200, json!({"errors": [{"message": "Rate limit exceeded", "extensions": {"code": "RATELIMITED"}}]}).to_string()));
+        assert_eq!(client(url).viewer_id().unwrap_err(), SourceError::Status(429));
+    }
+
+    #[test]
+    fn team_facts_fail_when_a_work_item_has_more_relations_than_a_page() {
+        use kiln_core::tracker::TeamFactsLister;
+        let url = serve(|_, _| {
+            facts_page(
+                json!([{"identifier": "CLM-1", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "started"}, "labels": {"nodes": [], "pageInfo": {"hasNextPage": false}},
+                "relations": {"nodes": [], "pageInfo": {"hasNextPage": true}}, "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": false}}}]),
+            )
+        });
+        assert!(matches!(client(url).list_team_facts("Cityloom"), Err(SourceError::Malformed(_))));
+    }
+
     #[test]
     fn a_team_issue_without_a_title_or_state_is_an_error_not_skipped() {
         let url = serve(|_, _| {
@@ -699,11 +871,25 @@ mod tests {
     fn working_issues_carry_their_branch_and_labels() {
         let url = serve(|_, req| {
             assert_eq!(req["variables"]["state"], "In Progress");
-            let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}});
-            (200, page(vec![node], None))
+            assert!(req["query"].as_str().unwrap().contains("children(first: 1)"), "the count needs the sub-issues");
+            let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}, "children": {"nodes": []}});
+            let parent = json!({"identifier": "CLM-6", "branchName": "alex/clm-6", "labels": {"nodes": []}, "children": {"nodes": [{"id": "c"}]}});
+            (200, page(vec![node, parent], None))
         });
         let got = client(url).working_items("Cityloom", "In Progress").unwrap();
-        assert_eq!(got, [WorkingIssue { identifier: "CLM-5".into(), branch: "alex/clm-5".into(), labels: vec!["S-blocked".into()], project_id: None }]);
+        assert_eq!(
+            got,
+            [
+                WorkingIssue {
+                    identifier: "CLM-5".into(),
+                    branch: "alex/clm-5".into(),
+                    labels: vec!["S-blocked".into()],
+                    project_id: None,
+                    has_sub_issues: false
+                },
+                WorkingIssue { identifier: "CLM-6".into(), branch: "alex/clm-6".into(), labels: vec![], project_id: None, has_sub_issues: true },
+            ]
+        );
     }
 
     #[test]
@@ -881,6 +1067,20 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_is_read_with_its_state_and_asked_for_it() {
+        let url = serve(|_, req| {
+            let query = req["query"].as_str().unwrap();
+            assert!(query.contains("state { name }"), "{query}");
+            let mut node = text_node(7, &[], one_page(vec![]));
+            node["state"] = json!({"name": "Done"});
+            (200, json!({"data": {"issue": node}}).to_string())
+        });
+        assert_eq!(client(url).work_item("CLM-7").unwrap().state, "Done");
+        let url = serve(|_, _| (200, json!({"data": {"issue": text_node(7, &[], one_page(vec![]))}}).to_string()));
+        assert_eq!(client(url).work_item("CLM-7").unwrap().state, "", "an answer with no state reads as an unknown one");
+    }
+
+    #[test]
     fn an_issue_with_no_description_has_an_empty_one_and_an_unknown_issue_is_an_error() {
         let url = serve(|_, _| {
             let mut node = text_node(7, &[], one_page(vec![]));
@@ -890,43 +1090,5 @@ mod tests {
         assert_eq!(client(url).work_item("CLM-7").unwrap().description, "");
         let url = serve(|_, _| (200, json!({"data": {"issue": null}}).to_string()));
         assert!(matches!(client(url).work_item("CLM-404"), Err(SourceError::Malformed(m)) if m.contains("CLM-404")));
-    }
-
-    #[test]
-    fn recent_issues_with_the_labels_are_paged_and_cut_at_the_limit() {
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = calls.clone();
-        let url = serve(move |_, req| {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let query = req["query"].as_str().unwrap();
-            assert!(query.trim_start().starts_with("query") && !query.contains("mutation"), "{query}");
-            assert!(
-                query.contains("orderBy: createdAt") && query.contains("labels: { name: { in: $labels } }") && query.contains("team: { name: { eq: $team } }"),
-                "{query}"
-            );
-            let vars = &req["variables"];
-            assert_eq!((vars["team"].as_str(), &vars["labels"]), (Some("Cityloom"), &json!(["a", "b", "c"])));
-            let page = |from: usize, next: Option<&str>| {
-                let nodes: Vec<Value> = (from..from + 2).map(|n| text_node(n, &["a"], one_page(vec![comment(n)]))).collect();
-                json!({"data": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}}}})
-            };
-            let answer = match vars["after"].as_str() {
-                None => page(10, Some("p1")),
-                Some("p1") => page(8, Some("p2")),
-                other => panic!("a third page was asked for ({other:?}): the limit was reached"),
-            };
-            (200, answer.to_string())
-        });
-        let issues = client(url).recent_with_labels("Cityloom", &["a".into(), "b".into(), "c".into()], 3).unwrap();
-        let ids: Vec<&str> = issues.iter().map(|i| i.identifier.as_str()).collect();
-        assert_eq!(ids, ["CLM-10", "CLM-11", "CLM-8"]);
-        assert_eq!(issues[0].comments.len(), 1);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn a_limit_of_zero_asks_for_nothing() {
-        let url = serve(|_, _| panic!("no request is made for a limit of 0"));
-        assert!(client(url).recent_with_labels("Cityloom", &["a".into()], 0).unwrap().is_empty());
     }
 }

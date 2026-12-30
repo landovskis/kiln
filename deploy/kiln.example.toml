@@ -6,17 +6,17 @@
 # Include your own id. The implement loop hands an issue back to a person by a comment and a label, and only a comment
 # whose author is listed here counts as that person's: without your id, your "continue" after a hand-back is ignored and the
 # issue stays handed back. The Linear key's own user must be listed too, or Kiln's records would not be trusted and the
-# write commands refuse to run.
+# loops refuse to run live.
 allowed_authors = ["00000000-0000-0000-0000-000000000001"]
 
 # Without [workspace]: the factory folder of the repository. Absolute, and outside every checkout.
 # factory_dir = "/srv/kiln/factory/cityloom"
 
-# Where Kiln keeps its state.
+# Where Kiln keeps its state. The workbench reads it too.
 db_path = "/var/lib/kiln/kiln.db"
 
-# The issue tracker's API key (today Linear's), in a file with mode 0600 (chmod 600). Read-only is enough for shadow
-# mode and the station commands; the loops that post need write access. Its old name, linear_token_file, is still read.
+# The issue tracker's API key (today Linear's), in a file with mode 0600 (chmod 600). Read-only is enough for a
+# dry run; the loops that post need write access. Its old name, linear_token_file, is still read.
 tracker_token_file = "/etc/kiln/tracker-token"
 
 # Paired repositories. Optional: leave it out and Kiln works on the one repository named by --root, as before. With it,
@@ -25,7 +25,9 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # git clone and fetched before each pass, using the host's git credentials, for example after gh auth setup-git) and
 # owner/name/worktrees (issue worktrees, integration, scratch and logs). Each repository's config.json (in its factory_dir)
 # must keep "worktrees": "../worktrees". Projects listed by hand cannot be combined with it; list a team's projects by
-# team (in a [[products]] entry). The loops ignore --root while it is set. Per-repository [runner], sandbox and Sonar settings do not exist yet.
+# team (in a [[products]] entry). The loops ignore --root while it is set. Each repository also has its own source clone
+# for the stations (owner/name/source) and may name its own Sonar project; the rest of [runner], the sandbox and Sonar's
+# address and token are one for all repositories.
 # [workspace]
 # An absolute path.
 # dir = "/srv/kiln/workspace"
@@ -39,12 +41,19 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # name = "Cityloom"
 # The product's Linear team.
 # team = "Cityloom"
-# Names of the team's projects (any case) that start no new steps. A name no project has is refused.
+# Names of the team's projects (any case) that start no new steps. This gives only the starting value of a project Kiln
+# has not seen: from the daemon's first recording on (after a live run of a loop), the database decides, and deleting the
+# database loses every change made there. A name no project of the team has is refused while one of them is not yet in
+# the database, and only warned about after that.
 # paused_projects = ["Docs"]
 # The product's repositories (owner/name), at least one, refused without a [workspace]. The first one listed is the
 # product's primary.
 # [[products.repos]]
 # repo = "alandovskis/cityloom"
+# This repository's Sonar project and whether Sonar analyses its pull requests, in place of [implement.sonar]'s two keys
+# of those names (that table is still needed). Left out, the table's apply.
+# sonar_project_key = "alandovskis_cityloom"
+# sonar_pull_requests = true
 # The folder with this repository's factory: config.json, the station prompts (agents/), the gates and merge scripts
 # (scripts/). Absolute, and outside every checkout. This repository carries CityLoom's in factory/cityloom.
 # factory_dir = "/srv/kiln/factory/cityloom"
@@ -61,11 +70,12 @@ name = "cityloom"
 tracker_project_id = "00000000-0000-0000-0000-000000000000"
 # The name of the Linear team the project belongs to; issues are read by team.
 team = "Cityloom"
-# true stops new steps; the project's issues are still listed.
+# true stops new steps; the project's issues are still listed. As with paused_projects, this gives only the starting value
+# of a project Kiln has not seen: the database then decides, and deleting the database loses every change made there.
 paused = false
 
-# How a station's Claude run is built and bounded. Optional: the commands that only read and report ignore it; a
-# command that runs a station refuses to start until every key below is valid.
+# How a station's Claude run is built and bounded. Optional: a loop that runs no station ignores it; a
+# loop that runs one refuses to run until every key below is valid.
 # [runner]
 # The Claude model passed as --model. No default.
 # model = "claude-sonnet-5-5"
@@ -74,7 +84,8 @@ paused = false
 # memory = "4g"
 # How long a station may run before it is killed.
 # timeout_seconds = 900
-# The repository a station's sandbox clones (an absolute path). No default.
+# The repository a station's sandbox clones (an absolute path). No default. With a [workspace] this and source_remote are
+# not read: each repository has its own source clone.
 # source_repo = "/srv/cityloom"
 # The git remote that clone fetches before each station run (https or ssh address). No default.
 # source_remote = "https://github.com/alandovskis/cityloom.git"
@@ -86,29 +97,51 @@ paused = false
 
 # Per-station overrides of the [runner] values, optional: a station without one gets the shared values. Keys: model,
 # memory, timeout_seconds. Stations: triage, planner, test_writer, implement, writer, reviewer, capture, evidence_check,
-# merge, product_owner. The merge station is meant to run on Opus:
+# merge, product_owner, walkthrough. The merge station is meant to run on Opus:
 # [runner.stations.merge]
 # model = "claude-opus-5"
 # timeout_seconds = 3600
 
-# The deploy loop. Optional: `kiln-runtime deploy once --apply` and the daemon act only when enabled is true here.
+# What a work item may spend. Optional: leave out to cap nothing, and then nothing reads the proxy's counts.
+# [budget]
+# The most tokens a work item may have spent, over its whole life (never reset by the hour or the day), before a station is
+# started for it (1 or more). At or above it the station is refused and the work item is handed back with the reason
+# `budget`; a count that cannot be read refuses the station too. Raise it to let a work item go on. Ideation has no cap.
+# max_tokens_per_work_item = 2000000
+
+# The deploy loop. Optional: the daemon runs it only when enabled is true here.
 # [deploy]
 # Leave out, or false, to keep the loop off.
 # enabled = true
+# How long after a merge its deploy may take to appear and finish, in minutes (1 or more). Past it the deploy has failed:
+# the batch is handed back and one Urgent fix work item is filed for it. Default 120.
+# timeout_minutes = 120
+# Whether a failed deploy files an Urgent fix work item (in the intake state) and a Done fix closes its batch. Default true.
+# false is the off switch for this behaviour of the live loop: a failed deploy is handed back and held, and nothing is
+# filed, waited for or closed by a fix.
+# file_fix = true
 
-# The intake loop. Optional: `kiln-runtime intake once` is live by default and refuses unless enabled is true here. It triages
+# The intake loop. Optional: the daemon runs it only when enabled is true here. It triages
 # only: a feasible work item waits in the working state for the plan loop.
 # [intake]
 # Leave out, or false, to keep the loop off.
 # enabled = true
 
-# The plan loop. Optional, switched apart from intake: `kiln-runtime plan once` is live by default and refuses unless enabled is
+# The plan loop. Optional, switched apart from intake: the daemon runs it only when enabled is
 # true here. It plans what intake left feasible; with intake on and this off, feasible work items wait unplanned.
 # [plan]
 # Leave out, or false, to keep the loop off.
 # enabled = true
+# A plan posted at or after this time (RFC 3339, UTC) waits in the Plan Review state until a person moves the work item out
+# of it to the working state; the implement loop builds nothing from a newer plan that has no such approval. Needs
+# `linear.states.planReview` in the factory's config.json, and the people who approve must be in `allowed_authors`. Plans
+# posted earlier are not held. Leave out to hold no plan. Only a person approves: Kiln's own user (the Linear key's) never
+# does, so the key must belong to a dedicated Kiln user.
+# The plan loop's sweep also releases the wait labels of a work item a person moved out of Handed Back, and sends the
+# reminders of [notify]. Unless this loop is enabled, neither happens: with `linear.states.handedBack` set, turn it on.
+# require_approval_from = "2026-12-28T00:00:00Z"
 
-# The merge loop. Optional, and every key has a default: `kiln-runtime merge once` is live by default and refuses unless
+# The merge loop. Optional, and every key has a default: the daemon runs it only when
 # enabled is true here.
 # [merge]
 # Leave out, or false, to keep the loop off.
@@ -117,12 +150,18 @@ paused = false
 # integration_dir = "/srv/worktrees/integration"
 # How long the batch's test run may take, in minutes. Default 180.
 # test_timeout_minutes = 180
+# When a batch is red, the loop splits it in two (by PR number) and builds the halves one after the other, each after the
+# previous deploy, to find the work item that breaks CI. This is the most CI runs the whole search may spend (the red run
+# that began it is not counted). 0 is the off switch: a red batch is handed back whole, with no search and no stop. A work
+# item found alone is handed back with no stop; a search that spends its runs without finding one hands back everything
+# under suspicion and records a stop. Default 3.
+# bisect_max_runs = 3
 
-# The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln-runtime implement once` is live by
-# default and refuses unless enabled is true here, and the
+# The implement loop (the docs, tests and code flows). Optional, and every key has a default: the daemon runs it
+# only when enabled is true here and the
 # sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees are found from it, and the gates read CI's rules there; the gates and scripts are in factory_dir). The loop also reads
 # rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
-# the factory's config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
+# the factory's config.json; a missing one is reported when the implement loop asks, and no other loop minds. The product
 # owner's acceptance step (code flow) takes nothing else from here: the issue's origin is linear.intake of config.json, a
 # comment counts as a person's only when its author is in allowed_authors (every other author is a machine's), and the PR is
 # the GitHub App's.
@@ -137,12 +176,12 @@ paused = false
 # heavy_limit = 5
 # How long the docs gate and the tests gate may run, in minutes. Defaults 30 and 120. The tests gate runs `bazel test` for each
 # fault of the plan: one that is stopped here passes nothing. The tests flow has no switch of its own: it runs when the intake,
-# plan and implement loops are enabled (see docs/coordinator.md, "The `tests` flow").
+# plan and implement loops are enabled (see docs/guide/loops/intake.md, "The `tests` flow").
 # gate_docs_timeout_min = 30
 # gate_tests_timeout_min = 120
 # How long each pre-implement hook may run, in minutes. Default 30. The hooks are not set here: they are the executables of
 # `.kiln/hooks/pre-implement.d/` in the main checkout (--root), such as one that runs `just prepare montreal` to build
-# the map tiles `tiles_dir` below names. See docs/coordinator.md.
+# the map tiles `tiles_dir` below names. See docs/guide/loops/implement.md.
 # pre_implement_timeout_min = 30
 # The most a station's commits may add, in bytes. Default 5242880 (5 MiB).
 # max_import_bytes = 5242880
@@ -179,8 +218,29 @@ paused = false
 # github.com and gitlab.com among them. Kiln only proves, from inside the sandbox, that the first host here answers.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
+# Who is told when a work item waits for a person (Plan Review, In Review, Handed Back), and how often they are reminded.
+# People are Linear users, named by email. An unassigned work item is assigned to the person and they are mentioned in a
+# comment; one already assigned keeps its assignee, who is mentioned as well. The plan loop's sweep sends the reminders (so
+# `[plan] enabled` must be on); `kiln-runtime notify once` sends them by hand. Emails are resolved to users on first use,
+# not when the settings are checked.
+# Without a `[notify]` section nobody is told and nothing changes: no assignment, no mention, no hand-back.
+# With one, a gate with no person (no owner and no key of its own) hands the work item back with the reason
+# "no person configured". Unknown keys are refused.
+# [notify]
+# The person for every gate that has no key of its own. No default.
+# owner = "you@example.com"
+# A person for one gate instead of the owner: a plan to approve, a pull request to review, a hand-back to decide.
+# plan = "planner@example.com"
+# pull = "reviewer@example.com"
+# handback = "triager@example.com"
+# A work item that waited this many hours in one of those states is reminded, then once each period after the last
+# reminder. Default 4.
+# escalate_after_hours = 4
+# At most this many reminders for one stay in a state, so an ignored work item does not become noise. Default 3.
+# escalate_max_reminders = 3
+
 # The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
-# or [ideate] is enabled; `daemon check` reports a missing table or a bad setting. The three secret files must be regular, not empty and
+# or [ideate] is enabled; a live daemon refuses the loops that make sandboxes while the table is missing or bad. The three secret files must be regular, not empty and
 # usable by their owner only (mode 0600 or 0400). Paths are absolute, or start with ~/.
 # [sandbox]
 # The toolchain image every sandbox runs, built by crates/kiln-runtime/sandbox/build-image.sh. Default "kiln-toolchain:3".
@@ -208,7 +268,7 @@ paused = false
 # role; the connection limit is the one that holds.
 # db_statement_timeout_secs = 600
 
-# The daemon (`kiln-runtime daemon`) that runs the enabled loops. Optional, and every key has a default; a bad key
+# The daemon (`kiln-runtime`) that runs the enabled loops. Optional, and every key has a default; a bad key
 # stops the daemon from starting. All times are in seconds.
 # [daemon]
 # How often every loop runs even when no webhook arrived. Default 600.
@@ -252,3 +312,24 @@ paused = false
 # true keeps the latest verified payload of each event type in a 0600 file, to check the fixtures against real deliveries.
 # Default false.
 # capture = false
+
+# The workbench (`kiln-workbench --config kiln.toml`), which reads this table and db_path and nothing else of this file. It
+# writes one table of the store, project_pauses, and nothing else; any program on this machine can ask it to. A database
+# that does not exist yet shows as an empty, stale store, and is never created. The repositories, products and projects
+# shown are the ones the daemon records there. The server listens on 127.0.0.1 only; there is no key to change the
+# address, and a `bind` key is refused.
+[workbench]
+# The port on 127.0.0.1 (1-65535).
+port = 8788
+
+# The built front end: the folder scripts/build-workbench.sh writes (crates/kiln-workbench/dist), with index.html and its
+# files. Nothing outside this folder is ever served.
+static_dir = "/path/to/kiln/crates/kiln-workbench/dist"
+
+# Optional. A file (mode 0600, chmod 600) holding the token that unlocks hidden-test details. When this key is set the
+# file must load or the server refuses to start; leave the key out to turn the details off.
+# hidden_token_file = "/etc/kiln/hidden-token"
+
+# Optional, default 1800. How long ago, in seconds, a repository on screen may last have been recorded without read
+# errors before the workbench calls the store stale.
+# stale_after_secs = 1800

@@ -16,6 +16,10 @@ pub struct PlaceConfig {
     pub closed: Vec<String>,
     /// The needs-review, needs-setup, deploy-failed and blocked labels.
     pub wait_labels: Vec<String>,
+    /// `linear.states.planReview`: the state a work item waits in for its plan's approval; `None` when not configured.
+    pub plan_review: Option<String>,
+    /// `linear.states.handedBack`: the state a handed-back work item waits in; `None` when not configured.
+    pub handed_back: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,15 +27,21 @@ pub enum Place {
     Closed,
     WatchDeploy,
     WaitingForPerson,
+    /// The plan is posted and waits for a person to approve it (the `plan_review` state).
+    AwaitPlanApproval,
     InReview,
-    RejectedNotBuilt { k: u32 },
+    RejectedNotBuilt {
+        k: u32,
+    },
     FindingsAtHead,
     ReviewOwed,
     Prepare,
     EvidenceAndPr,
     Review,
     BuildImplement,
-    BuildFromPlan { gate_first: bool },
+    BuildFromPlan {
+        gate_first: bool,
+    },
     MakeWorktree,
     Plan,
     TriageQueue,
@@ -68,8 +78,14 @@ pub fn place(f: &IssueFacts, cfg: &PlaceConfig, trust: &Trust) -> Placement {
         return placed(Place::Closed, Loop::None);
     }
 
-    // 2. A label that waits for a person.
+    // 2. A label that waits for a person, or the state that holds a plan for approval or a hand-back.
     if waiting {
+        return placed(Place::WaitingForPerson, Loop::None);
+    }
+    if cfg.plan_review.as_ref() == Some(&f.state) {
+        return placed(Place::AwaitPlanApproval, Loop::None);
+    }
+    if cfg.handed_back.as_ref() == Some(&f.state) {
         return placed(Place::WaitingForPerson, Loop::None);
     }
 
@@ -230,7 +246,53 @@ mod tests {
             review: "In Review".into(),
             closed: vec!["Done".into(), "Canceled".into(), "Duplicate".into()],
             wait_labels: vec!["needsReview".into(), "needsSetup".into(), "deployFailed".into(), "blocked".into()],
+            plan_review: None,
+            handed_back: None,
         }
+    }
+
+    fn cfg_with_statuses() -> PlaceConfig {
+        PlaceConfig { plan_review: Some("Plan Review".into()), handed_back: Some("Handed Back".into()), ..cfg() }
+    }
+
+    fn at_with_statuses(f: &IssueFacts) -> Placement {
+        place(f, &cfg_with_statuses(), &trust())
+    }
+
+    #[test]
+    fn a_work_item_in_plan_review_awaits_approval() {
+        assert_eq!(at_with_statuses(&facts("Plan Review")), p(Place::AwaitPlanApproval, Loop::None));
+        // Triaged and planned does not move it: the status holds it.
+        let f = building("Plan Review", None, vec![triage(Flow::Code), plan()]);
+        assert_eq!(at_with_statuses(&f), p(Place::AwaitPlanApproval, Loop::None));
+    }
+
+    #[test]
+    fn a_work_item_in_handed_back_waits_for_a_person() {
+        assert_eq!(at_with_statuses(&facts("Handed Back")), p(Place::WaitingForPerson, Loop::None));
+        let f = open_pr("Handed Back");
+        assert_eq!(at_with_statuses(&f), p(Place::WaitingForPerson, Loop::None));
+    }
+
+    #[test]
+    fn a_wait_label_still_waits_in_working() {
+        let mut f = facts("In Progress");
+        f.labels = vec!["blocked".into()];
+        assert_eq!(at_with_statuses(&f), p(Place::WaitingForPerson, Loop::None));
+        assert_eq!(at(&f), p(Place::WaitingForPerson, Loop::None));
+    }
+
+    #[test]
+    fn closed_beats_handed_back() {
+        let mut cfg = cfg_with_statuses();
+        cfg.closed.push("Handed Back".into());
+        assert_eq!(place(&facts("Handed Back"), &cfg, &trust()), p(Place::Closed, Loop::None));
+    }
+
+    #[test]
+    fn unset_statuses_leave_places_as_they_were() {
+        assert_eq!(at(&facts("Plan Review")), p(Place::Unplaced, Loop::None));
+        assert_eq!(at(&facts("Handed Back")), p(Place::Unplaced, Loop::None));
     }
 
     fn trust() -> Trust {

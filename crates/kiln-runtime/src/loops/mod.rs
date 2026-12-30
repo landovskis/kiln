@@ -1,5 +1,4 @@
-//! The deploy and merge loops as plain functions: the commands (`kiln-runtime deploy once`, `kiln-runtime merge once`) and the
-//! daemon call the same ones, so they cannot diverge. Output goes to the writers given.
+//! The deploy and merge loops as plain functions the daemon calls. Output goes to the writers given.
 
 pub(crate) mod ideate;
 pub(crate) mod work;
@@ -16,14 +15,14 @@ use crate::sandbox::Process;
 use crate::sandbox::db::{Db, WorkItemDatabases};
 use crate::shared::source::SecretString;
 use crate::{
-    MergeCmd, git::github, linear, merge::batch_cmd, merge::github as merge_github, merge::integrate, merge::pass, open_store, render_pass, sandbox,
-    shadow::status, shared::lock, shared::shell, store,
+    git::github, linear, merge::batch_cmd, merge::github as merge_github, merge::integrate, merge::pass, open_store, render_pass, sandbox, shadow::status,
+    shared::lock, shared::shell, store,
 };
 
 /// Whether a run acts or only looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// What the command does today, given its flags and the owner check.
+    /// The loop acts, if its own refusal function allows it.
     Live,
     /// A dry run, whatever the owner: nothing is changed.
     DryRun,
@@ -49,7 +48,7 @@ pub struct LoopArgs {
     pub root: PathBuf,
 }
 
-/// Why a merge command may not run, or `Ok`. A live pass needs `[merge] enabled = true`; a dry run does not (it takes
+/// Why a merge pass may not run, or `Ok`. A live pass needs `[merge] enabled = true`; a dry run does not (it takes
 /// no lock, opens no database and runs no command with an effect).
 pub(crate) fn merge_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
     if dry_run {
@@ -147,7 +146,7 @@ pub(crate) fn finish_merge_pass(
     ok
 }
 
-/// What the merge commands touch outside the repository's files: the real ones from `run_merge`, fakes in the tests.
+/// What a merge pass touches outside the repository's files: the real ones, or fakes in the tests.
 pub(crate) struct MergeDeps<'a, R: github::GhRunner> {
     pub(crate) linear_url: &'a str,
     /// A fresh `gh` runner for each reader the pass builds.
@@ -217,26 +216,7 @@ impl pass::IntegrateRunner for NoIntegrate {
     }
 }
 
-/// `kiln-runtime merge clear`: closes the open stop under the pass lock, so no pass is writing one at the time.
-pub(crate) fn merge_clear<R: github::GhRunner>(cfg: &Config, deps: &MergeDeps<R>, out: &mut dyn Write, err: &mut dyn Write) -> Result<bool, String> {
-    let Some((_lock, store)) = crate::begin_live_pass_with(&merge_lock_path(&cfg.db_path), &cfg.db_path, err)? else {
-        let _ = writeln!(err, "nothing was cleared: run `kiln-runtime merge clear` again when the pass has ended");
-        return Ok(false);
-    };
-    let store = store.scoped(&cfg.repo).map_err(|e| e.to_string())?;
-    match store.open_stop().map_err(|e| e.to_string())? {
-        None => {
-            let _ = writeln!(out, "no open stop");
-        }
-        Some(stop) => {
-            store.clear_stop((deps.now)()).map_err(|e| e.to_string())?;
-            let _ = writeln!(out, "closed the open stop: {}", status::stop_phrase(&stop));
-        }
-    }
-    Ok(true)
-}
-
-/// `kiln-runtime merge once [--dry-run]`: Ok(true) when the pass finished (or another one runs), Ok(false) when it had
+/// One merge pass: Ok(true) when the pass finished (or another one runs), Ok(false) when it had
 /// errors or stopped a batch, Err for a refusal (configuration, owner, key, self-check, usage).
 pub(crate) fn merge_pass_once<R: github::GhRunner>(
     cfg: &Config,
@@ -307,7 +287,11 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
         db_path: cfg.db_path.clone(),
     };
     let runner: &dyn pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };
+    let trust = kiln_core::trust::Trust::new(cfg.allowed_authors.iter().cloned());
+    crate::shared::states::refuse_missing_states(&linear, cfg)?;
+    let notify = crate::notify::live_env(cfg, &trust, &linear)?;
     let env = pass::MergeEnv {
+        notify: Some(&notify),
         cfg,
         reads: &sources,
         writer: &linear,
@@ -335,7 +319,7 @@ pub(crate) enum MergeEnd {
     Done { ok: bool, changed: bool },
 }
 
-/// `kiln-runtime merge once` over the given dependencies. Refusal first: before the token, the lock or any file is touched.
+/// `merge_pass_once` with its refusal, over the given dependencies. Refusal first: before the token, the lock or any file is touched.
 pub(crate) fn merge_once_with<R: github::GhRunner>(
     cfg: &Config,
     root: &Path,
@@ -346,28 +330,6 @@ pub(crate) fn merge_once_with<R: github::GhRunner>(
 ) -> Result<MergeEnd, String> {
     merge_refusal(cfg, dry_run)?;
     merge_pass_once(cfg, root, dry_run, deps, out, err)
-}
-
-/// `kiln-runtime merge once` and `kiln-runtime merge clear` over the given dependencies. Refusal first: before the token, the
-/// lock or any file is touched.
-pub(crate) fn run_merge_with<R: github::GhRunner>(
-    cfg: &Config,
-    root: &Path,
-    command: MergeCmd,
-    deps: &MergeDeps<R>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<bool, String> {
-    match command {
-        MergeCmd::Once { dry_run } => merge_once_with(cfg, root, dry_run, deps, out, err).map(|end| match end {
-            MergeEnd::LockBusy => true,
-            MergeEnd::Done { ok, .. } => ok,
-        }),
-        MergeCmd::Clear => {
-            merge_refusal(cfg, false)?;
-            merge_clear(cfg, deps, out, err)
-        }
-    }
 }
 
 /// Runs `f` with the configuration and the real Linear, GitHub, git and clock. A relative `--root` is made absolute
@@ -391,16 +353,8 @@ fn with_real_deps<T>(args: &LoopArgs, f: impl FnOnce(&Config, &Path, &MergeDeps<
     Ok(f(&cfg, &root, &deps))
 }
 
-/// `kiln-runtime merge clear` against the real Linear, GitHub, git and clock.
-pub(crate) fn run_merge_clear(args: &LoopArgs) -> Result<bool, String> {
-    with_real_deps(args, |cfg, root, deps| {
-        let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-        run_merge_with(cfg, root, MergeCmd::Clear, deps, &mut out, &mut err)
-    })?
-}
-
 /// One merge pass against the real Linear, GitHub, git and clock, written to `out` and `err`. `Mode::DryRun` takes no
-/// lock, opens no database and runs no command with an effect, and does not need `enabled`; `Mode::Live` does. The same function runs `kiln-runtime merge once` and the daemon.
+/// lock, opens no database and runs no command with an effect, and does not need `enabled`; `Mode::Live` does.
 ///
 /// `changed` is true when a live pass dispatched an integration, merged, recorded, handed back or sent back.
 pub fn run_merge_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
@@ -495,7 +449,7 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     };
     let site_url = deploy_site(&cfg)?;
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
-    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
+    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone()).with_fix_state(cfg.place.intake.clone());
     // A dry run takes no lock and opens no database. A live pass takes the lock first, then opens the database, then
     // checks that its key may write.
     let (_lock, store) = if dry_run {
@@ -521,8 +475,8 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
     let now = i64::try_from(now).map_err(|e| e.to_string())?;
-    let reads = Reads { cfg: &cfg, issues: &linear, prs: &prs, deploys: &deploys, site: &site };
-    let writes = Writes { issues: &linear, worktrees: &worktrees, store: store.as_ref() };
+    let reads = Reads { cfg: &cfg, issues: &linear, reader: &linear, prs: &prs, deploys: &deploys, site: &site };
+    let writes = Writes { issues: &linear, creator: &linear, worktrees: &worktrees, store: store.as_ref() };
     let report = deploy_once(&reads, &writes, dry_run, now);
     let (text, ok) = render_pass(&report, dry_run);
     let _ = write!(out, "{text}");
@@ -611,7 +565,7 @@ mod tests {
             name: name.into(),
             team: name.into(),
             paused_projects: vec![],
-            repos: vec![crate::config::ProductRepo { repo: repo.into(), site: site.map(str::to_string) }],
+            repos: vec![crate::config::ProductRepo { repo: repo.into(), site: site.map(str::to_string), sonar_project_key: None, sonar_pull_requests: None }],
         }
     }
 
@@ -630,9 +584,9 @@ mod tests {
             team: "P".into(),
             paused_projects: vec![],
             repos: vec![
-                crate::config::ProductRepo { repo: "o/a".into(), site: Some("https://a.example".into()) },
-                crate::config::ProductRepo { repo: "o/b".into(), site: Some("https://b.example".into()) },
-                crate::config::ProductRepo { repo: "o/c".into(), site: None },
+                crate::config::ProductRepo { repo: "o/a".into(), site: Some("https://a.example".into()), sonar_project_key: None, sonar_pull_requests: None },
+                crate::config::ProductRepo { repo: "o/b".into(), site: Some("https://b.example".into()), sonar_project_key: None, sonar_pull_requests: None },
+                crate::config::ProductRepo { repo: "o/c".into(), site: None, sonar_project_key: None, sonar_pull_requests: None },
             ],
         }];
         cfg.repo = "o/a".into();
@@ -667,7 +621,7 @@ mod tests {
         let w = World::new(false);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let message = refused(run_deploy_loop(&w.args, Mode::Live, true, &mut out, &mut err));
-        assert!(message.contains("--apply is refused") && message.contains("[deploy] enabled"), "{message}");
+        assert!(message.contains("the deploy pass is refused") && message.contains("[deploy] enabled"), "{message}");
         assert!(out.is_empty() && err.is_empty());
         assert!(!w.state().exists(), "no database or folder");
     }

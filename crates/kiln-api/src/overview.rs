@@ -20,6 +20,9 @@ pub struct Overview {
     /// Issues that reached Done lately, newest first. Older JSON without it reads as empty.
     #[serde(default)]
     pub completed: Vec<CompletedRow>,
+    /// The monthly figures `kiln-runtime metrics` stored, oldest month first. Older JSON without it reads as empty.
+    #[serde(default)]
+    pub metrics: Vec<MetricsRow>,
     /// Issues of projects the workbench configuration does not list. Older JSON without it reads as 0.
     #[serde(default)]
     pub unlisted_issues: u32,
@@ -95,6 +98,41 @@ pub struct CompletedRow {
     pub title: Option<String>,
     /// When the line first saw it done, in Unix seconds.
     pub at: i64,
+}
+
+/// One month of the delivery figures, as `kiln-runtime metrics` computes and stores them (`metrics_months`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetricsRow {
+    /// `2026-12`, in UTC.
+    pub month: String,
+    /// Work items that ended (their last move to Done) in the month and whose history was read.
+    pub requests: u32,
+    /// Lead time, creation to the last Done, in seconds.
+    pub lead_median_s: i64,
+    pub lead_p90_s: i64,
+    /// Time waiting for a person, as a share (0 to 1) of lead time.
+    pub human_wait_share: f64,
+    /// The share (0 to 1) of the month's deployed batches that failed: `failed_batches` of `batches`. `None` when no batch
+    /// was deployed (or failed its deploy) in the month. JSON stored before it was a share of batches reads as it was.
+    pub change_failure_rate: Option<f64>,
+    /// The batches that belong to the month: deployed in it, or failed their deploy and were never deployed. Older JSON
+    /// without it reads as 0.
+    #[serde(default)]
+    pub batches: u32,
+    /// How many of `batches` failed. Older JSON without it reads as 0.
+    #[serde(default)]
+    pub failed_batches: u32,
+    /// How many of the requests had their waiting time measured from the built line's states (`Plan Review`, `In Review`,
+    /// `Handed Back`) and how many from past work's `In Review` and wait labels. Older JSON without them reads as 0.
+    #[serde(default)]
+    pub built_line: u32,
+    #[serde(default)]
+    pub past_work: u32,
+    pub hand_backs: u32,
+    /// Each reason and how often it was given, most often first. Text the tracker holds: show it as text only.
+    pub hand_back_reasons: Vec<(String, u32)>,
+    /// Work items that ended in the month and were not counted because their history could not be read.
+    pub left_out: u32,
 }
 
 /// A row that points somewhere.

@@ -18,6 +18,6 @@ pub mod panic_hook;
 
 pub mod receiver;
 
-pub mod silent;
+mod request;
 
-pub mod status;
+pub mod silent;
