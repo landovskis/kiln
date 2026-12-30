@@ -154,7 +154,8 @@ mod tests {
     fn an_unknown_email_is_an_error() {
         let (url, seen) = server(json!([]), Value::Null);
         assert!(matches!(client(url.clone()).assign_if_unassigned("CLM-1", "x@example.com"), Err(SourceError::NotFound(_))));
-        assert!(matches!(client(url).mention("CLM-1", "x@example.com", "hi"), Err(SourceError::NotFound(_))));
+        let why = client(url).mention("CLM-1", "x@example.com", "hi").unwrap_err();
+        assert!(matches!(&why, SourceError::NotFound(m) if m.starts_with("no Linear user")), "{why}");
         assert!(mutations(&seen, "issueUpdate").is_empty() && mutations(&seen, "commentCreate").is_empty());
     }
 
