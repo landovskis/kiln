@@ -460,7 +460,7 @@ keeps its assignee, who is mentioned too. People are Linear users named by email
 use: a wrong or ambiguous email shows as a notification failure in the pass's errors, not when the settings are checked.
 A notification follows the move it tells of and never fails it.
 
-- **Without `[notify]`, nobody is told and nothing changes.** With it, a plan or pull request gate that has no person (no
+- **Without `[notify]`, nobody is told and nothing changes**, but for the feature loop, which is refused. With it, a plan or pull request gate that has no person (no
   `owner` and no key of its own) hands the work item back with the reason `no person configured`, naming the status to move it
   back to once there is one. The person is mentioned even when the work item could not be assigned to them. Unknown keys are
   refused, and a `[notify]` with a problem refuses the loops that notify.
@@ -468,7 +468,8 @@ A notification follows the move it tells of and never fails it.
   again with `**Factory · reminder** (<state>)`, then once each period after the last one, at most `escalate_max_reminders`
   (default 3) times for one stay. The time in the state is read from the work item's history, so a restart does not reset it.
   A work item whose history or comments cannot be read is skipped, never reminded on a guess.
-- **Who sends them.** The plan loop's sweep (so `[plan] enabled` must be on), and `kiln-runtime notify once [--dry-run]
+- **Who sends them.** The plan loop's sweep (so `[plan] enabled` must be on), the feature loop's pass for its own two statuses,
+  and `kiln-runtime notify once [--dry-run]
   --config <kiln.toml> [--root <repository>]` by hand: it takes `notify.lock` beside the database, prints one line per work
   item reminded, skipped (with the reason) or failed, and exits 0 (1 when a reminder failed, 2 when refused). A dry run
   sends nothing.
@@ -568,7 +569,15 @@ specification, breaks it into tasks in the intake state, and closes the request 
   `[feature] enabled = true` in `kiln.toml` (`deploy/kiln.example.toml` lists the other keys and their defaults). The loop
   runs stations, so it needs `[runner]` and `[sandbox]`, and the prompts `feature.md`, `feature-review.md` and `breakdown.md`
   in `<factory_dir>/agents/`. A pass is refused, saying why, when a status is not configured or the team lacks it, or lacks
-  `Canceled`, in which the loop closes a request none of whose tasks was done.
+  `Canceled`, in which the loop closes a request none of whose tasks was done; no other loop is stopped by that. It is refused
+  too when two statuses have one name (the five, the intake and fallback states, `working`, `review`, `done`, `planReview`,
+  `handedBack` and the closed states must all differ), and when `kiln.toml` has **no `[notify]` section**: every wait of this
+  loop is a person's, and nobody would be told of one. An empty section is enough where every request has a maker who can be
+  told (below).
+- **Who may make a request.** A person in `allowed_authors` who is not Kiln's own user. An item that Kiln, an app or a bot filed
+  starts nothing, whoever moves it to `Ideating`. The trust is on the creator, not on the text: anyone who can edit the issue
+  can change its description until the first pass copies it, and what guards against that is that a person reads and approves
+  the specification.
 - **The dedicated Kiln user is a requirement here too.** Answers, change requests, approvals and releases count only from a
   person in `allowed_authors` who is not Kiln's own user (the owner of the Linear key). With a person's own key, that
   person's answers and moves are taken for Kiln's and ignored.
@@ -596,7 +605,10 @@ specification, breaks it into tasks in the intake state, and closes the request 
 - **Which status releases a hand-back.** The record names it. For three failed steps it is the status the item was in: a move
   to `Ideating` would open an approved specification again, while a trusted person's move to `Spec approved` approves it anew,
   and one to `In delivery` goes on waiting for the tasks. For every other reason, exhausted review rounds of the breakdown
-  included, it is `Ideating`: comment what to change. This departs from the design, which had `Ideating` for all of them.
+  included, it is `Ideating`: comment what to change. This departs from the design, which had `Ideating` for all of them. **Move
+  the item directly to the status the record names**: one moved by way of `Needs answers` is handed back again.
+- **A deleted task** that the `breakdown` record names has no way back: the item cannot be told finished, so it is handed back
+  after three passes, and again after each release. Close the request by hand (move it to the done state or `Canceled`).
 - **Who is told.** With `[notify]` set, `Needs answers` and `Spec review` wait for the person who made the request: their Linear
   user must be in `allowed_authors` and have an email that leads back to them alone. When there is no such person, `owner` is
   told; with no `owner` either, the item is handed back with `no person configured`, and the record names the status to move it
@@ -604,11 +616,14 @@ specification, breaks it into tasks in the intake state, and closes the request 
   the item stays where it is until a later reminder pass can read it. A hand-back goes to `handback` or `owner`, as any other does.
 - **Reminders** follow the rules of "Telling the person". They also repair a pass that was killed: a request that has been in one
   of the two statuses for ten minutes with no notification is told of then, and a hand-back for want of a person that was cut
-  short is finished. Like all reminders they need the plan loop's sweep (`[plan] enabled`) or `kiln-runtime notify once`:
-  **where the plan loop is off and nobody runs that command, a notification that was lost stays lost**, and the request waits
-  in its status with nobody told.
+  short is finished. The feature pass does both itself, at its end, for `Needs answers` and `Spec review`, whether or not the
+  plan loop is on; while the feature loop is configured to run, the plan loop's sweep leaves those two to it, so that nobody
+  is told twice. A feature pass that is refused, or left out because Claude stopped the pass of an earlier product, reminds
+  nobody: `kiln-runtime notify once` does then. The reminders of `Handed Back`, a request's included, still need the plan
+  loop's sweep or that command.
 - **Running it.** The daemon runs the loop on its sweep, once per product in the clone of the product's primary repository;
-  webhooks do not wake it, so an answer may wait up to `[daemon] sweep_secs`. A pass takes one step on each of at most
+  webhooks do not wake it, so an answer may wait up to `[daemon] sweep_secs`. When Claude stops a pass (the login or the usage
+  limit), the products after it are left for the next sweep. A pass takes one step on each of at most
   `max_per_pass` items, those nearest to delivery first. `feature.lock` beside the database keeps two passes from running at
   once, and `[daemon] deadline_feature_secs` (default 3600) is its watchdog deadline. There is no command for one pass. The
   daemon's `--dry-run` covers the loop when `enabled` is true: it reads Linear, prints what each item's next step would be,
@@ -809,6 +824,14 @@ sqlite3 <db_path> "UPDATE merge_stops SET cleared_at = unixepoch() WHERE cleared
 
 The next merge pass dispatches again. `SELECT repo, step, reason FROM merge_stops WHERE cleared_at IS NULL;` lists what is
 open.
+
+Kiln also notes each integration PR it merged over a red `main` (`merge_over_red`), so that a second red commit in a row waits
+for a person. A pass forgets one that GitHub has closed without a merge. When GitHub can no longer say what became of one, every
+fix over a red `main` is held back with `the merges over a red main could not be read`. Once you have looked, delete its note:
+
+```
+sqlite3 <db_path> "DELETE FROM merge_over_red WHERE repo = '<owner/name>' AND pr = <number>;"
+```
 
 Unproven until the first live pass: `batch.py` run by Kiln; `just db` (Docker) from a launchd or cron environment;
 `npm ci`; the `gh` shapes of `pr checks --json`, `run list` and `api .../reviews`; `gh pr merge` as the person from a

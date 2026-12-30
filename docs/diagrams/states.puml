@@ -7,13 +7,14 @@ legend right
   person acts (To triage, Plan Review, In Review, Handed Back) and for Done and Cancelled. A place is
   derived by `place` from the work item's records, its worktree and its pull request: the tracker shows
   In Progress while the line works, and Deploy failed is a label. Needs revision is not a status: it is a
-  reason of Handed Back. Ideation and exploratory testing are stages 2 and 3: not built.
+  reason of Handed Back. A feature work item is the exception: its five states are all statuses.
+  Exploratory testing is stage 3: not built.
 endlegend
 
 state "To triage\n<size:10>status: the intake state</size>" as ToTriage
 state "Plan review\n<size:10>status: Plan Review</size>" as PlanReview <<human>>
 state "Planning\n<size:10>place</size>" as Planning
-state "Plan approved\n<size:10>place</size>" as PlanApproved
+state "Plan approved\n<size:10>place: a plan that waits for no approval</size>" as PlanApproved
 state "In progress\n<size:10>place</size>" as InProgress
 state "Reviewing\n<size:10>place</size>" as Reviewing
 state "In review\n<size:10>place</size>" as InReview
@@ -30,8 +31,8 @@ state "Cancelled\n<size:10>status</size>" as Cancelled <<stop>>
 ToTriage --> Planning : triage passes
 ToTriage --> HandedBack : triage finding (the reason is "triage")
 
-Planning --> PlanReview : plan has no findings, and the work item\nhas no approved specification
-Planning --> PlanApproved : plan has no findings, and the task has\nan approved specification
+Planning --> PlanReview : plan has no findings, and a person must approve it
+Planning --> PlanApproved : plan has no findings, and needs no approval:\nthe work item has a "task" record (its specification\nwas approved), or plans are not held
 Planning --> HandedBack : finding left at loop limit
 PlanReview --> PlanApproved : a person moves it to In Progress
 PlanReview --> ToTriage : a person rejects the plan (stage 1: no re-plan,\nthe same plan returns to Plan Review)
@@ -70,24 +71,35 @@ note right of HandedBack
   A work item already on main is never handed back.
 end note
 
-state "Feature work items (from a human's request; stage 2, not built)" as Feature {
-    state "Ideating" as Ideating
-    state "Needs answers" as NeedsAnswers <<human>>
-    state "Spec review" as SpecReview <<human>>
-    state "Spec approved" as SpecApproved
-    state "In delivery" as InDelivery
-    state "Handed back " as FeatureHandedBack <<stop>>
+state "Feature work items (from a human's request)" as Feature {
+    state "Ideating\n<size:10>status</size>" as Ideating
+    state "Needs answers\n<size:10>status</size>" as NeedsAnswers <<human>>
+    state "Spec review\n<size:10>status</size>" as SpecReview <<human>>
+    state "Spec approved\n<size:10>status</size>" as SpecApproved
+    state "In delivery\n<size:10>status</size>" as InDelivery
+    state "Handed back \n<size:10>status: Handed Back; its record names</size>\n<size:10>the status that releases it</size>" as FeatureHandedBack <<stop>>
+    state "Done or Cancelled\n<size:10>status</size>" as FeatureClosed <<done>>
 
-    [*] --> Ideating : request received
+    [*] --> Ideating : a trusted person makes a request
     Ideating --> NeedsAnswers : missing details
     NeedsAnswers --> Ideating : human answers
     Ideating --> SpecReview : PRD and specification have no findings
-    Ideating --> FeatureHandedBack : question or review limit
-    FeatureHandedBack --> Ideating : human decides
     SpecReview --> SpecApproved : human approves
     SpecReview --> Ideating : human requests changes
-    SpecApproved --> InDelivery : tasks created in To triage
-    InDelivery --> [*] : every task Done or Cancelled
+    SpecApproved --> InDelivery : breakdown has no findings,\ntasks created in To triage
+    InDelivery --> FeatureClosed : every task closed: Done if one is Done, else Cancelled
+
+    Ideating --> FeatureHandedBack : question or review limit, a record too long,\nbudget, or three failed steps in a row
+    SpecApproved --> FeatureHandedBack : review limit, budget,\nor three failed steps in a row
+    InDelivery --> FeatureHandedBack : three failed steps in a row\n(a task cannot be read)
+    NeedsAnswers --> FeatureHandedBack : no person configured to be told
+    SpecReview --> FeatureHandedBack : no person configured to be told
+
+    FeatureHandedBack --> Ideating : human decides (every other reason)
+    FeatureHandedBack --> SpecApproved : human decides, after three failed steps there
+    FeatureHandedBack --> InDelivery : human decides, after three failed steps there
+    FeatureHandedBack --> NeedsAnswers : human named a person to tell
+    FeatureHandedBack --> SpecReview : human named a person to tell
 }
 
 state "Bug review\n<size:10>stage 3, not built</size>" as BugReview <<human>>

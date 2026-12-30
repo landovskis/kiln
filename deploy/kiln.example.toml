@@ -139,8 +139,8 @@ paused = false
 # person creates in the Ideating state) into questions, a PRD and a specification, and, once a person approves the
 # specification, into tasks in the intake state. Every key but `enabled` has a default; unknown keys are refused.
 # Needs `linear.states.ideating`, `needsAnswers`, `specReview`, `specApproved` and `inDelivery` in the factory's
-# config.json (for example "Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"), all of them, and
-# `linear.states.handedBack`; the people who answer and approve must be in `allowed_authors`, and the Linear key must belong
+# config.json (for example "Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"), all of them and all
+# different from every other status, `linear.states.handedBack`, and a [notify] section, since its waits are a person's; the people who answer and approve must be in `allowed_authors`, and the Linear key must belong
 # to a dedicated Kiln user, whose own comments and moves never count as an answer, an approval or a release. It runs
 # stations, so it needs [runner] and [sandbox] too. See "Running the feature loop" in docs/coordinator.md.
 # [feature]
@@ -240,7 +240,8 @@ paused = false
 # comment; one already assigned keeps its assignee, who is mentioned as well. The plan loop's sweep sends the reminders (so
 # `[plan] enabled` must be on); `kiln-runtime notify once` sends them by hand. Emails are resolved to users on first use,
 # not when the settings are checked.
-# Without a `[notify]` section nobody is told and nothing changes: no assignment, no mention, no hand-back.
+# Without a `[notify]` section nobody is told and nothing changes: no assignment, no mention, no hand-back. The feature loop
+# is refused without one, and sends the reminders of its own two statuses itself.
 # With one, a gate with no person (no owner and no key of its own) hands the work item back with the reason
 # "no person configured". Unknown keys are refused.
 # [notify]

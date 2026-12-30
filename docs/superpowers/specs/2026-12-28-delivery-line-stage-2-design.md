@@ -84,9 +84,9 @@ Three new stations: `feature` (asks, writes and revises the PRD and specificatio
 ## Where it goes in the code
 
 - `crates/kiln-core`: `Place` gains the feature family and `Loop::Feature`; new record kinds; the mirrors in `kiln-api/src/place.rs` and `shadow/status.rs`; the workbench shows them in the waiting and handed-back columns.
-- `crates/kiln-runtime/src/feature/`: `rules.rs` (pure: next step from facts, the round counts, the answers, the breakdown's own checks; added to `mutants-rules`), `pass.rs` (the I/O), `text.rs` (record texts), `config.rs`; a row in the folder table of `crates/kiln-runtime/CLAUDE.md`.
+- `crates/kiln-runtime/src/feature/`: `rules.rs` (pure: next step from facts, the round counts, the answers, the breakdown's own checks; added to `mutants-rules`), `pass.rs` (the I/O), `text.rs` (record texts), `failures.rs` (the count of failed steps); its settings are read in `config/mod.rs`, with every other section's; a row in the folder table of `crates/kiln-runtime/CLAUDE.md`.
 - The stage 1 creator gains the state and priority to file in; stage 2 asks for normal priority.
-- Stage 1's `Notifier` gates gain `Answers` (the requester) and `Spec` (the configured owner or per-gate person), and its reminders and human-wait measure cover `Needs answers` and `Spec review`.
+- Stage 1's `Notifier` gates gain `Answers` (the requester) and `Spec` (the configured owner or per-gate person), and its reminders and human-wait measure cover `Needs answers` and `Spec review`. The feature pass sends those two reminders itself (as built), so they do not need the plan loop.
 - Stage 1's `metrics` leaves feature items out of its per-request figures (a `request` record marks them) and gains a feature figure beside them: the request created to the feature's Done.
 
 ## Build order

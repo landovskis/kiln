@@ -13,17 +13,15 @@ decisions; people make the decisions.
 ## What exists and what is new
 
 Built (see `docs/design.md`): triage, planning, implementation with the red and green gates, review, evidence, the pull
-request, the merge of a batch only after a person approves a PR head, the deploy watch, and ideate proposals.
+request, the merge of a batch only after a person approves a PR head, the deploy watch, and ideate proposals. This PRD
+added, each specified in a note under `docs/superpowers/specs/` first, as `docs/design.md` requires:
 
-New in this PRD, each to be specified in a note under `docs/superpowers/specs/` before it is built, as `docs/design.md`
-requires:
+- in stage 1, a person's approval of the plan, the guided walkthrough on the pull request, notifying the person a state waits
+  for and reminding them, the hand-back, stop and cancel rules, and the lead time and guardrail measures;
+- in stage 2, ideation from a human's request: questions, PRD, specification, a person's approval of the specification, and
+  the breakdown into tasks (the feature loop; it has not yet run on a real request).
 
-- ideation from a human's request (questions, PRD, specification, task breakdown) and exploratory testing;
-- a person's approval of the plan, and of the specification;
-- the guided walkthrough on the pull request;
-- notifying the person a state waits for, and escalating;
-- the hand-back, stop and cancel rules, as the flow and state diagrams define them;
-- the lead time and guardrail measures.
+Still to be specified and built: exploratory testing (stage 3).
 
 ## Target users
 
@@ -67,7 +65,12 @@ No dates are set yet. Milestone 1 is staged so that each stage can finish on its
 - **Stage 1, the delivery line** (`To triage` to Done): plan approval, the walkthrough, the stop rules, the Cancelled and
   Deploy failed states, and notification. Exit: one work item goes through every gate on Linear and GitHub, and its lead
   time and human wait time are reported.
-- **Stage 2, ideation:** a human's request to tasks in `To triage`. Exit: one request reaches In delivery.
+- **Stage 2, ideation:** a human's request to tasks in `To triage`, and the feature closed when its tasks are. Built, off by
+  default (`[feature] enabled`), and not yet run on a real request. Exit: one request reaches In delivery.
+
+  As built, a request is a feature work item with five tracker statuses of its own: `Ideating` (Kiln's turn), `Needs answers`
+  and `Spec review` (a person's), `Spec approved` (Kiln's) and `In delivery` (its tasks'). A person makes it, in `Ideating`; Kiln
+  copies its text once. It is closed as Done when every task is closed and one is Done, and as Cancelled when none is.
 - **Stage 3, exploratory testing:** a scheduled run files bugs in `Bug review`. Exit: one run's bugs are judged.
 
 The < 1 day target is judged on the monthly median once there are enough work items to read it; the milestone's exit
@@ -86,17 +89,17 @@ in `docs/design.md`.
 | R2 | Reviewable in Git forge | As a software engineer, I want to review the work as a pull request | High | Every change reaches main only through an integration pull request whose batched heads a person other than their author approved, and whose CI passed. | |
 | R3 | End-to-end flow | As a software engineer, I want the work to go from ideation to deploy with the human gates of R5 | High | One request completes the whole flow with no step done by hand other than the gates. | |
 | R4 | Guided walkthrough of the pull request | As a software engineer, I want a guided walkthrough to orient myself in the pull request | High | The pull request carries a walkthrough (what changed, in what order to read it, the evidence) before it reaches PR approval. | |
-| R5 | Human gates | As a software engineer, I want a person to decide where a wrong decision is costly | High | The flow waits for a person at: answers to the agent's questions, specification approval, plan approval (only for a work item that is not a task of an approved specification), pull request approval, bug validity, and every Handed back item. Nothing passes a gate until a person acts. | |
-| R6 | Bounded loops and waits | As a software engineer, I want every agent loop and wait to end | High | Every loop has a limit, including the question rounds, the review loops, the turn limits, the exploratory run, the bisect of a failed batch and the deploy wait. A work item at a limit is Handed back with its reason, never advanced. Queue limits count: plan queue = Planning + Plan review; implement queue = Plan approved + In progress + Reviewing + In review + PR approval. | |
+| R5 | Human gates | As a software engineer, I want a person to decide where a wrong decision is costly | High | The flow waits for a person at: answers to the agent's questions, specification approval, plan approval (only for a work item that is not a task of an approved specification), pull request approval, bug validity, and every Handed back item. Nothing passes a gate until a person acts. As built, the specification is approved by a trusted person's move to `Spec approved`, which also stands for the plans of its tasks; Kiln's own moves never count. | |
+| R6 | Bounded loops and waits | As a software engineer, I want every agent loop and wait to end | High | Every loop has a limit, including the question rounds and the reviews of a document (3 of each by default), three failed steps in a row on a request, the review loops, the turn limits, the exploratory run, the bisect of a failed batch and the deploy wait. A work item at a limit is Handed back with its reason, never advanced. Queue limits count: plan queue = Planning + Plan review; implement queue = Plan approved + In progress + Reviewing + In review + PR approval. | |
 | R7 | Safe agent work | As a software engineer, I want agent-written code kept from harming the host or its own tests | High | Agent turns run in a sandbox. The red gate (new tests fail by assertion, not by a build error) and the green gate (new and existing tests, build and lint) are fixed programs. A work item is Handed back if the red gate never passes, or an implementer or a review fix changed a test file. | |
 | R8 | Failure is contained | As a software engineer, I want a failure to cost the least work and tell me | High | A conflict or a changed head hands back that work item. When a batch's CI fails, Kiln bisects it (within a limit): the culprits are handed back and the other items retry in the next batch; if no culprit is found, the whole batch is handed back and a stop is recorded. A failed or timed-out deploy moves the batch to Deploy failed, files an Urgent fix work item and records a stop. No batch merges while a stop is open, until a person clears it. | |
 | R9 | Recoverable and observable | As a product owner, I want to see where a work item is and have a crashed pass resume without repeating a push, merge or comment | Medium | A pass killed at any step and restarted repeats no irreversible action; each pass's decisions are recorded. | |
 | R10 | Measured lead time | As a product owner, I want to see whether the line is fast enough | High | Lead time, human wait time and the guardrails are computable from recorded state changes. | |
 | R11 | Exploratory testing | As a validation engineer, I want to judge the bugs an agent finds | Medium | A run, daily, against a sandbox build of main, ends at its limit and files each bug not already a work item (any state) in `Bug review`. A valid bug goes to `To triage`; a rejected one is Cancelled with its reason, which later runs read. | |
-| R12 | Notify people | As a software engineer, I want to be told when work waits for me, and reminded if it keeps waiting | High | Moving a work item into a state a person must act on assigns it to that person and mentions them in the tracker; a state older than the escalation time (a setting, 4 hours by default) mentions them again. | |
+| R12 | Notify people | As a software engineer, I want to be told when work waits for me, and reminded if it keeps waiting | High | Moving a work item into a state a person must act on assigns it to that person and mentions them in the tracker (the questions and the specification go to the person who made the request, else to the configured owner); a state older than the escalation time (a setting, 4 hours by default) mentions them again. | |
 | R13 | Who may approve | As a product owner, I want approval to be a real person's | High | Only a person, not a bot and not the work's author, approves a pull request head; an agent's identity never counts at any gate. | |
 | R14 | Bounded spend | As a product owner, I want agent cost capped | Medium | Each work item has a cost budget. Reaching it hands the work item back. | |
-| R15 | Independent tasks | As a software engineer, I want a feature's tasks to build and merge in any order | High | The breakdown produces tasks none of which needs another's code on main to be built or tested; a chain of dependent changes is one task. | |
+| R15 | Independent tasks | As a software engineer, I want a feature's tasks to build and merge in any order | High | The breakdown produces tasks none of which needs another's code on main to be built or tested; a chain of dependent changes is one task. As built, a review checks this before any task is filed, and a specification has at most `max_tasks` (10) tasks. | |
 
 ## Out of Scope
 
