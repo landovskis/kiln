@@ -178,6 +178,12 @@ impl Config {
         self.product_of_repo().map_or(self.repo.as_str(), |p| p.name.as_str())
     }
 
+    /// The unit a worker serves for this clone: the name of the product that lists its repository, else the repository.
+    #[allow(dead_code)] // Nothing calls it yet; the worker per product does next.
+    pub fn unit(&self) -> &str {
+        self.product_name()
+    }
+
     /// The repositories of the product that lists this clone's repository, in listed order; empty when none does.
     pub fn product_repos(&self) -> Vec<String> {
         self.product_of_repo().map(|p| p.repos.iter().map(|r| r.repo.clone()).collect()).unwrap_or_default()
