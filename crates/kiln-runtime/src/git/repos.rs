@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::config::{pairings, valid_repo};
+use crate::config::{Config, pairings, valid_repo};
 use crate::loops::{LoopArgs, LoopOutcome};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 
@@ -314,6 +314,24 @@ pub fn each_applicable(
         }
     }
     combine(outcomes)
+}
+
+/// Runs `pass` once per product of `args` (one, when it names a unit), in its primary repository: the other repositories
+/// of a product answer without a pass, a line or a refusal. A repository that no product lists (and any run without
+/// products) is the repository of its own pass. `load` reads one clone's configuration; a clone that cannot be prepared
+/// never reaches `pass`, so a secondary never takes the primary's place.
+pub(crate) fn each_primary(
+    args: &LoopArgs,
+    shell: &dyn Shell,
+    err: &mut dyn Write,
+    load: &dyn Fn(&LoopArgs) -> Result<Config, String>,
+    pass: &mut dyn FnMut(&LoopArgs, Config, &mut dyn Write) -> LoopOutcome,
+) -> LoopOutcome {
+    each_applicable(args, shell, err, &mut |a, err| match load(a) {
+        Err(message) => Some(LoopOutcome::Refused(message)),
+        Ok(cfg) if !cfg.product_repos().is_empty() && !cfg.is_primary() => None,
+        Ok(cfg) => Some(pass(a, cfg, err)),
+    })
 }
 
 #[cfg(test)]

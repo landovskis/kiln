@@ -145,9 +145,7 @@ pub(crate) fn finish_ideate(
     ok
 }
 
-/// Runs `pass` once per product of `args` (one, when it names a unit), in the clone of its primary repository: the other
-/// repositories of a product are left out. A repository that no product lists is the repository of its own pass. `load`
-/// reads one clone's configuration.
+/// Runs the ideate `pass` once per product, in its primary repository: see [`crate::git::repos::each_primary`].
 pub(crate) fn ideate_each_product(
     args: &LoopArgs,
     shell: &dyn Shell,
@@ -155,11 +153,7 @@ pub(crate) fn ideate_each_product(
     load: &dyn Fn(&LoopArgs) -> Result<Config, String>,
     pass: &mut dyn FnMut(&LoopArgs, Config, &mut dyn Write) -> LoopOutcome,
 ) -> LoopOutcome {
-    crate::git::repos::each_applicable(args, shell, err, &mut |a, err| match load(a) {
-        Err(message) => Some(LoopOutcome::Refused(message)),
-        Ok(cfg) if !cfg.product_repos().is_empty() && !cfg.is_primary() => None,
-        Ok(cfg) => Some(pass(a, cfg, err)),
-    })
+    crate::git::repos::each_primary(args, shell, err, load, pass)
 }
 
 /// One ideate pass for the product `args` names (every product when it names none) against the real Linear, Docker

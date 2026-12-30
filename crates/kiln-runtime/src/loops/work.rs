@@ -82,10 +82,7 @@ pub fn run_plan_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Wr
     )
 }
 
-/// Intake runs once per product, in its primary repository: in a `[workspace]` the other repositories of a product
-/// answer `Ok { changed: false }` without a pass, a line or a refusal. A repository that no product lists (and any run
-/// without products) is the repository of its own pass, as it always was. `load` reads one clone's configuration; a
-/// clone that cannot be prepared never reaches `pass`, so a secondary never takes the primary's place.
+/// Runs the intake or plan `pass` once per product, in its primary repository: see [`crate::git::repos::each_primary`].
 fn intake_in_primary(
     args: &LoopArgs,
     shell: &dyn crate::shared::shell::Shell,
@@ -93,11 +90,7 @@ fn intake_in_primary(
     load: &dyn Fn(&LoopArgs) -> Result<crate::config::Config, String>,
     pass: &mut dyn FnMut(&LoopArgs, crate::config::Config, &mut dyn Write) -> LoopOutcome,
 ) -> LoopOutcome {
-    crate::git::repos::each_applicable(args, shell, err, &mut |a, err| match load(a) {
-        Err(message) => Some(LoopOutcome::Refused(message)),
-        Ok(cfg) if !cfg.product_repos().is_empty() && !cfg.is_primary() => None,
-        Ok(cfg) => Some(pass(a, cfg, err)),
-    })
+    crate::git::repos::each_primary(args, shell, err, load, pass)
 }
 
 fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, phase: Phase, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
