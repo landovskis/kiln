@@ -97,9 +97,15 @@ fn clip(text: &str) -> String {
 /// The observation a raw entry says, or why it is not one of the four kinds with their fields.
 fn observation_of(raw: &RawSeen) -> Result<Observation, String> {
     let need = |v: &Option<String>, what: &str| v.as_deref().map(clip).filter(|t| !t.is_empty()).ok_or_else(|| format!("{} needs {what}", raw.kind));
+    // A page can log an empty message: it is still an error the page logged.
+    let text = |v: &Option<String>| match v.as_deref().map(clip) {
+        Some(t) if !t.is_empty() => Ok(t),
+        Some(_) => Ok("(empty message)".to_string()),
+        None => Err(format!("{} needs text", raw.kind)),
+    };
     match raw.kind.as_str() {
-        "console_error" => Ok(Observation::ConsoleError(need(&raw.text, "text")?)),
-        "visible_text" => Ok(Observation::VisibleText { selector: need(&raw.selector, "a selector")?, text: need(&raw.text, "text")? }),
+        "console_error" => Ok(Observation::ConsoleError(text(&raw.text)?)),
+        "visible_text" => Ok(Observation::VisibleText { selector: need(&raw.selector, "a selector")?, text: text(&raw.text)? }),
         "failed_request" => Ok(Observation::FailedRequest {
             method: need(&raw.method, "a method")?,
             path: need(&raw.path, "a path")?,
@@ -141,7 +147,9 @@ pub fn parse_crawl(json: &str, secrets: &[String]) -> Result<CrawlMap, CrawlErro
         }
         let lang = lang_of(&raw.lang).ok_or_else(|| unreadable(format!("{:?} is not a language", raw.lang)))?;
         let observation = observation_of(&raw).map_err(unreadable)?;
-        if texts(&observation).into_iter().chain([raw.page.as_str()]).any(|t| scan(t.as_bytes(), secrets).is_some()) {
+        // The scan reads what the script wrote, whole: one that straddles the cut is found before the cut is made.
+        let whole = [&raw.text, &raw.selector, &raw.method, &raw.path].into_iter().flatten().map(String::as_str).chain([raw.page.as_str()]);
+        if whole.chain(texts(&observation)).any(|t| scan(t.as_bytes(), secrets).is_some()) {
             map.dropped_for_secret += 1;
         } else if map.observations.len() >= MAX_OBSERVATIONS {
             map.left_out += 1;
@@ -242,14 +250,10 @@ impl Crawler for SandboxCrawler<'_> {
             timeout: self.timeout,
             restricted_uid: self.restricted_uid,
         };
-        let result = run_job_of(self.runner, &job, self.secrets);
+        let result = self::run(self.runner, &job, self.secrets);
         let _ = std::fs::remove_dir_all(&out_dir);
         result
     }
-}
-
-fn run_job_of(runner: &dyn AppRunner, job: &CrawlJob, secrets: &[String]) -> Result<CrawlMap, CrawlError> {
-    run(runner, job, secrets)
 }
 
 #[cfg(test)]
@@ -304,6 +308,20 @@ mod tests {
         ] {
             assert!(matches!(parse_crawl(json, &[]), Err(CrawlError::Unreadable(_))), "{what}");
         }
+    }
+
+    #[test]
+    fn an_empty_console_message_is_an_observation_not_an_unreadable_crawl() {
+        let json = r#"{"pages":[],"observations":[{"page":"/a.html","lang":"en","kind":"console_error","text":"  "}]}"#;
+        assert_eq!(parse_crawl(json, &[]).unwrap().observations[0].observation, Observation::ConsoleError("(empty message)".into()));
+    }
+
+    #[test]
+    fn a_secret_that_straddles_the_cut_is_found_before_the_cut() {
+        let text = format!("{}ghp_abcdefghijklmnopqrstuvwxyz0123456789", "a".repeat(MAX_TEXT - 6));
+        let json = format!(r#"{{"pages":[],"observations":[{{"page":"/a.html","lang":"en","kind":"console_error","text":"{text}"}}]}}"#);
+        let map = parse_crawl(&json, &[]).unwrap();
+        assert_eq!((map.observations.len(), map.dropped_for_secret), (0, 1));
     }
 
     #[test]

@@ -390,6 +390,40 @@ mod tests {
         assert!(env(&team, &failed, &trust, None, 300).main_sha().is_err());
     }
 
+    struct Crawls(Result<crate::explore::crawl::CrawlMap, CrawlError>);
+
+    impl Crawler for Crawls {
+        fn crawl(&self, _: &str, _: &str) -> Result<crate::explore::crawl::CrawlMap, CrawlError> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn a_crawl_is_the_record_or_a_failure_or_an_interruption() {
+        let (team, shell, trust) = (Team::default(), Recorder::new(vec![]), trust());
+        let with = |crawler: Option<&dyn Crawler>, interrupted: &dyn Fn() -> bool, f: &dyn Fn(&mut LinearEnv)| {
+            let mut e = env(&team, &shell, &trust, None, 300);
+            e.crawler = crawler;
+            let flag: &dyn Fn() -> bool = interrupted;
+            e.interrupted = flag;
+            f(&mut e)
+        };
+        let ok = Crawls(Ok(crate::explore::crawl::CrawlMap::default()));
+        with(Some(&ok), &|| false, &|e| {
+            let record = e.crawl("CLM-7", "abc").unwrap();
+            assert!(record.starts_with("**Factory \u{b7} crawl**"), "{record}");
+        });
+        with(None, &|| false, &|e| assert!(matches!(e.crawl("CLM-7", "abc"), Err(CrawlFailure::Failed(_)))));
+        for error in [CrawlError::Failed("boom".into()), CrawlError::Unreadable("bad".into())] {
+            let crawls = Crawls(Err(error.clone()));
+            with(Some(&crawls), &|| false, &|e| {
+                let (CrawlError::Failed(w) | CrawlError::Unreadable(w)) = &error;
+                assert_eq!(e.crawl("CLM-7", "abc"), Err(CrawlFailure::Failed(w.clone())));
+            });
+            with(Some(&crawls), &|| true, &|e| assert_eq!(e.crawl("CLM-7", "abc"), Err(CrawlFailure::Interrupted)));
+        }
+    }
+
     #[test]
     fn only_allowed_authors_are_trusted() {
         let team = Team::default();

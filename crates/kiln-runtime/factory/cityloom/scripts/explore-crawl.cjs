@@ -4,8 +4,10 @@
 'use strict';
 
 const LANGS = ['en', 'fr-CA'];
-const MAX_TEXT = 300;
-const clip = (s) => String(s).replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
+// Kept longer than Kiln keeps it (300): Kiln scans the whole text for a secret before it cuts.
+const MAX_TEXT = 1000;
+const MAX_PAGES = 100;
+const clip = (s) => Array.from(String(s).replace(/\s+/g, ' ').trim()).slice(0, MAX_TEXT).join('');
 // What a page shows when it broke: text a person would call a bug.
 const BROKEN_TEXT = /\b(undefined|NaN|\[object Object\]|Traceback|panicked at)\b/;
 
@@ -13,7 +15,7 @@ async function main() {
   const { chromium } = require('playwright');
   const port = Number(process.env.PORT);
   const origin = `http://127.0.0.1:${port}`;
-  const pages = (process.env.PAGES || '').split(/\s+/).filter((p) => /^\/[A-Za-z0-9._-]+\.html$/.test(p));
+  const pages = (process.env.PAGES || '').split(/\s+/).filter((p) => /^\/[A-Za-z0-9._-]+\.html$/.test(p)).slice(0, MAX_PAGES);
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const result = { pages: [], observations: [] };
   const see = (page, lang, observation) => result.observations.push({ page, lang, ...observation });
