@@ -1,6 +1,7 @@
 //! Kiln's configuration: the factory's `config.json` and Kiln's own TOML.
 
 pub(crate) mod daemon;
+pub(crate) mod prompts;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -2207,7 +2208,8 @@ mod tests {
     fn a_link_inside_agents_dir_is_refused() {
         let (dir, token) = setup();
         let shared = shared_agents(dir.path());
-        std::os::unix::fs::symlink(dir.path().join("config.json"), shared.join("triage.md")).unwrap();
+        fs::create_dir_all(shared.join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("config.json"), shared.join("sub/triage.md")).unwrap();
         let problems = refusal(dir.path(), &toml_with_agents(dir.path(), &token, shared.to_str().unwrap()));
         assert!(problems.contains("triage.md is a link: agents_dir holds files and folders only"), "{problems}");
     }
