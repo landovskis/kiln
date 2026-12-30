@@ -5,7 +5,7 @@ use kiln_core::record::{Comment, RecordKind, StopReason, parse_record};
 
 use crate::config::ExploreConfig;
 use crate::explore::answers::{Candidate, Explored};
-use crate::explore::file::{BugToFile, run_record};
+use crate::explore::file::{BugToFile, filed_bug_of, run_record};
 use crate::explore::replay::{ReplayError, Replayed};
 use crate::explore::rules::{Due, Known, RunItem, RunStep, due, fingerprint, next_step, over_limit};
 use crate::explore::text::{self, RunStats};
@@ -71,6 +71,9 @@ pub trait ExploreEnv {
     /// Files the bug in `Bug review` with the label, related to the run, and posts its `bug` record on it; a bug of that title the
     /// run already filed is taken up instead of made again. Returns its identifier.
     fn file_bug(&mut self, bug: &BugToFile) -> Result<String, String>;
+    /// Tells the person that the run filed `bugs` (their identifiers), once; the run's end is posted after. Best-effort: what cannot be
+    /// sent is the environment's to report, and never stops the run from ending.
+    fn tell_filed(&mut self, run: &str, bugs: &[String]);
     /// Whether the author of a comment is in `allowed_authors` (which holds Kiln's own user, the loop refuses to run otherwise).
     fn trusted(&self, author: &str) -> bool;
 }
@@ -198,7 +201,14 @@ fn step(env: &mut dyn ExploreEnv, cfg: &ExploreConfig, opts: PassOpts, run: &Run
             Ok(sha) => text::run_started(cfg, &sha),
             Err(e) => return PassOutcome::Failed(format!("main could not be read: {e}")),
         },
-        RunStep::Finish(reason) => text::run_finished(reason, stats_of(&run.records)),
+        RunStep::Finish(reason) => {
+            // Before the end is posted, so a pass killed in between tells again rather than never (the environment knows a run it told).
+            let filed = filed_bugs(env, run);
+            if !opts.dry_run && !filed.is_empty() {
+                env.tell_filed(&id, &filed);
+            }
+            text::run_finished(reason, stats_of(&run.records))
+        }
         RunStep::NeedCrawl => {
             let Some(sha) = run.records.iter().find_map(|k| if let RecordKind::RunStarted { sha } = k { Some(sha.clone()) } else { None }) else {
                 return PassOutcome::Failed(format!("{id} has no started record to take the build from"));
@@ -366,6 +376,12 @@ fn file_step(env: &mut dyn ExploreEnv, run: &RunView, explored: &Explored) -> Re
     Ok(run_record(&next.fp, &id))
 }
 
+/// The identifiers of the bugs the run filed, in the order it filed them, from its own trusted `bug` records.
+fn filed_bugs(env: &dyn ExploreEnv, run: &RunView) -> Vec<String> {
+    let bug = |c: &&Comment| env.trusted(&c.author) && parse_record(c).is_some_and(|r| matches!(r.kind, RecordKind::Bug { .. }));
+    run.comments.iter().filter(bug).filter_map(|c| filed_bug_of(&c.body)).collect()
+}
+
 fn stats_of(records: &[RecordKind]) -> RunStats {
     let filed = records.iter().filter(|k| matches!(k, RecordKind::Bug { .. })).count();
     let left_out = records.iter().find_map(|k| if let RecordKind::Dedupe { left_out, .. } = k { Some(*left_out) } else { None }).unwrap_or(0);
@@ -478,6 +494,9 @@ mod tests {
             }
             self.writes.push(format!("file {} {} {} {}", bug.run, bug.fp.chars().take(6).collect::<String>(), bug.candidate.title, bug.screenshot));
             Ok(format!("CLM-6{}", self.writes.len()))
+        }
+        fn tell_filed(&mut self, run: &str, bugs: &[String]) {
+            self.writes.push(format!("tell {run} {}", bugs.join(" ")));
         }
         fn trusted(&self, author: &str) -> bool {
             author == "u-ada"
@@ -1109,11 +1128,53 @@ mod tests {
         let all_filed = deduped_run("CLM-7", &[a.clone(), b.clone()], &entries, &outcomes, &[(&a, "CLM-61")]);
         let mut fake = Fake { runs: vec![all_filed], ..Fake::default() };
         assert_eq!(go(&mut fake), PassOutcome::Stepped("CLM-7".into(), RunStep::Finish(StopReason::BugLimit)));
-        assert_eq!(fake.writes, ["post CLM-7 **Factory \u{b7} run finished** bug limit"]);
+        assert_eq!(fake.writes, ["tell CLM-7 CLM-61", "post CLM-7 **Factory \u{b7} run finished** bug limit"]);
         assert!(fake.posted[0].contains("Filed 1 bugs; left out 1"), "{}", fake.posted[0]);
         // Nothing reproduced, nothing selected: the run finishes at once after the dedupe.
         let none = deduped_run("CLM-8", std::slice::from_ref(&a), &[], &[], &[]);
         let mut empty = Fake { runs: vec![none], ..Fake::default() };
         assert_eq!(go(&mut empty), PassOutcome::Stepped("CLM-8".into(), RunStep::Finish(StopReason::Finished)));
+    }
+
+    #[test]
+    fn the_person_is_told_once_of_the_bugs_a_run_filed_before_its_end_is_posted() {
+        let (a, b) = (cand("A", 1), cand("B", 2));
+        let entries = [reproduced("CLM-7", &a, 0), reproduced("CLM-7", &b, 1)];
+        let outcomes = [selected(0, &a), selected(1, &b)];
+        let run = deduped_run("CLM-7", &[a.clone(), b.clone()], &entries, &outcomes, &[(&a, "CLM-61"), (&b, "CLM-62")]);
+        let mut fake = Fake { runs: vec![run], ..Fake::default() };
+        go(&mut fake);
+        assert_eq!(fake.writes, ["tell CLM-7 CLM-61 CLM-62", "post CLM-7 **Factory \u{b7} run finished** finished"]);
+    }
+
+    #[test]
+    fn nothing_filed_means_no_notification() {
+        let a = cand("A", 1);
+        let none = deduped_run("CLM-8", std::slice::from_ref(&a), &[], &[], &[]);
+        let mut fake = Fake { runs: vec![none], ..Fake::default() };
+        go(&mut fake);
+        assert!(fake.writes.iter().all(|w| !w.starts_with("tell")), "{:?}", fake.writes);
+        // A run that ended with its crawl has filed nothing either.
+        let started = vec![RecordKind::RunStarted { sha: "abc".into() }];
+        let mut crawled = Fake { runs: vec![open_run("CLM-9", 600, started)], crawl: Err(CrawlFailure::Failed("down".into())), ..Fake::default() };
+        go(&mut crawled);
+        assert!(crawled.writes.iter().all(|w| !w.starts_with("tell")), "{:?}", crawled.writes);
+    }
+
+    #[test]
+    fn a_dry_run_tells_nobody_and_a_bug_record_of_a_stranger_is_not_a_filed_bug() {
+        let a = cand("A", 1);
+        let mut run = deduped_run("CLM-7", std::slice::from_ref(&a), &[reproduced("CLM-7", &a, 0)], &[selected(0, &a)], &[(&a, "CLM-61")]);
+        let mut dry = Fake { runs: vec![run.clone()], ..Fake::default() };
+        super::run(&mut dry, &settings(true), PassOpts { dry_run: true });
+        assert!(dry.writes.is_empty(), "{:?}", dry.writes);
+        // The same record from an author that does not count names no bug to tell of.
+        for c in run.comments.iter_mut().filter(|c| c.body.contains("Filed as")) {
+            c.author = "stranger".into();
+        }
+        run.records.retain(|k| !matches!(k, RecordKind::Bug { .. }));
+        let mut fake = Fake { runs: vec![run], ..Fake::default() };
+        go(&mut fake);
+        assert!(fake.writes.iter().all(|w| !w.starts_with("tell")), "{:?}", fake.writes);
     }
 }

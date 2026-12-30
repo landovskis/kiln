@@ -73,6 +73,12 @@ pub fn run_record(fp: &str, bug: &str) -> String {
     format!("**Factory \u{b7} bug** fp: {fp}\n\nFiled as {bug}.\n")
 }
 
+/// The bug a `bug` record on the run item says was filed.
+pub fn filed_bug_of(body: &str) -> Option<String> {
+    let id = body.lines().find_map(|l| l.strip_prefix("Filed as "))?.strip_suffix('.')?;
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then(|| id.to_string())
+}
+
 /// What a bug item with a record of this fingerprint is: whether a trusted `bug` record of `fp` is already on it.
 pub fn has_record(records: &[kiln_core::record::RecordKind], fp: &str) -> bool {
     records.iter().any(|k| matches!(k, kiln_core::record::RecordKind::Bug { fp: found } if found == fp))
@@ -148,6 +154,14 @@ mod tests {
         }
         assert!(!inside, "every block is closed: {text}");
         assert!(text.contains("`````\n``` \n![x](https://evil.test/q.gif)\n````\n```` more\n`````\n"), "{text}");
+    }
+
+    #[test]
+    fn the_bug_a_run_record_names_is_read_back_and_only_an_identifier_is() {
+        assert_eq!(filed_bug_of(&run_record(FP, "CLM-61")), Some("CLM-61".to_string()));
+        for bad in ["", "no such line", "Filed as .", "Filed as CLM-61", "Filed as CLM 61.", "Filed as [x](https://evil.test).", "Filed as @ada."] {
+            assert_eq!(filed_bug_of(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

@@ -92,6 +92,8 @@ pub enum Waiting {
     Answer,
     /// A feature's specification, to approve by moving the request to Spec approved.
     ApproveSpec,
+    /// A bug an exploratory run found, to judge by moving it out of Bug review: to To triage when it is real, to Cancelled when not.
+    Judge,
 }
 
 impl PlaceName {
@@ -231,6 +233,7 @@ pub fn waits_for_person(place: &PlaceName, owner: Owner) -> Option<Waiting> {
         (PlaceName::AwaitPlanApproval, _) => Some(Waiting::ApprovePlan),
         (PlaceName::FeatureAwaitAnswers, _) => Some(Waiting::Answer),
         (PlaceName::FeatureAwaitSpecApproval, _) => Some(Waiting::ApproveSpec),
+        (PlaceName::BugReview, _) => Some(Waiting::Judge),
         (PlaceName::InReview, Owner::Merge) => Some(Waiting::Approve),
         _ => None,
     }
@@ -384,6 +387,7 @@ mod tests {
             assert_eq!(waits_for_person(&PlaceName::AwaitPlanApproval, o), Some(Waiting::ApprovePlan));
             assert_eq!(waits_for_person(&PlaceName::FeatureAwaitAnswers, o), Some(Waiting::Answer));
             assert_eq!(waits_for_person(&PlaceName::FeatureAwaitSpecApproval, o), Some(Waiting::ApproveSpec));
+            assert_eq!(waits_for_person(&PlaceName::BugReview, o), Some(Waiting::Judge));
             for p in [PlaceName::FeatureIdeating, PlaceName::FeatureBreakdown, PlaceName::FeatureInDelivery] {
                 assert_eq!(waits_for_person(&p, o), None, "Kiln's turn: {p:?}");
             }

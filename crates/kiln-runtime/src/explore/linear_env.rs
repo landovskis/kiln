@@ -48,6 +48,11 @@ pub struct LinearEnv<'a> {
     pub done_state: &'a str,
     /// The state a bug is filed in.
     pub bug_state: &'a str,
+    /// The project a bug is filed in (the run item has none): the product's first project that is not paused; empty when it has none,
+    /// and the bug is then for the person to place.
+    pub bug_project: &'a str,
+    /// Tells the person the run filed bugs; `None` in a dry run.
+    pub notify: Option<&'a crate::notify::NotifyEnv<'a>>,
     pub run_label: &'a str,
     pub bug_label: &'a str,
     pub owner_email: Option<&'a str>,
@@ -233,7 +238,7 @@ impl ExploreEnv for LinearEnv<'_> {
                 let related = [bug.run.to_string()];
                 let request = WorkItemRequest {
                     team: self.team,
-                    project_id: "",
+                    project_id: self.bug_project,
                     state: self.bug_state,
                     title: &title,
                     description: &description(bug),
@@ -250,6 +255,12 @@ impl ExploreEnv for LinearEnv<'_> {
             self.tracker.post_comment(&id, &item_record(bug)).map_err(|e| format!("{id} was filed but its bug record could not be posted: {e}"))?;
         }
         Ok(id)
+    }
+
+    fn tell_filed(&mut self, run: &str, bugs: &[String]) {
+        if let Some(notify) = self.notify {
+            crate::notify::on_run_filed(notify, run, bugs);
+        }
     }
 
     fn trusted(&self, author: &str) -> bool {
@@ -373,6 +384,8 @@ mod tests {
             team: "Cityloom",
             done_state: "Done",
             bug_state: "Bug review",
+            bug_project: "proj-1",
+            notify: None,
             run_label: "exploratoryRun",
             bug_label: "bug",
             owner_email: owner,
@@ -562,11 +575,54 @@ mod tests {
         assert_eq!(env.file_bug(&bug_of(&c)), Ok("CLM-600".to_string()));
         let log = team.log.borrow();
         assert_eq!(log[0], "find CLM-500 Bus map throws");
-        assert!(log[1].starts_with("file Bus map throws in Bug review of Cityloom related to [\"CLM-500\"] priority 0 project \"\": "), "{}", log[1]);
+        assert!(log[1].starts_with("file Bus map throws in Bug review of Cityloom related to [\"CLM-500\"] priority 0 project \"proj-1\": "), "{}", log[1]);
         assert!(log[1].contains("![The bug as the replay saw it](https://github.com/o/r/raw/ev/clm-500/abc/bug-0.png)"));
         assert_eq!(log[2], "label CLM-600 bug");
         assert_eq!(log[3], "read CLM-600");
         assert!(log[4].starts_with("comment CLM-600 **Factory \u{b7} bug** fp: v1:00"), "{}", log[4]);
+    }
+
+    #[test]
+    fn the_person_is_mentioned_once_on_the_run_item_with_the_bugs_listed() {
+        use crate::notify::NotifyEnv;
+        use crate::notify::config::NotifyConfig;
+        use crate::notify::testkit::Inert;
+        let team = Team { items: vec![text("CLM-500", "Done", vec![])], ..Team::default() };
+        let (shell, trust, inert) = (Recorder::new(vec![]), trust(), Inert);
+        let notify_cfg = NotifyConfig { configured: true, owner: Some("ada@example.com".into()), ..NotifyConfig::default() };
+        let place = crate::shared::testutil::config(vec![]).place;
+        let clock = || 0;
+        let notify = NotifyEnv {
+            cfg: &notify_cfg,
+            place: &place,
+            team: "Cityloom",
+            needs_review_label: "needs-review",
+            trust: &trust,
+            notifier: &team,
+            writer: &team,
+            reader: &team,
+            lister: &team,
+            history: &inert,
+            identity: &inert,
+            now_ms: &clock,
+            failures: RefCell::default(),
+        };
+        let mut env = env(&team, &shell, &trust, Some("ada@example.com"), 300);
+        env.notify = Some(&notify);
+        env.tell_filed("CLM-500", &["CLM-600".to_string(), "CLM-601".to_string()]);
+        let log = team.log.borrow();
+        let mentions: Vec<&String> = log.iter().filter(|l| l.starts_with("mention ")).collect();
+        assert_eq!(mentions.len(), 1, "{log:?}");
+        assert!(mentions[0].starts_with("mention CLM-500 ada@example.com An exploratory run filed bugs"));
+        assert!(mentions[0].contains("- CLM-600\n- CLM-601"), "{}", mentions[0]);
+        // No notification environment, nothing told.
+        let quiet = Team::default();
+        env_of(&quiet, &shell, &trust).tell_filed("CLM-500", &["CLM-600".to_string()]);
+        assert!(quiet.log.borrow().is_empty());
+    }
+
+    fn env_of<'a>(team: &'a Team, shell: &'a Recorder, trust: &'a Trust) -> LinearEnv<'a> {
+        env(team, shell, trust, None, 300)
     }
 
     #[test]

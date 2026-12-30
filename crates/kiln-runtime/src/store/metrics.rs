@@ -54,6 +54,7 @@ mod tests {
             hand_backs: 0,
             hand_back_reasons: vec![],
             left_out: 0,
+            explore: Default::default(),
         }
     }
 

@@ -237,6 +237,7 @@ mod tests {
             hand_backs: 1,
             hand_back_reasons: vec![("tests fail".into(), 1)],
             left_out: 0,
+            explore: Default::default(),
         };
         db.execute(
             "INSERT INTO metrics_months (repo, month, json, computed_at) VALUES (?1, '2026-12', ?2, 5)",
@@ -321,6 +322,7 @@ mod tests {
             ("Plan", PlaceName::Plan),
             ("TriageQueue", PlaceName::TriageQueue),
             ("Unplaced", PlaceName::Unplaced),
+            ("BugReview", PlaceName::BugReview),
             ("Banana", PlaceName::Unknown("Banana".into())),
         ];
         let owners = [
@@ -351,6 +353,7 @@ mod tests {
                 && expected.iter().any(|(_, w)| *w == Waiting::ApprovePlan)
                 && expected.iter().any(|(_, w)| *w == Waiting::Answer)
                 && expected.iter().any(|(_, w)| *w == Waiting::ApproveSpec)
+                && expected.iter().any(|(_, w)| *w == Waiting::Judge)
         );
         let o = body(&app(&dir));
         let mut got: Vec<_> = o.waiting.iter().map(|r| (r.key.clone(), r.what)).collect();
@@ -368,6 +371,9 @@ mod tests {
                     Waiting::Answer => "Questions awaiting your answers: comment on the work item, then move it back to Ideating",
                     Waiting::ApproveSpec => {
                         "Specification awaiting your approval: move the work item to Spec approved, or comment and move it back to Ideating"
+                    }
+                    Waiting::Judge => {
+                        "Bug awaiting your judgment: move the work item out of Bug review, to To triage if it is real, or to Cancelled with the reason as a comment"
                     }
                 }
             );
@@ -426,6 +432,21 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(v["waiting"][0]["key"], "CLM-1");
         assert_eq!(v["waiting"][0]["title"], json!(null));
+    }
+
+    #[test]
+    fn the_workbench_shows_bug_review_as_a_waiting_column() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "BugReview", "—", 100, Some("A bug"));
+        put(&db, "p1", "CLM-2", "Closed", "—", 100, Some("Done"));
+        let o = body(&app(&dir));
+        assert_eq!(o.waiting.len(), 1, "{:?}", o.waiting);
+        assert_eq!((o.waiting[0].key.as_str(), o.waiting[0].what), ("CLM-1", Waiting::Judge));
+        assert!(o.waiting[0].detail.contains("Bug review"), "{}", o.waiting[0].detail);
+        assert_eq!(o.projects[0].waiting, 1);
+        // It is nobody's loop's work in flight.
+        assert_eq!(o.projects[0].in_flight, 0);
     }
 
     #[test]

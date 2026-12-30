@@ -19,7 +19,7 @@ use kiln_core::trust::Trust;
 use crate::intake::intake_text::handed_back;
 use crate::shared::handback::enter_handed_back;
 use config::{Gate, NotifyConfig};
-use rules::{UNTOLD_AFTER_MS, reminder_due, wait_text};
+use rules::{RUN_NOTICE, UNTOLD_AFTER_MS, reminder_due, wait_text};
 
 /// The reason of a hand-back made because no person is configured to be told.
 const NO_PERSON: &str = "no person configured";
@@ -163,9 +163,44 @@ pub(crate) fn tell_or_hand_back(env: &NotifyEnv, id: &str, gate: Gate) -> Result
             env.failures.borrow_mut().extend(failures);
             Ok(false)
         }
-        None if gate == Gate::HandBack || !known => Ok(false),
+        // A hand-back is one already, and a bug is no deliverable to hand back: it waits where it is.
+        None if matches!(gate, Gate::HandBack | Gate::Bug) || !known => Ok(false),
         None => hand_back_no_person(env, id, gate).map(|()| true),
     }
+}
+
+/// Tells the person for [`Gate::Bug`] that the exploratory run `run` filed `bugs` (their identifiers): once per run, on the run's
+/// work item, which is assigned to them when it has no assignee. A run that filed nothing, a configuration with no `[notify]` section
+/// or no person, and a run already told send nothing; there is never a hand-back, as a run is no deliverable. Best-effort as
+/// [`on_wait`]: a failure is recorded in `env.failures`, never returned.
+pub fn on_run_filed(env: &NotifyEnv, run: &str, bugs: &[String]) {
+    if bugs.is_empty() || !env.cfg.configured {
+        return;
+    }
+    let Some(person) = env.cfg.person_for(Gate::Bug) else { return };
+    // Told by a pass that was killed before it posted the run's end: its notice is on the run item, in Kiln's own words.
+    match env.reader.work_item(run) {
+        Ok(item) if item.comments.iter().any(|c| env.trust.allows(&c.author) && c.body.starts_with(RUN_NOTICE)) => return,
+        Ok(_) => {}
+        Err(e) => {
+            env.failures.borrow_mut().push(format!("{run}: the run could not be read, so it was not told whether the person knows: {e}"));
+            return;
+        }
+    }
+    let listed: String = bugs.iter().map(|b| format!("- {b}\n")).collect();
+    let text = format!("{RUN_NOTICE}\n\n{listed}");
+    let mut failures = Vec::new();
+    let mut failed = |what: &str, e: SourceError| failures.push(format!("{run}: {what}: {e}"));
+    let assignee = env.notifier.assign_if_unassigned(run, person).map_err(|e| failed("the run could not be assigned", e));
+    if let Err(e) = env.notifier.mention(run, person, &text) {
+        failed("the person could not be mentioned", e);
+    }
+    if let Ok(Assignee::AlreadyAssignedTo { email }) = assignee
+        && let Err(e) = env.notifier.mention(run, &email, &text)
+    {
+        failed("the assignee could not be mentioned", e);
+    }
+    env.failures.borrow_mut().extend(failures);
 }
 
 /// Assigns the work item and mentions the person, each whether or not the other failed. Answers whether the person was
@@ -207,7 +242,7 @@ fn hand_back_no_person(env: &NotifyEnv, id: &str, gate: Gate) -> Result<(), Stri
     let waited_in = match gate {
         Gate::Plan => env.place.plan_review.as_ref(),
         Gate::Pull => Some(&env.place.review),
-        Gate::HandBack => None,
+        Gate::HandBack | Gate::Bug => None,
         Gate::Answers => feature.map(|f| &f.needs_answers),
         Gate::Spec => feature.map(|f| &f.spec_review),
     };
@@ -252,6 +287,7 @@ fn remind_of_gates(env: &NotifyEnv, minds: fn(Gate) -> bool) -> NotifyReport {
         (env.place.handed_back.as_deref(), Gate::HandBack),
         (feature.map(|f| f.needs_answers.as_str()), Gate::Answers),
         (feature.map(|f| f.spec_review.as_str()), Gate::Spec),
+        (env.place.bug_review.as_deref(), Gate::Bug),
     ];
     let items = match env.lister.list_team_work_items(env.team) {
         Ok(items) => items,
@@ -544,6 +580,8 @@ mod tests {
         moved_to: Option<&'static str>,
         /// The comments posted, whole.
         posted: RefCell<Vec<String>>,
+        /// The text of every mention, whole.
+        mentioned: RefCell<Vec<String>>,
     }
 
     impl Fake {
@@ -561,6 +599,7 @@ mod tests {
                 fails: None,
                 moved_to: None,
                 posted: RefCell::default(),
+                mentioned: RefCell::default(),
             }
         }
         fn calls(&self) -> Vec<String> {
@@ -587,6 +626,7 @@ mod tests {
             if self.fails == Some("mention") {
                 return Err(SourceError::Status(500));
             }
+            self.mentioned.borrow_mut().push(text.to_string());
             self.calls.borrow_mut().push(format!("mention {id} {email} {}", text.lines().next().unwrap_or_default()));
             Ok(())
         }
@@ -784,6 +824,85 @@ mod tests {
             Comment { id: "c2".into(), author: "stranger".into(), created_at: 4 * H, body: "**Factory \u{b7} reminder** (Handed Back)".into() },
         ];
         assert_eq!(run(&fake, &owner, 4 * H, remind_once).reminded, ["CLM-1 (Handed Back)"]);
+    }
+
+    #[test]
+    fn one_notification_per_run_lists_the_filed_bugs_and_mentions_the_owner_once() {
+        let fake = Fake::new();
+        let bugs = ["CLM-12".to_string(), "CLM-13".to_string()];
+        run(&fake, &cfg(Some("ada@example.com")), 0, |env| on_run_filed(env, "CLM-9", &bugs));
+        assert_eq!(
+            fake.calls(),
+            ["assign CLM-9 ada@example.com", "mention CLM-9 ada@example.com An exploratory run filed bugs, and they wait for your judgment."]
+        );
+        let sent = fake.mentioned.borrow().clone();
+        assert_eq!(sent.len(), 1, "once, not once per bug: {sent:?}");
+        assert!(sent[0].contains("- CLM-12\n") && sent[0].contains("- CLM-13"), "{}", sent[0]);
+    }
+
+    #[test]
+    fn a_run_that_files_nothing_sends_nothing() {
+        let fake = Fake::new();
+        run(&fake, &cfg(Some("ada@example.com")), 0, |env| on_run_filed(env, "CLM-9", &[]));
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_run_is_told_once_whatever_the_pass_that_finished_it_did_again() {
+        let mut fake = Fake::new();
+        let bugs = ["CLM-12".to_string()];
+        run(&fake, &cfg(Some("ada@example.com")), 0, |env| on_run_filed(env, "CLM-9", &bugs));
+        fake.reminders = vec![Comment {
+            id: "c1".into(),
+            author: "bot".into(),
+            created_at: 1,
+            body: "An exploratory run filed bugs, and they wait for your judgment.\n\n- CLM-12\n\n@[Ada](u)".into(),
+        }];
+        let again = Fake { reminders: fake.reminders.clone(), ..Fake::new() };
+        run(&again, &cfg(Some("ada@example.com")), 0, |env| on_run_filed(env, "CLM-9", &bugs));
+        assert!(again.calls().is_empty(), "{:?}", again.calls());
+        // A stranger's comment of the same words is no notice.
+        let faked = Fake { reminders: vec![Comment { author: "stranger".into(), ..fake.reminders[0].clone() }], ..Fake::new() };
+        run(&faked, &cfg(Some("ada@example.com")), 0, |env| on_run_filed(env, "CLM-9", &bugs));
+        assert_eq!(faked.calls().len(), 2);
+    }
+
+    #[test]
+    fn a_run_with_no_person_or_no_notify_section_tells_and_hands_back_nothing() {
+        let bugs = ["CLM-12".to_string()];
+        for notify in [cfg(None), NotifyConfig::default()] {
+            let fake = Fake::new();
+            run(&fake, &notify, 0, |env| on_run_filed(env, "CLM-9", &bugs));
+            assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        }
+    }
+
+    #[test]
+    fn a_failed_run_notice_is_recorded_and_never_fails_the_run() {
+        let mut fake = Fake::new();
+        fake.fails = Some("mention");
+        let bugs = ["CLM-12".to_string()];
+        let failures = run(&fake, &cfg(Some("ada@example.com")), 0, |env| {
+            on_run_filed(env, "CLM-9", &bugs);
+            env.take_failures()
+        });
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("CLM-9"));
+    }
+
+    #[test]
+    fn a_reminder_covers_an_item_waiting_in_bug_review() {
+        let mut fake = Fake::new();
+        fake.items = vec![("CLM-12", "Bug review"), ("CLM-13", "Todo")];
+        let owner = cfg(Some("ada@example.com"));
+        assert!(run(&fake, &owner, 4 * H - 1, remind_once).reminded.is_empty(), "before the period");
+        let report = run(&fake, &owner, 4 * H, remind_once);
+        assert_eq!(report.reminded, ["CLM-12 (Bug review)"]);
+        assert_eq!(fake.calls(), ["mention CLM-12 ada@example.com **Factory \u{b7} reminder** (Bug review)"]);
+        // With no person named, the bug waits: it is not handed back, as it is no deliverable.
+        let nobody = Fake { items: fake.items.clone(), ..Fake::new() };
+        let report = run(&nobody, &cfg(None), 100 * H, remind_once);
+        assert!(report.handed_back.is_empty() && report.reminded.is_empty() && nobody.calls().is_empty());
     }
 
     #[test]

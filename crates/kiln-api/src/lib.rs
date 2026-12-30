@@ -94,6 +94,7 @@ mod tests {
             hand_backs: 3,
             hand_back_reasons: vec![("tests fail".into(), 2), ("no person configured".into(), 1)],
             left_out: 1,
+            explore: Default::default(),
         }
     }
 

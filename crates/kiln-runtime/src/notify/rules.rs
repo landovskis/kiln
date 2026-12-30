@@ -28,8 +28,12 @@ pub fn wait_text(gate: Gate) -> &'static str {
         Gate::HandBack => "The factory handed this work item back and waits for your decision.",
         Gate::Answers => "The factory has questions about this request and waits for your answers.",
         Gate::Spec => "A specification is waiting for your approval.",
+        Gate::Bug => "A bug an exploratory run found is waiting for your judgment.",
     }
 }
+
+/// The words a run's notice starts with: what a pass that finds it on the run item knows the person was told.
+pub const RUN_NOTICE: &str = "An exploratory run filed bugs, and they wait for your judgment.";
 
 #[cfg(test)]
 mod tests {
@@ -80,7 +84,8 @@ mod tests {
 
     #[test]
     fn each_gate_has_its_own_text() {
-        let texts = [wait_text(Gate::Plan), wait_text(Gate::Pull), wait_text(Gate::HandBack), wait_text(Gate::Answers), wait_text(Gate::Spec)];
+        let texts =
+            [wait_text(Gate::Plan), wait_text(Gate::Pull), wait_text(Gate::HandBack), wait_text(Gate::Answers), wait_text(Gate::Spec), wait_text(Gate::Bug)];
         assert!(texts.iter().all(|t| !t.is_empty()));
         for (i, a) in texts.iter().enumerate() {
             assert!(texts[i + 1..].iter().all(|b| a != b), "{a} is used twice");

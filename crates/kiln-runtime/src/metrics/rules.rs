@@ -74,6 +74,23 @@ pub struct WorkItemFacts {
     /// Milliseconds since the Unix epoch of its trusted `request` record, the start of a feature's lead time; `None` makes
     /// the creation stand in for it.
     pub requested_at: Option<i64>,
+    /// `Some` for an exploratory run's work item, read from its trusted records: not a request, and left out of every per-request figure.
+    pub run: Option<RunFacts>,
+    /// Whether its history shows a move out of `Bug review` (what a person does to a bug that is real).
+    pub left_bug_review: bool,
+}
+
+/// What an exploratory run's trusted records say of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFacts {
+    /// Milliseconds since the Unix epoch of its `run finished` record; `None` while it is open.
+    pub finished_at: Option<i64>,
+    /// What its explore record holds.
+    pub candidates: u32,
+    /// What its replay record shows twice.
+    pub reproduced: u32,
+    /// The bug records it posted: what it filed.
+    pub filed: u32,
 }
 
 /// What a work item's trusted records of its newest merge say of the batch it was merged in.
@@ -202,12 +219,21 @@ struct Month {
     left_out: u32,
     built_line: u32,
     past_work: u32,
+    explore: kiln_api::ExploreFigures,
+}
+
+/// Whether the bug was made by a run: it is related to a run's work item, whichever way the relation was made.
+fn of_a_run(bug: &WorkItemFacts, items: &[WorkItemFacts]) -> bool {
+    bug.is_bug
+        && bug.run.is_none()
+        && items.iter().any(|r| r.run.is_some() && (bug.related_to.contains(&r.identifier) || r.related_to.contains(&bug.identifier)))
 }
 
 /// The figures of every month that has a request, a feature, a batch, a left-out work item or a hand-back, oldest month first.
 pub fn months(items: &[WorkItemFacts], cfg: &MetricsCfg) -> Vec<MonthFigures> {
     let mut by_month: std::collections::BTreeMap<String, Month> = std::collections::BTreeMap::new();
-    for item in items.iter().filter(|i| !i.cancelled) {
+    // A run's work item is made in the done state to keep a record: it is no request, whatever its dates say.
+    for item in items.iter().filter(|i| !i.cancelled && i.run.is_none()) {
         for hb in &item.hand_backs {
             by_month.entry(month_of(hb.at)).or_default().hand_backs.push(hb.reason.clone());
         }
@@ -227,6 +253,22 @@ pub fn months(items: &[WorkItemFacts], cfg: &MetricsCfg) -> Vec<MonthFigures> {
         month.wait_ms += wait.clamp(0, lead);
         month.built_line += u32::from(built_line);
         month.past_work += u32::from(!built_line);
+    }
+    for run in items.iter().filter_map(|i| i.run.as_ref()) {
+        let Some(at) = run.finished_at else { continue };
+        let explore = &mut by_month.entry(month_of(at)).or_default().explore;
+        explore.runs += 1;
+        explore.candidates += run.candidates;
+        explore.reproduced += run.reproduced;
+        explore.filed += run.filed;
+    }
+    for bug in items.iter().filter(|b| of_a_run(b, items)) {
+        let explore = &mut by_month.entry(month_of(bug.created_at)).or_default().explore;
+        if bug.cancelled {
+            explore.rejected += 1;
+        } else if bug.left_bug_review {
+            explore.valid += 1;
+        }
     }
     for batch in batches_of(items) {
         let Some(at) = batch.deployed_at.or(batch.failed_at) else { continue };
@@ -267,6 +309,7 @@ pub fn months(items: &[WorkItemFacts], cfg: &MetricsCfg) -> Vec<MonthFigures> {
                 left_out: m.left_out,
                 built_line: m.built_line,
                 past_work: m.past_work,
+                explore: m.explore,
             }
         })
         .collect()
@@ -313,7 +356,17 @@ mod tests {
             merge: None,
             is_feature: false,
             requested_at: None,
+            run: None,
+            left_bug_review: false,
         }
+    }
+
+    /// An exploratory run's work item, made in the done state at `DEC`, finished `hours` later.
+    fn run_item(id: &str, hours: i64, candidates: u32, reproduced: u32, filed: u32) -> WorkItemFacts {
+        let mut r = item(id, DEC, Some(DEC), vec![]);
+        r.history = None;
+        r.run = Some(RunFacts { finished_at: Some(DEC + hours * H), candidates, reproduced, filed });
+        r
     }
 
     /// A request created at `DEC`, done `hours` later.
@@ -443,6 +496,55 @@ mod tests {
         blind.history = None;
         let m = one(&[done_in("A-1", 10), blind]);
         assert_eq!((m.requests, m.left_out, m.lead_median_s), (1, 1, 10 * 3600));
+    }
+
+    #[test]
+    fn a_run_item_is_not_a_request_in_lead_time_cost_or_the_workbench_lists() {
+        let m = one(&[done_in("A-1", 10), run_item("R-1", 1, 3, 2, 1)]);
+        assert_eq!((m.requests, m.lead_median_s, m.left_out, m.past_work + m.built_line), (1, 10 * 3600, 0, 1), "{m:?}");
+        // A month with only runs has runs and no requests, and no lead time.
+        let only = one(&[run_item("R-1", 1, 3, 2, 1)]);
+        assert_eq!((only.requests, only.lead_median_s, only.human_wait_share), (0, 0, 0.0));
+        assert_eq!(only.explore.runs, 1);
+    }
+
+    #[test]
+    fn the_runs_counts_are_summed_in_the_month_each_finished() {
+        let mut open = run_item("R-4", 1, 9, 9, 9);
+        open.run.as_mut().unwrap().finished_at = None;
+        let may = RunFacts { finished_at: Some(DEC - 40 * 24 * H), candidates: 1, reproduced: 0, filed: 0 };
+        let mut earlier = run_item("R-5", 1, 0, 0, 0);
+        earlier.run = Some(may);
+        let got = months(&[run_item("R-1", 1, 3, 2, 1), run_item("R-2", 5, 4, 1, 1), run_item("R-3", 24 * 31, 7, 7, 5), open, earlier], &cfg());
+        let by: Vec<_> = got.iter().map(|m| (m.month.as_str(), m.explore.runs, m.explore.candidates, m.explore.reproduced, m.explore.filed)).collect();
+        assert_eq!(by, [("2026-10", 1, 1, 0, 0), ("2026-12", 2, 7, 3, 2), ("2027-01", 1, 7, 7, 5)]);
+    }
+
+    #[test]
+    fn valid_and_rejected_are_read_from_the_bug_items_final_states() {
+        let mut valid = bug("B-1", "R-1", DEC + H);
+        valid.left_bug_review = true;
+        let mut rejected = bug("B-2", "R-1", DEC + 2 * H);
+        rejected.cancelled = true;
+        let waiting = bug("B-3", "R-1", DEC + 3 * H);
+        // A bug of the ordinary kind (the label, no run) is none of the runs'.
+        let mut ordinary = bug("B-4", "A-1", DEC + 4 * H);
+        ordinary.left_bug_review = true;
+        let mut last_month = bug("B-5", "R-0", DEC - 40 * 24 * H);
+        last_month.left_bug_review = true;
+        let got = months(
+            &[run_item("R-1", 1, 3, 3, 3), run_item("R-0", -40 * 24, 1, 1, 1), valid, rejected, waiting, ordinary, last_month, done_in("A-1", 2)],
+            &cfg(),
+        );
+        let dec = got.iter().find(|m| m.month == "2026-12").unwrap();
+        assert_eq!((dec.explore.valid, dec.explore.rejected, dec.explore.filed), (1, 1, 3), "{dec:?}");
+        let oct = got.iter().find(|m| m.month == "2026-10").unwrap();
+        assert_eq!((oct.explore.valid, oct.explore.rejected), (1, 0), "a bug counts in the month it was filed");
+    }
+
+    #[test]
+    fn a_month_with_no_run_has_no_explore_figures() {
+        assert!(one(&[done_in("A-1", 10)]).explore.is_empty());
     }
 
     fn bug(id: &str, of: &str, created: i64) -> WorkItemFacts {

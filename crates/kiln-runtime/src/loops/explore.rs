@@ -103,6 +103,10 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
     let Some(bug_state) = cfg.place.bug_review.as_deref() else {
         return Err("linear.states.bugReview is not configured".to_string());
     };
+    // The run item has no project, and a bug without one is placed by nobody: it goes to the product's first project that is not paused.
+    let bug_project = cfg.projects.iter().find(|p| p.team == cfg.linear_team && !p.paused).map(|p| p.tracker_project_id.clone()).unwrap_or_default();
+    // A dry run writes nothing, so it tells nobody.
+    let notify = (!dry_run).then(|| crate::notify::live_env(cfg, &trust, &linear)).transpose()?;
     let shell = RealShell { interrupted: crate::sandbox::interrupted };
 
     // Only a live pass makes sandboxes: a dry run needs no `[sandbox]` and touches no container.
@@ -212,6 +216,8 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
         team: &cfg.linear_team,
         done_state: &cfg.done_state,
         bug_state,
+        bug_project: &bug_project,
+        notify: notify.as_ref(),
         run_label,
         bug_label,
         owner_email: owner.as_deref(),
@@ -226,6 +232,10 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
         interrupted: &crate::sandbox::interrupted,
     };
     let outcome = crate::explore::pass::run(&mut env, &explore, PassOpts { dry_run });
+    // A notification that could not be sent never fails the pass: it is a line of its report.
+    for failure in crate::notify::take_failures(notify.as_ref()) {
+        let _ = writeln!(err, "notify: {failure}");
+    }
     let (text, answer) = render(&outcome);
     let _ = write!(out, "{text}");
     if let PassOutcome::Failed(why) = &outcome {
