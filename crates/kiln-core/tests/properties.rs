@@ -2,7 +2,7 @@
 //! generated input; a failing input is saved beside this file and run first from then on.
 
 use kiln_core::activity::actions_in;
-use kiln_core::claude::redact;
+use kiln_core::redact::redact;
 use proptest::prelude::*;
 use proptest::sample::select;
 use proptest::test_runner::FileFailurePersistence;

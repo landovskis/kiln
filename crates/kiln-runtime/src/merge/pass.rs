@@ -18,9 +18,9 @@ use crate::merge::plan::{
     deploy_clear, handed_back_merge_body, merged_issue_of, merged_record_body, missing_records, red_hand_backs,
 };
 use kiln_core::approval::{Approval, Review, Wait, approval};
-use kiln_core::claude::redact;
 use kiln_core::code_host::CheckLine;
 use kiln_core::record::{RecordKind, parse_record};
+use kiln_core::redact::redact;
 use kiln_core::trust::Trust;
 
 use crate::config::Config;

@@ -17,9 +17,10 @@ use crate::implement::accept_verdict::{OWNER_SCHEMA, parse_owner_verdict};
 use crate::implement::answers;
 use crate::implement::code_answers;
 use crate::intake::triage;
-use kiln_core::claude::{StreamResult, classify_redacting, parse_stream, sanitise};
+use kiln_core::claude::{StreamResult, classify_redacting, parse_stream};
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
+use kiln_core::redact::sanitise;
 use serde_json::Value;
 
 use crate::config::RunnerConfig;

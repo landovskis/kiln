@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use kiln_core::claude::redact;
 use kiln_core::facts::PrFacts;
+use kiln_core::redact::redact;
 use serde_json::Value;
 
 use crate::intake::queue::{OpenPrs, TakenElsewhere};

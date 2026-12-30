@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use crate::implement::pr_text::{PrInput, edit_body, evidence_url, pr_body, pr_title};
 use crate::merge::gates::LevelOutcome;
-use kiln_core::claude::redact;
+use kiln_core::redact::redact;
 use serde_json::Value;
 
 use crate::git::host::{GitHost, RebaseOutcome, SCRATCH_PREFIX};

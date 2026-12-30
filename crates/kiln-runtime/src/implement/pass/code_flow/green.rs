@@ -17,8 +17,8 @@
 use crate::implement::code_answers::{Dispute, ImplementAnswer};
 use crate::implement::import_check::Mode;
 use crate::implement::text as implement_text;
-use kiln_core::claude::{redact, redact_except};
 use kiln_core::record::RecordKind;
+use kiln_core::redact::{redact, redact_except};
 
 use super::{Judged, capped, defused, judged, load_notes, notes_path, push, save_notes};
 use crate::implement::import::{ImportCtx, ImportRefusal};
