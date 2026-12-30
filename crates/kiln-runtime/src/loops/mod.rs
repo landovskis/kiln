@@ -218,7 +218,7 @@ impl Drop for Scratch {
 pub(crate) struct NoIntegrate;
 
 impl pass::IntegrateRunner for NoIntegrate {
-    fn run(&self, _: crate::merge::plan::Dispatch, _: &[crate::merge::plan::ApprovedPr]) -> integrate::Progress {
+    fn run(&self, _: crate::merge::plan::Dispatch, _: &[crate::merge::plan::ApprovedPr], _: &crate::merge::plan::FailedDeploys) -> integrate::Progress {
         integrate::Progress::Idle { why: "a dry run runs no integration".to_string() }
     }
 }
@@ -276,7 +276,17 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
     let reads = merge_github::MergeReads::new(cfg.repo.clone(), BASE.to_string(), (deps.gh)(), main_dir.clone()).map_err(|e| e.to_string())?;
     let batch = batch_cmd::BatchPy { shell: deps.shell, scripts_dir, checkout: main_dir.clone() };
     let prs = github::GitHub::new(cfg.repo.clone(), (deps.gh)());
-    let sources = pass::LiveSources { reads, batch: &batch, issues: &linear, prs: &prs, cfg, main_dir: main_dir.clone(), scratch: scratch.0.clone(), now };
+    let sources = pass::LiveSources {
+        reads,
+        batch: &batch,
+        issues: &linear,
+        reader: &linear,
+        prs: &prs,
+        cfg,
+        main_dir: main_dir.clone(),
+        scratch: scratch.0.clone(),
+        now,
+    };
     let real = pass::RealIntegrate {
         shell: deps.shell,
         gh: &sources.reads,

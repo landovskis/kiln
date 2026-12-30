@@ -457,7 +457,8 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
 }
 
 /// How the tracker has a deploy's fix.
-enum FixState {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FixState {
     /// Done, with the run its own trusted `deployed` record names, if it has one.
     Done(Option<String>),
     /// Closed, but not done: Canceled, Duplicate.
@@ -469,7 +470,7 @@ enum FixState {
     Unreadable(String),
 }
 
-fn fix_state(cfg: &Config, trust: &Trust, reader: &dyn IssueReader, fix: &str) -> FixState {
+pub(crate) fn fix_state(cfg: &Config, trust: &Trust, reader: &dyn IssueReader, fix: &str) -> FixState {
     match reader.work_item(fix) {
         Ok(item) if item.state == cfg.done_state => {
             let deployed = item
@@ -1250,8 +1251,13 @@ mod tests {
         merge_loop_clear_with(w, "success")
     }
 
-    /// The same, with the newest Postsubmit run on `main` ended `conclusion`.
+    /// The same, with the newest Postsubmit run on `main` ended `conclusion` and nothing approved.
     fn merge_loop_clear_with(w: &World, conclusion: &str) -> Result<(), String> {
+        merge_loop_clear_for(w, conclusion, &[])
+    }
+
+    /// The same, for a dispatch of the pull requests of these work items.
+    fn merge_loop_clear_for(w: &World, conclusion: &str, dispatch: &[&str]) -> Result<(), String> {
         let trust = Trust::new(["u1".to_string()]);
         let merged: Vec<crate::merge::plan::MergedIssue> = raws(w)
             .iter()
@@ -1260,8 +1266,12 @@ mod tests {
                 crate::merge::plan::merged_issue_of(&raw.key.identifier, &records, &raw.labels, &trust, &w.cfg.deploy_failed_label, false)
             })
             .collect();
-        let newest = crate::merge::plan::PostsubmitRun { status: "completed".into(), conclusion: Some(conclusion.into()) };
-        crate::merge::plan::deploy_clear(true, &merged, Some(&newest))
+        let newest = crate::merge::plan::PostsubmitRun { status: "completed".into(), conclusion: Some(conclusion.into()), head_sha: SHA.into() };
+        let fixes: Vec<String> = merged.iter().filter_map(|m| m.deploy_fix.clone()).collect();
+        let open_fixes = fixes.into_iter().filter(|f| fix_state(&w.cfg, &trust, &w.reader, f) == FixState::Open).collect();
+        let failed = crate::merge::plan::FailedDeploys { file_fix: files_fixes(&w.cfg), merged, open_fixes };
+        let prs = failed.with_dispatch(dispatch.iter().map(|id| Some(*id)).collect());
+        crate::merge::plan::deploy_clear(true, &failed.merged, Some(&newest), &prs)
     }
 
     #[test]
@@ -1510,13 +1520,19 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_deploy_job_keeps_the_merge_loop_held_by_the_red_main_even_when_the_failure_is_cleared() {
-        // Known limit, pinned: the newest Postsubmit run on `main` is the failed one, and `deploy_clear` wants it green.
+    fn after_a_failed_deploy_job_the_red_main_lets_only_the_open_fix_merge_once_the_failure_is_cleared() {
         let mut w = batch_world(failed_run());
         w.reader.states.insert(FIX.into(), Ok("In Progress".into()));
         deploy_once(&w.reads(), &w.writes(), false, NOW);
         replay(&mut w);
+        assert!(merge_loop_clear_for(&w, "failure", &[FIX]).unwrap_err().contains("waiting for a person"), "the label holds the fix too");
         clear_the_label(&mut w);
+        // The records the deploy loop wrote are what lets the fix through, and only the fix, and only while it is open.
+        assert_eq!(merge_loop_clear_for(&w, "failure", &[FIX]), Ok(()));
+        assert!(merge_loop_clear_for(&w, "failure", &[FIX, "CLM-30"]).is_err());
+        w.reader.states.insert(FIX.into(), Ok("Done".into()));
+        assert!(merge_loop_clear_for(&w, "failure", &[FIX]).is_err());
+        w.reader.states.insert(FIX.into(), Ok("In Progress".into()));
         let error = merge_loop_clear_with(&w, "failure").unwrap_err();
         assert!(error.contains("main is red or its deploy failed"), "{error}");
         assert_eq!(merge_loop_clear_with(&w, "success"), Ok(()), "it is the red run alone that holds it, not the acknowledged failure");

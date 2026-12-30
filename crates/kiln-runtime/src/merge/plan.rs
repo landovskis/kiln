@@ -3,6 +3,7 @@
 //! comes in as a parameter. Ports `factory-merge` sections 1 (items 1 to 4),
 //! 2, 4 (the table) and 5 (the records).
 
+use kiln_core::code_host::RunSummary;
 use kiln_core::record::{Record, RecordKind};
 use kiln_core::trust::Trust;
 
@@ -316,6 +317,10 @@ pub struct MergedIssue {
     /// not a merge waiting for its deploy; its own deploy is judged again by the deploy loop, and the batch behind it may
     /// merge, which is what carries a fix to `main`.
     pub acknowledged: bool,
+    /// The merge commit its newest trusted `merged` record names.
+    pub merge_sha: Option<String>,
+    /// The fix the newest trusted `deploy-fix` record of its newest merge names. Whether that fix is open is the tracker's to say.
+    pub deploy_fix: Option<String>,
 }
 
 /// The trusted records of the work item's newest merge: those posted at or after its newest trusted `merged` record (all the
@@ -338,7 +343,25 @@ pub fn merged_issue_of(issue: &str, records: &[Record], labels: &[String], trust
     let current = of_newest_merge(records, trust);
     let deployed = !just_posted && current.iter().any(|r| matches!(r.kind, RecordKind::Deployed { .. }));
     let handed_back = current.iter().any(|r| matches!(&r.kind, RecordKind::HandedBack { station } if station == "deploy"));
-    Some(MergedIssue { issue: issue.to_string(), deployed, deploy_failed, acknowledged: !just_posted && handed_back && !deploy_failed })
+    // What the newest record of a kind names. Of a batch merged just now nothing is read yet.
+    let newest = |pick: &dyn Fn(&RecordKind) -> Option<String>| {
+        let named = current.iter().filter(|_| !just_posted).filter_map(|r| pick(&r.kind).map(|named| (named, r.created_at)));
+        named.max_by_key(|found| found.1).map(|found| found.0)
+    };
+    Some(MergedIssue {
+        issue: issue.to_string(),
+        deployed,
+        deploy_failed,
+        acknowledged: !just_posted && handed_back && !deploy_failed,
+        merge_sha: newest(&|k| match k {
+            RecordKind::Merged { sha, .. } => Some(sha.clone()),
+            _ => None,
+        }),
+        deploy_fix: newest(&|k| match k {
+            RecordKind::DeployFix { fix } => Some(fix.clone()),
+            _ => None,
+        }),
+    })
 }
 
 /// The newest Postsubmit run on the base branch.
@@ -346,10 +369,90 @@ pub fn merged_issue_of(issue: &str, records: &[Record], labels: &[String], trust
 pub struct PostsubmitRun {
     pub status: String,
     pub conclusion: Option<String>,
+    /// The commit the run is of.
+    pub head_sha: String,
 }
 
-/// Section 2. `Err` is why the deploy is not clear.
-pub fn deploy_clear(missing_records_done: bool, merged: &[MergedIssue], newest_postsubmit: Option<&PostsubmitRun>) -> Result<(), String> {
+impl From<&RunSummary> for PostsubmitRun {
+    fn from(r: &RunSummary) -> PostsubmitRun {
+        PostsubmitRun { status: r.status.clone(), conclusion: r.conclusion.clone(), head_sha: r.head_sha.clone() }
+    }
+}
+
+/// What the pass read of the merges and of the fixes filed for failed deploys: with a dispatch, what decides whether a red
+/// `main` may be merged over. The default holds nothing, and lets nothing merge over a red `main`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FailedDeploys {
+    /// `[deploy] file_fix`.
+    pub file_fix: bool,
+    pub merged: Vec<MergedIssue>,
+    /// The fixes the tracker reports open. One that could not be read is not here.
+    pub open_fixes: Vec<String>,
+}
+
+impl FailedDeploys {
+    /// With the work items of the pull requests about to be merged: `None` for one whose work item is not known.
+    pub fn with_dispatch<'a>(&'a self, dispatch: Vec<Option<&'a str>>) -> OpenFixPrs<'a> {
+        OpenFixPrs { file_fix: self.file_fix, open_fixes: &self.open_fixes, dispatch }
+    }
+}
+
+/// The open fixes, and the pull requests about to be merged, each as the work item it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenFixPrs<'a> {
+    pub file_fix: bool,
+    pub open_fixes: &'a [String],
+    pub dispatch: Vec<Option<&'a str>>,
+}
+
+/// Whether the red `main` of `run` is the failed deploy of one batch, and what is about to be merged is that batch's own open
+/// fix and nothing else: the one red `main` that may be merged over. Both the pass (`deploy_clear`) and step 7.1 of the
+/// integration run ask this. All of it must hold, and anything not known is a no:
+///
+/// - `[deploy] file_fix` is on;
+/// - the run ended `failure` (a cancelled run, or one without a conclusion, has judged nothing);
+/// - it is the run of a failed batch's merge commit, and that batch is not itself a fix: when a fix's own deploy fails,
+///   `main` has been red twice in a row and a person looks at it;
+/// - every merged work item not yet deployed, of that batch or another, is a failure a person cleared whose recorded fix is
+///   open, and no merged work item has the failure label;
+/// - there is something to merge, and each pull request is a fix recorded for that batch.
+pub fn red_main_is_its_own_fix(run: &PostsubmitRun, merged: &[MergedIssue], open_fix_prs: &OpenFixPrs) -> bool {
+    let failed = run.status == "completed" && run.conclusion.as_deref() == Some("failure") && !run.head_sha.is_empty();
+    let fix_is_open = |m: &MergedIssue| m.deploy_fix.as_ref().is_some_and(|fix| open_fix_prs.open_fixes.contains(fix));
+    let is_a_fix = |m: &MergedIssue| merged.iter().any(|other| other.deploy_fix.as_ref() == Some(&m.issue));
+    let fixes = batch_fixes(run, merged);
+    open_fix_prs.file_fix
+        && failed
+        && !merged.iter().any(|m| is_of_run(m, run) && is_a_fix(m))
+        && merged.iter().all(|m| !m.deploy_failed && (m.deployed || (m.acknowledged && fix_is_open(m))))
+        && !open_fix_prs.dispatch.is_empty()
+        && open_fix_prs.dispatch.iter().all(|issue| issue.is_some_and(|issue| fixes.contains(&issue)))
+}
+
+fn is_of_run(m: &MergedIssue, run: &PostsubmitRun) -> bool {
+    m.merge_sha.as_ref() == Some(&run.head_sha)
+}
+
+/// The fixes recorded on the undeployed work items of the batch whose merge commit the run is of.
+fn batch_fixes<'a>(run: &PostsubmitRun, merged: &'a [MergedIssue]) -> Vec<&'a str> {
+    merged.iter().filter(|m| !m.deployed && is_of_run(m, run)).filter_map(|m| m.deploy_fix.as_deref()).collect()
+}
+
+/// The approved pull requests that are the fixes recorded for the batch the run is of: what is left of a dispatch when
+/// `main` is red from it. Whether they may merge is `red_main_is_its_own_fix`'s to say.
+pub fn fix_prs(run: &PostsubmitRun, merged: &[MergedIssue], approved: &[ApprovedPr]) -> Vec<ApprovedPr> {
+    let fixes = batch_fixes(run, merged);
+    approved.iter().filter(|p| p.issue.as_deref().is_some_and(|issue| fixes.contains(&issue))).cloned().collect()
+}
+
+/// Section 2. `Err` is why the deploy is not clear. A red `main` is one, unless `open_fix_prs` is its own fix
+/// (`red_main_is_its_own_fix`).
+pub fn deploy_clear(
+    missing_records_done: bool,
+    merged: &[MergedIssue],
+    newest_postsubmit: Option<&PostsubmitRun>,
+    open_fix_prs: &OpenFixPrs,
+) -> Result<(), String> {
     if !missing_records_done {
         return Err("the missing-records read is not done whole".to_string());
     }
@@ -363,6 +466,7 @@ pub fn deploy_clear(missing_records_done: bool, merged: &[MergedIssue], newest_p
         None => Err("the newest Postsubmit run could not be read".to_string()),
         Some(r) if r.status == "completed" && r.conclusion.as_deref() == Some("success") => Ok(()),
         Some(r) if r.status != "completed" => Err(format!("the newest Postsubmit run is {}", r.status)),
+        Some(r) if red_main_is_its_own_fix(r, merged, open_fix_prs) => Ok(()),
         Some(r) => {
             Err(format!("the newest Postsubmit run ended {}: main is red or its deploy failed", r.conclusion.as_deref().unwrap_or("without a conclusion")))
         }
@@ -381,6 +485,129 @@ pub fn handed_back_merge_body(reason: &str, integration_pr_url: Option<&str>) ->
         body.push_str(&format!("\n\nIntegration PR: {url}"));
     }
     body
+}
+
+/// The cases of the red `main` rule, one table run through `deploy_clear` and step 7.1 of the integration run.
+#[cfg(test)]
+pub(crate) mod red_main_cases {
+    use super::{FailedDeploys, MergedIssue, PostsubmitRun};
+
+    const OTHER_SHA: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+    pub struct Case {
+        pub name: &'static str,
+        pub run: PostsubmitRun,
+        pub failed: FailedDeploys,
+        /// The work item of each pull request about to be merged; `None` for one the pass knows none for.
+        pub dispatch: Vec<Option<&'static str>>,
+        pub merges: bool,
+    }
+
+    /// A work item merged at `sha` whose failed deploy a person cleared, with `fix` recorded.
+    pub fn failed_item(issue: &str, sha: &str, fix: Option<&str>) -> MergedIssue {
+        MergedIssue {
+            issue: issue.into(),
+            deployed: false,
+            deploy_failed: false,
+            acknowledged: true,
+            merge_sha: Some(sha.into()),
+            deploy_fix: fix.map(str::to_string),
+        }
+    }
+
+    /// `red` is the failed batch's merge commit. The first case is the plain one that merges: CLM-1 and CLM-2 failed, their
+    /// fix CLM-7 is open and is all there is to merge.
+    pub fn all(red: &str) -> Vec<Case> {
+        let base = || Case {
+            name: "the batch's open fix alone",
+            run: PostsubmitRun { status: "completed".into(), conclusion: Some("failure".into()), head_sha: red.into() },
+            failed: FailedDeploys {
+                file_fix: true,
+                merged: vec![failed_item("CLM-1", red, Some("CLM-7")), failed_item("CLM-2", red, Some("CLM-7"))],
+                open_fixes: vec!["CLM-7".into()],
+            },
+            dispatch: vec![Some("CLM-7")],
+            merges: true,
+        };
+        let mut out = vec![base()];
+        let mut add = |name: &'static str, merges: bool, change: &dyn Fn(&mut Case)| {
+            let mut case = Case { name, merges, ..base() };
+            change(&mut case);
+            out.push(case);
+        };
+        add("an item deployed before is no part of it", true, &|c| {
+            c.failed.merged.push(MergedIssue { deployed: true, acknowledged: false, ..failed_item("CLM-3", OTHER_SHA, None) })
+        });
+        add("two fixes of the batch, both merged", true, &|c| {
+            c.failed.merged[1].deploy_fix = Some("CLM-8".into());
+            c.failed.open_fixes.push("CLM-8".into());
+            c.dispatch.push(Some("CLM-8"));
+        });
+        add("two fixes of the batch, one of them merged", true, &|c| {
+            c.failed.merged[1].deploy_fix = Some("CLM-8".into());
+            c.failed.open_fixes.push("CLM-8".into());
+        });
+        add("an older failed batch waits for its own open fix", true, &|c| {
+            c.failed.merged.push(failed_item("CLM-3", OTHER_SHA, Some("CLM-8")));
+            c.failed.open_fixes.push("CLM-8".into());
+        });
+        add("the fix of an older failed batch, over a newer batch's red main", false, &|c| {
+            c.failed.merged.push(failed_item("CLM-3", OTHER_SHA, Some("CLM-8")));
+            c.failed.open_fixes.push("CLM-8".into());
+            c.dispatch = vec![Some("CLM-8")];
+        });
+        add("an older failed batch has no fix", false, &|c| c.failed.merged.push(failed_item("CLM-3", OTHER_SHA, None)));
+        // The run.
+        add("a run of another commit", false, &|c| c.run.head_sha = OTHER_SHA.into());
+        add("a run that names no commit, and items that name none", false, &|c| {
+            c.run.head_sha = String::new();
+            c.failed.merged.iter_mut().for_each(|m| m.merge_sha = Some(String::new()));
+        });
+        add("a run still going", false, &|c| (c.run.status, c.run.conclusion) = ("in_progress".into(), None));
+        add("a run said to have failed while still going", false, &|c| c.run.status = "in_progress".into());
+        add("a run with no conclusion", false, &|c| c.run.conclusion = None);
+        add("a cancelled run", false, &|c| c.run.conclusion = Some("cancelled".into()));
+        // The merged items.
+        add("one item of the batch has no fix", false, &|c| c.failed.merged[1].deploy_fix = None);
+        add("one item has no merge commit and no fix", false, &|c| c.failed.merged.push(MergedIssue { merge_sha: None, ..failed_item("CLM-3", red, None) }));
+        add("one item's failure is not cleared", false, &|c| c.failed.merged[1].acknowledged = false);
+        add("one item still has the label", false, &|c| (c.failed.merged[1].deploy_failed, c.failed.merged[1].acknowledged) = (true, false));
+        add("an item deployed before has the label again", false, &|c| {
+            c.failed.merged.push(MergedIssue { deployed: true, deploy_failed: true, ..failed_item("CLM-3", OTHER_SHA, None) })
+        });
+        add("nothing is known to have failed", false, &|c| c.failed.merged.clear());
+        add("everything was deployed", false, &|c| c.failed.merged.iter_mut().for_each(|m| m.deployed = true));
+        // The fix.
+        add("the fix is not open (Done, Canceled, missing or unreadable)", false, &|c| c.failed.open_fixes.clear());
+        add("one of two fixes is not open", false, &|c| c.failed.merged[1].deploy_fix = Some("CLM-8".into()));
+        add("file_fix is off", false, &|c| c.failed.file_fix = false);
+        // A second red run: the fix was merged and its own deploy failed, whatever was filed for it.
+        add("the fix's own red run, with a fix of the fix", false, &|c| {
+            c.failed.merged.iter_mut().for_each(|m| m.merge_sha = Some(OTHER_SHA.into()));
+            c.failed.merged.push(failed_item("CLM-7", red, Some("CLM-9")));
+            c.failed.open_fixes.push("CLM-9".into());
+            c.dispatch = vec![Some("CLM-9")];
+        });
+        add("the fix's own red run, the fix reworked", false, &|c| {
+            c.failed.merged.iter_mut().for_each(|m| m.merge_sha = Some(OTHER_SHA.into()));
+            c.failed.merged.push(failed_item("CLM-7", red, Some("CLM-9")));
+            c.failed.open_fixes.push("CLM-9".into());
+        });
+        add("an item recorded as its own fix", false, &|c| {
+            c.failed.merged = vec![failed_item("CLM-7", red, Some("CLM-7"))];
+        });
+        // The dispatch.
+        add("another pull request with the fix", false, &|c| c.dispatch.push(Some("CLM-5")));
+        add("another pull request first", false, &|c| c.dispatch.insert(0, Some("CLM-5")));
+        add("another pull request alone", false, &|c| c.dispatch = vec![Some("CLM-5")]);
+        add("an open fix that no item of the batch records", false, &|c| {
+            c.failed.open_fixes.push("CLM-5".into());
+            c.dispatch = vec![Some("CLM-5")];
+        });
+        add("a pull request of no known work item with the fix", false, &|c| c.dispatch.push(None));
+        add("no pull request", false, &|c| c.dispatch.clear());
+        out
+    }
 }
 
 #[cfg(test)]
@@ -656,44 +883,154 @@ mod tests {
         }
     }
 
+    /// A merged work item with nothing else known of it.
+    fn merged_item(issue: &str) -> MergedIssue {
+        MergedIssue { issue: issue.into(), deployed: false, deploy_failed: false, acknowledged: false, merge_sha: None, deploy_fix: None }
+    }
+
+    /// No fix and no pull request: the clause as it is for any dispatch.
+    fn no_fix() -> OpenFixPrs<'static> {
+        OpenFixPrs { file_fix: true, open_fixes: &[], dispatch: Vec::new() }
+    }
+
     fn clear_merged() -> Vec<MergedIssue> {
-        vec![MergedIssue { issue: "CLM-1".into(), deployed: true, deploy_failed: false, acknowledged: false }]
+        vec![MergedIssue { deployed: true, deploy_failed: false, acknowledged: false, ..merged_item("CLM-1") }]
     }
 
     fn green() -> PostsubmitRun {
-        PostsubmitRun { status: "completed".into(), conclusion: Some("success".into()) }
+        PostsubmitRun { status: "completed".into(), conclusion: Some("success".into()), head_sha: MERGE.into() }
     }
 
     #[test]
     fn deploy_clear_when_all_three_hold() {
-        assert_eq!(deploy_clear(true, &clear_merged(), Some(&green())), Ok(()));
-        assert_eq!(deploy_clear(true, &[], Some(&green())), Ok(()));
+        assert_eq!(deploy_clear(true, &clear_merged(), Some(&green()), &no_fix()), Ok(()));
+        assert_eq!(deploy_clear(true, &[], Some(&green()), &no_fix()), Ok(()));
     }
 
     #[test]
     fn deploy_clear_fails_alone_on_missing_records_not_done() {
-        assert!(deploy_clear(false, &clear_merged(), Some(&green())).is_err());
+        assert!(deploy_clear(false, &clear_merged(), Some(&green()), &no_fix()).is_err());
     }
 
     #[test]
     fn deploy_clear_fails_alone_on_an_undeployed_or_failed_merge() {
-        let undeployed = [MergedIssue { issue: "CLM-1".into(), deployed: false, deploy_failed: false, acknowledged: false }];
-        assert!(deploy_clear(true, &undeployed, Some(&green())).unwrap_err().contains("CLM-1"));
-        let failed = [MergedIssue { issue: "CLM-2".into(), deployed: true, deploy_failed: true, acknowledged: false }];
-        assert!(deploy_clear(true, &failed, Some(&green())).unwrap_err().contains("CLM-2"));
+        let undeployed = [MergedIssue { deployed: false, deploy_failed: false, acknowledged: false, ..merged_item("CLM-1") }];
+        assert!(deploy_clear(true, &undeployed, Some(&green()), &no_fix()).unwrap_err().contains("CLM-1"));
+        let failed = [MergedIssue { deployed: true, deploy_failed: true, acknowledged: false, ..merged_item("CLM-2") }];
+        assert!(deploy_clear(true, &failed, Some(&green()), &no_fix()).unwrap_err().contains("CLM-2"));
     }
 
     #[test]
     fn an_acknowledged_failure_is_not_a_merge_waiting_for_its_deploy() {
-        let acknowledged = [MergedIssue { issue: "CLM-1".into(), deployed: false, deploy_failed: false, acknowledged: true }];
-        assert_eq!(deploy_clear(true, &acknowledged, Some(&green())), Ok(()));
+        let acknowledged = [MergedIssue { deployed: false, deploy_failed: false, acknowledged: true, ..merged_item("CLM-1") }];
+        assert_eq!(deploy_clear(true, &acknowledged, Some(&green()), &no_fix()), Ok(()));
         // Still a failed deploy waiting for a person while the label is on, and the other conditions stand.
         let labelled = [MergedIssue { deploy_failed: true, ..acknowledged[0].clone() }];
-        assert!(deploy_clear(true, &labelled, Some(&green())).unwrap_err().contains("CLM-1"));
-        assert!(deploy_clear(false, &acknowledged, Some(&green())).is_err());
-        let red = PostsubmitRun { status: "completed".into(), conclusion: Some("failure".into()) };
-        assert!(deploy_clear(true, &acknowledged, Some(&red)).is_err(), "main still has to be green");
-        assert!(deploy_clear(true, &acknowledged, None).is_err());
+        assert!(deploy_clear(true, &labelled, Some(&green()), &no_fix()).unwrap_err().contains("CLM-1"));
+        assert!(deploy_clear(false, &acknowledged, Some(&green()), &no_fix()).is_err());
+        let red = PostsubmitRun { status: "completed".into(), conclusion: Some("failure".into()), head_sha: MERGE.into() };
+        assert!(deploy_clear(true, &acknowledged, Some(&red), &no_fix()).is_err(), "main still has to be green");
+        assert!(deploy_clear(true, &acknowledged, None, &no_fix()).is_err());
+    }
+
+    fn case(name: &str) -> red_main_cases::Case {
+        red_main_cases::all(MERGE).into_iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no case `{name}`"))
+    }
+
+    fn judged(c: &red_main_cases::Case) -> Result<(), String> {
+        let prs = c.failed.with_dispatch(c.dispatch.clone());
+        let clear = deploy_clear(true, &c.failed.merged, Some(&c.run), &prs);
+        assert_eq!(red_main_is_its_own_fix(&c.run, &c.failed.merged, &prs), clear.is_ok(), "{}", c.name);
+        clear
+    }
+
+    fn blocks(name: &str) {
+        let why = judged(&case(name)).expect_err(name);
+        assert!(!why.is_empty());
+    }
+
+    #[test]
+    fn every_case_of_the_red_main_rule() {
+        for c in red_main_cases::all(MERGE) {
+            assert_eq!(judged(&c).is_ok(), c.merges, "{}", c.name);
+        }
+    }
+
+    #[test]
+    fn a_red_main_blocks_when_its_head_is_not_the_failed_batch() {
+        assert!(judged(&case("a run of another commit")).unwrap_err().contains("main is red"));
+        blocks("a run that names no commit, and items that name none");
+    }
+
+    #[test]
+    fn a_red_main_of_the_failed_batch_lets_only_its_open_fix_merge() {
+        let c = case("the batch's open fix alone");
+        assert_eq!(judged(&c), Ok(()));
+        // The other conditions stand.
+        let prs = c.failed.with_dispatch(c.dispatch.clone());
+        assert!(deploy_clear(false, &c.failed.merged, Some(&c.run), &prs).is_err());
+        assert!(deploy_clear(true, &c.failed.merged, None, &prs).is_err(), "an unread run");
+        blocks("the fix of an older failed batch, over a newer batch's red main");
+    }
+
+    #[test]
+    fn a_red_main_blocks_when_any_merged_item_has_no_open_fix() {
+        blocks("one item of the batch has no fix");
+        blocks("an older failed batch has no fix");
+        blocks("one of two fixes is not open");
+    }
+
+    #[test]
+    fn a_done_or_unreadable_fix_does_not_open_the_gate() {
+        blocks("the fix is not open (Done, Canceled, missing or unreadable)");
+    }
+
+    #[test]
+    fn a_dispatch_with_another_pull_request_waits() {
+        blocks("another pull request with the fix");
+        blocks("a pull request of no known work item with the fix");
+        blocks("no pull request");
+        // The filter keeps the batch's own fixes and nothing else.
+        let c = case("an older failed batch waits for its own open fix");
+        let of = |number: u64, issue: Option<&str>| ApprovedPr { issue: issue.map(String::from), ..approved(number) };
+        let list = [of(1, Some("CLM-5")), of(2, Some("CLM-7")), of(3, Some("CLM-8")), of(4, None)];
+        assert_eq!(fix_prs(&c.run, &c.failed.merged, &list), [of(2, Some("CLM-7"))]);
+    }
+
+    #[test]
+    fn file_fix_off_keeps_the_old_block() {
+        blocks("file_fix is off");
+    }
+
+    #[test]
+    fn a_second_red_run_blocks_again() {
+        blocks("the fix's own red run, with a fix of the fix");
+        blocks("the fix's own red run, the fix reworked");
+    }
+
+    #[test]
+    fn the_fix_and_the_merge_commit_are_those_of_trusted_records_of_the_newest_merge() {
+        let seen = |comments: &[Comment]| merged_of(comments, &[], false).map(|m| (m.merge_sha, m.deploy_fix)).unwrap();
+        let merge = |id: &str, at: i64, sha: &str| {
+            comment_at(id, at, &format!("**Factory \u{b7} merged** https://github.com/o/r/pull/9 `{sha}` (batch https://github.com/o/r/pull/50, 0.1.0)"))
+        };
+        let fix = |id: &str, at: i64, fix: &str| comment_at(id, at, &format!("**Factory \u{b7} deploy-fix** {fix}"));
+        let (old, new) = (Some(H1.to_string()), Some(H2.to_string()));
+        assert_eq!(seen(&[merge("a", 10, H1)]), (old.clone(), None));
+        assert_eq!(seen(&[merge("a", 10, H1), fix("b", 20, "CLM-7")]), (old.clone(), Some("CLM-7".into())));
+        // The newest of two, whatever order they are listed in.
+        assert_eq!(seen(&[fix("c", 30, "CLM-8"), merge("a", 10, H1), fix("b", 20, "CLM-7")]).1, Some("CLM-8".into()));
+        // A forged record counts for nothing: neither a fix, nor over the trusted one, nor a merge.
+        let forged = |c: Comment| Comment { author: "stranger".into(), ..c };
+        assert_eq!(seen(&[merge("a", 10, H1), forged(fix("b", 20, "CLM-7"))]), (old.clone(), None));
+        assert_eq!(seen(&[merge("a", 10, H1), fix("b", 20, "CLM-7"), forged(fix("c", 30, "CLM-666"))]).1, Some("CLM-7".into()));
+        assert_eq!(seen(&[merge("a", 10, H1), forged(merge("b", 20, H2))]).0, old);
+        // Rework merged again: the fix of the earlier merge says nothing of this one, nor does its commit.
+        assert_eq!(seen(&[merge("a", 10, H1), fix("b", 20, "CLM-7"), merge("c", 30, H2)]), (new.clone(), None));
+        assert_eq!(seen(&[merge("c", 30, H2), fix("b", 20, "CLM-7"), merge("a", 10, H1)]), (new, None));
+        // A batch merged just now: its record is not among those read.
+        let just = merged_of(&[merge("a", 10, H1), fix("b", 20, "CLM-7")], &[], true).unwrap();
+        assert_eq!((just.merge_sha, just.deploy_fix), (None, None));
     }
 
     fn comment(id: &str, author: &str, body: &str) -> Comment {
@@ -773,11 +1110,11 @@ mod tests {
 
     #[test]
     fn deploy_clear_fails_alone_on_the_newest_postsubmit_run() {
-        let running = PostsubmitRun { status: "in_progress".into(), conclusion: None };
-        let red = PostsubmitRun { status: "completed".into(), conclusion: Some("failure".into()) };
-        assert!(deploy_clear(true, &clear_merged(), Some(&running)).is_err());
-        assert!(deploy_clear(true, &clear_merged(), Some(&red)).is_err());
-        assert!(deploy_clear(true, &clear_merged(), None).is_err(), "an unread run is not green");
+        let running = PostsubmitRun { status: "in_progress".into(), conclusion: None, head_sha: MERGE.into() };
+        let red = PostsubmitRun { status: "completed".into(), conclusion: Some("failure".into()), head_sha: MERGE.into() };
+        assert!(deploy_clear(true, &clear_merged(), Some(&running), &no_fix()).unwrap_err().contains("is in_progress"), "still going is not red");
+        assert!(deploy_clear(true, &clear_merged(), Some(&red), &no_fix()).is_err());
+        assert!(deploy_clear(true, &clear_merged(), None, &no_fix()).is_err(), "an unread run is not green");
     }
 
     #[test]

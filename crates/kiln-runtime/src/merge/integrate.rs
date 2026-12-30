@@ -13,7 +13,7 @@ use crate::merge::ci::{
     CiState, FailedCheck, classify_failed_log, failed_test_names, judge_ci, local_failure, may_rerun, only_ci_summary_failed, required_checks, run_id_of,
 };
 use crate::merge::gates::{Level, LevelOutcome};
-use crate::merge::plan::{ApprovedPr, Dispatch, parse_batch_body};
+use crate::merge::plan::{ApprovedPr, Dispatch, FailedDeploys, PostsubmitRun, parse_batch_body, red_main_is_its_own_fix};
 use kiln_core::approval::{Approval, Wait, approval, changes_requested};
 use kiln_core::claude::redact;
 use kiln_core::code_host::CheckLine;
@@ -104,6 +104,8 @@ pub struct Env<'a> {
     pub repo: &'a str,
     /// The approved list of this run, read fresh just before it (step 7.4 checks the batch against it).
     pub approved: &'a [ApprovedPr],
+    /// The merges and the open fixes of failed deploys, as the pass that dispatched this run read them (step 7.1).
+    pub failed: &'a FailedDeploys,
     pub rerun: &'a dyn RerunLog,
     pub runs: &'a dyn RunNotes,
     /// The configured limit of each test recipe and of the format check (`test_timeout_minutes`).
@@ -1248,7 +1250,15 @@ pub fn merge_now(env: &Env, b: &Batch, pr: u64, tip: &str) -> Progress {
         if run.status != "completed" {
             return Progress::Waiting { pr, tip: tip.to_string() };
         }
-        if run.conclusion.as_deref() != Some("success") {
+        // A red `main` stops, unless it is a failed deploy and this batch is its open fix (`red_main_is_its_own_fix`), built on
+        // the very commit that failed: a later commit on `main` has been judged by no run. Each PR's work item is the one the
+        // pass paired it with, not the one the integration PR's body names.
+        let paired = |i: &Included| env.approved.iter().find(|a| a.number == i.pr).and_then(|a| a.issue.as_deref());
+        let own_fix = || {
+            let prs = env.failed.with_dispatch(b.included.iter().map(paired).collect());
+            run.head_sha == b.start && red_main_is_its_own_fix(&PostsubmitRun::from(&run), &env.failed.merged, &prs)
+        };
+        if run.conclusion.as_deref() != Some("success") && !own_fix() {
             return stop(
                 "step 7.1",
                 format!("main is red: its last Postsubmit run ended {} ({})", run.conclusion.as_deref().unwrap_or("without a conclusion"), run.url),
@@ -2077,6 +2087,7 @@ pub fn run_dispatch(env: &Env, store: &mut Store, d: Dispatch) -> Progress {
 mod tests {
     use super::*;
     use crate::merge::github::{PrState, RunSummary};
+    use crate::merge::plan::{deploy_clear, red_main_cases};
     use crate::shared::shell::{Cmd, CmdOut, Recorder};
     use kiln_core::approval::Review;
     use kiln_core::approval::ReviewState;
@@ -2314,6 +2325,7 @@ mod tests {
             sleep: &sleep,
             repo: REPO,
             approved: prs,
+            failed: &FailedDeploys::default(),
             rerun: &rerun,
             runs: &FakeRuns::default(),
             test_timeout: Duration::from_secs(180 * 60),
@@ -2836,7 +2848,13 @@ mod tests {
     const TOKEN: &str = "ghs_TOKENTOKENTOKEN0123456789";
 
     fn deploy_ok() -> RunSummary {
-        RunSummary { id: 900, status: "completed".into(), conclusion: Some("success".into()), url: format!("https://github.com/{REPO}/actions/runs/900") }
+        RunSummary {
+            id: 900,
+            status: "completed".into(),
+            conclusion: Some("success".into()),
+            head_sha: START.into(),
+            url: format!("https://github.com/{REPO}/actions/runs/900"),
+        }
     }
 
     fn batch(version: Option<&str>) -> Batch {
@@ -2939,6 +2957,7 @@ mod tests {
         rerun_at: Option<i64>,
         pr_analysis: bool,
         approved: Vec<ApprovedPr>,
+        failed: FailedDeploys,
         over: Over,
         /// The clock of the run: a test advances it from `over`, as time passes during a long step.
         clock: Rc<Cell<i64>>,
@@ -2965,6 +2984,7 @@ mod tests {
             rerun_at: None,
             pr_analysis: true,
             approved,
+            failed: FailedDeploys::default(),
             over: Box::new(|_| None),
             clock: Rc::new(Cell::new(NOW)),
             signalled: Rc::new(Cell::new(false)),
@@ -2979,7 +2999,7 @@ mod tests {
         }
 
         fn go<T>(self, f: impl FnOnce(&Env, &Batch) -> T) -> Out<T> {
-            let Setup { b, gh, rerun_used, rerun_at, pr_analysis, approved, over, clock, signalled, events } = self;
+            let Setup { b, gh, rerun_used, rerun_at, pr_analysis, approved, failed, over, clock, signalled, events } = self;
             let clock_now = move || clock.get();
             let asked = signalled.clone();
             let interrupted = move || asked.get();
@@ -3008,6 +3028,7 @@ mod tests {
                 sleep: &sleep,
                 repo: REPO,
                 approved: &approved,
+                failed: &failed,
                 rerun: &rerun,
                 runs: &runs,
                 test_timeout: Duration::from_secs(180 * 60),
@@ -3679,6 +3700,71 @@ mod tests {
         let r = s.go(|env, b| merge_now(env, b, B, TIP));
         assert_eq!(stopped(&r.result).step, "step 7.1");
         assert_eq!(r.merges(), 0);
+    }
+
+    /// The approved PRs #101, #102, ... of a dispatch, each with the work item the pass paired it with, and what 7.1 did.
+    fn at_7_1(run: &PostsubmitRun, failed: &FailedDeploys, dispatch: &[Option<&str>]) -> Out<Progress> {
+        let included = |(i, issue): (usize, &Option<&str>)| Included {
+            pr: 101 + i as u64,
+            head: head('a'),
+            // The body of the integration PR may name another work item: it is not what 7.1 goes by.
+            issue: Some(issue.unwrap_or("CLM-7").to_string()),
+            level: Level::Patch,
+        };
+        let mut s = setup(Batch { included: dispatch.iter().enumerate().map(included).collect(), ..batch(Some("0.38.0")) });
+        // The pass's own pairing. One it does not know is not on the approved list.
+        s.approved.retain(|a| dispatch[(a.number - 101) as usize].is_some());
+        s.failed = failed.clone();
+        s.gh.postsubmit =
+            Seq::new(vec![Ok(RunSummary { status: run.status.clone(), conclusion: run.conclusion.clone(), head_sha: run.head_sha.clone(), ..deploy_ok() })]);
+        s.go(|env, b| merge_now(env, b, B, TIP))
+    }
+
+    #[test]
+    fn step_7_1_applies_the_same_rule_as_deploy_clear() {
+        for case in red_main_cases::all(START) {
+            let dispatch: Vec<Option<&str>> = case.dispatch.clone();
+            let clear = deploy_clear(true, &case.failed.merged, Some(&case.run), &case.failed.with_dispatch(dispatch.clone()));
+            assert_eq!(clear.is_ok(), case.merges, "deploy_clear: {}: {clear:?}", case.name);
+            let r = at_7_1(&case.run, &case.failed, &dispatch);
+            assert_eq!(r.merges(), usize::from(case.merges), "step 7.1: {}: {:?}", case.name, r.result);
+            if case.merges {
+                assert!(matches!(r.result, Progress::Merged(_)), "{}: {:?}", case.name, r.result);
+            } else if case.run.status == "completed" && !dispatch.is_empty() {
+                let stop = stopped(&r.result);
+                assert_eq!(stop.step, "step 7.1", "{}", case.name);
+                assert!(stop.why.contains("main is red"), "{}: {}", case.name, stop.why);
+            }
+        }
+    }
+
+    #[test]
+    fn a_red_run_of_a_commit_the_batch_was_not_built_on_stops_at_7_1() {
+        // `main` moved on from the failed batch's merge and no run of the new commit is listed yet: nothing has judged it.
+        let case = red_main_cases::all(OTHER).into_iter().find(|c| c.merges).unwrap();
+        let r = at_7_1(&case.run, &case.failed, &case.dispatch);
+        assert_eq!(stopped(&r.result).step, "step 7.1");
+        assert_eq!(r.merges(), 0);
+    }
+
+    #[test]
+    fn a_red_main_merged_over_still_needs_every_other_check() {
+        let case = red_main_cases::all(START).into_iter().find(|c| c.merges).unwrap();
+        let build = || {
+            let mut s = setup(batch(Some("0.38.0")));
+            s.b.included.truncate(1);
+            s.approved = vec![approved(5, 'a', case.dispatch[0])];
+            s.failed = case.failed.clone();
+            s.gh.postsubmit = Seq::new(vec![Ok(RunSummary { conclusion: Some("failure".into()), ..deploy_ok() })]);
+            s
+        };
+        let r = build().go(|env, b| merge_now(env, b, B, TIP));
+        assert_eq!(r.merges(), 1, "{:?}", r.result);
+        // The approval of the fix is read again.
+        let mut s = build();
+        s.gh.reviews.insert(5, Ok(vec![]));
+        let r = s.go(|env, b| merge_now(env, b, B, TIP));
+        assert!(matches!(r.result, Progress::Rebuild { .. }) && r.merges() == 0, "{:?}", r.result);
     }
 
     #[test]

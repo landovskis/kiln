@@ -212,7 +212,7 @@ run as passes with named steps, and they move onto the runner one at a time (see
 | Intake | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage station and posts its record, labels and state move; a feasible work item waits in the working state for the plan loop. A triage finding is a hand-back with the reason `triage`, and with `Handed Back` configured the work item moves there. |
 | Plan | Plans the work items intake left feasible: runs the planner station, checks the plan and posts it (the tests flow is off), or hands the work item back. A plan posted at or after `[plan] require_approval_from` moves the work item to `Plan Review` and tells the person. Its sweep also releases the wait labels of a work item a person moved out of `Handed Back`, and sends the reminders. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
 | Build (implement) | Runs the docs and code flows (the tests flow is off): checks a new plan's approval before the worktree is made, then worktree, test-writer or writer, gates, implementer, review, evidence, the walkthrough, PR, merge station, product owner; moves the work item to `In Review` only with a walkthrough at the PR's head, and tells the person. A hand-back moves the work item to `Handed Back`. |
-| Merge | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. A red batch is bisected into smaller batches within `[merge] bisect_max_runs`: only the culprit is handed back, and no stop is recorded when one is found. No model is involved. |
+| Merge | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. A red batch is bisected into smaller batches within `[merge] bisect_max_runs`: only the culprit is handed back, and no stop is recorded when one is found. It merges nothing over a red `main`, but for one case: `main` is red from a batch's failed deploy, and the dispatch is that batch's own open fix and nothing else (`merge::plan::red_main_is_its_own_fix`, asked by the pass and again by step 7.1 just before the merge). No model is involved. |
 | Deploy | Waits for each batch's deploy (`[deploy] timeout_minutes`), probes the repository's `site`, posts `deployed` and closes the work items. When the deploy failed it hands them back and files one Urgent fix work item in the intake state, related to the batch and named in a `deploy-fix` record on each; when the fix is Done it closes the batch (`[deploy] file_fix`). |
 | Ideate | A read-only station proposes new work items, which Kiln files in the tracker's proposal state. No other loop reads that state. |
 
@@ -470,11 +470,6 @@ Every loop's first live pass is a milestone of its own: a dry run, then one watc
 - **A second product.** The host checks and `provision.sh` assume today's product's toolchain, and the deploy probe has
   a built-in default site. *Options:* name the host tools and the provisioning script in the served repository's factory
   settings, and make `site` required. *Next step:* the same decision as above.
-- **A failed Deploy job leaves `main` red.** The merge loop refuses to merge on a red newest Postsubmit run, so the fix for a
-  failed deploy cannot merge without a hand step (merge it by hand, or re-run the workflow if the failure was transient).
-  *Options:* accept a red newest run only if its head sha is the failed batch's merge sha, every merged undeployed work
-  item has a `deploy-fix` record naming an open fix, and the dispatch holds only that fix's PR; or keep the hand step.
-  *Next step:* decide after the first real failed deploy.
 - **No re-plan path in stage 1.** Moving a work item from `Plan Review` back to the intake state returns the same plan to
   `Plan Review`. A person edits the issue or hands it back. *Next step:* stage 2, with the approved specification.
 - **A fix moved to another team is not detected.** A fix work item that is Cancelled or deleted leaves its batch for a

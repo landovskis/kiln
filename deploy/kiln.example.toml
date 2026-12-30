@@ -109,9 +109,10 @@ paused = false
 # How long after a merge its deploy may take to appear and finish, in minutes (1 or more). Past it the deploy has failed:
 # the batch is handed back and one Urgent fix work item is filed for it. Default 120.
 # timeout_minutes = 120
-# Whether a failed deploy files an Urgent fix work item (in the intake state) and a Done fix closes its batch. Default true.
+# Whether a failed deploy files an Urgent fix work item (in the intake state), the open fix alone may merge over the red
+# main its batch left, and a Done fix closes its batch. Default true.
 # false is the off switch for this behaviour of the live loop: a failed deploy is handed back and held, and nothing is
-# filed, waited for or closed by a fix.
+# filed, waited for, merged over a red main or closed by a fix.
 # file_fix = true
 
 # The intake loop. Optional: the daemon runs it only when enabled is true here. It triages

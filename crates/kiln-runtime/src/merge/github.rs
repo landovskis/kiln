@@ -390,7 +390,7 @@ impl<R: GhRunner> MergeReads<R> {
             "--limit",
             "1",
             "--json",
-            "databaseId,status,conclusion,url",
+            "databaseId,status,conclusion,headSha,url",
         ])?;
         let list = json_of(&text)?;
         let run = list
@@ -402,6 +402,7 @@ impl<R: GhRunner> MergeReads<R> {
             id: run.get("databaseId").and_then(Value::as_u64).ok_or_else(|| SourceError::Malformed("a run has no databaseId".into()))?,
             status: text_of(run, "status")?.to_string(),
             conclusion: run.get("conclusion").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string),
+            head_sha: text_of(run, "headSha")?.to_string(),
             url: text_of(run, "url")?.to_string(),
         })
     }
@@ -1243,19 +1244,33 @@ mod tests {
     #[test]
     fn postsubmit_latest_reads_status_and_conclusion() {
         let argv = |r: &MergeReads<Rec>| r.runner.calls.borrow()[0].clone();
-        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":99,"status":"completed","conclusion":"success","url":"https://x/runs/99"}]"#.into())));
+        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":99,"status":"completed","conclusion":"success","headSha":"abc1","url":"https://x/runs/99"}]"#.into())));
         assert_eq!(
             r.postsubmit_latest().unwrap(),
-            RunSummary { id: 99, status: "completed".into(), conclusion: Some("success".into()), url: "https://x/runs/99".into() }
+            RunSummary { id: 99, status: "completed".into(), conclusion: Some("success".into()), head_sha: "abc1".into(), url: "https://x/runs/99".into() }
         );
         assert_eq!(
             argv(&r),
-            ["run", "list", "--repo", "o/r", "--branch", "main", "--workflow", "postsubmit.yml", "--limit", "1", "--json", "databaseId,status,conclusion,url"]
+            [
+                "run",
+                "list",
+                "--repo",
+                "o/r",
+                "--branch",
+                "main",
+                "--workflow",
+                "postsubmit.yml",
+                "--limit",
+                "1",
+                "--json",
+                "databaseId,status,conclusion,headSha,url"
+            ]
         );
-        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":100,"status":"in_progress","conclusion":"","url":"u"}]"#.into())));
+        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":100,"status":"in_progress","conclusion":"","headSha":"abc1","url":"u"}]"#.into())));
         assert_eq!(r.postsubmit_latest().unwrap().conclusion, None);
         // No run is not a green main.
-        for bad in ["[]", "{}", r#"[{"status":"completed"}]"#] {
+        let no_sha = r#"[{"databaseId":99,"status":"completed","conclusion":"failure","url":"u"}]"#;
+        for bad in ["[]", "{}", r#"[{"status":"completed"}]"#, no_sha] {
             assert!(reads(Rec::new(move |_| Ok(bad.into()))).postsubmit_latest().is_err(), "{bad}");
         }
     }
@@ -1369,7 +1384,7 @@ mod tests {
                 ["pr", "list", ..] => open_list(&[(21, "integration/20261203-0900", false), (1, "alex/clm-1-a", false)]),
                 ["pr", "view", ..] => view.clone(),
                 ["pr", "checks", ..] => checks.clone(),
-                ["run", "list", ..] => r#"[{"databaseId":1,"status":"completed","conclusion":"success","url":"u"}]"#.to_string(),
+                ["run", "list", ..] => r#"[{"databaseId":1,"status":"completed","conclusion":"success","headSha":"abc1","url":"u"}]"#.to_string(),
                 ["run", "view", ..] => r#"{"attempt":1}"#.to_string(),
                 _ => panic!("unexpected call {args:?}"),
             })
@@ -1756,7 +1771,7 @@ mod tests {
     #[test]
     fn postsubmit_latest_is_an_error_when_no_run_exists() {
         assert!(IGh::postsubmit_latest(&answering("[]")).is_err());
-        let ok = answering(r#"[{"databaseId":9,"status":"completed","conclusion":"success","url":"https://x/9"}]"#);
+        let ok = answering(r#"[{"databaseId":9,"status":"completed","conclusion":"success","headSha":"abc1","url":"https://x/9"}]"#);
         assert_eq!(IGh::postsubmit_latest(&ok).unwrap().id, 9);
         assert!(IGh::postsubmit_latest(&failing()).is_err());
     }
