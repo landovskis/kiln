@@ -15,6 +15,7 @@ pub(crate) fn read_prompt(factory_dir: &Path, agents_dir: Option<&Path>, name: &
                 let shared = shared.join(&file);
                 std::fs::read_to_string(&shared).map_err(|e| format!("{} cannot be read: {e} (there is no {} either)", shared.display(), own.display()))
             }
+            None if e.kind() == ErrorKind::NotFound => Err(format!("{} cannot be read: {e} (agents_dir is not set)", own.display())),
             _ => Err(format!("{} cannot be read: {e}", own.display())),
         },
     }
@@ -70,5 +71,6 @@ mod tests {
         fs::write(shared.join("triage.md"), "shared").unwrap();
         let e = read_prompt(&factory, None, "triage").unwrap_err();
         assert!(e.contains(&factory.join("agents/triage.md").display().to_string()), "{e}");
+        assert!(e.contains("agents_dir is not set"), "{e}");
     }
 }

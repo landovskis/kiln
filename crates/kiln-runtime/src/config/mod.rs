@@ -595,6 +595,8 @@ struct RawToml {
 #[derive(Deserialize)]
 struct RawWorkspace {
     dir: Option<String>,
+    /// Only to refuse it here: `agents_dir` is top-level.
+    agents_dir: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -605,10 +607,14 @@ struct RawProduct {
     paused_projects: Vec<String>,
     #[serde(default)]
     repos: Vec<RawProductRepo>,
+    /// Only to refuse it here: `agents_dir` is top-level.
+    agents_dir: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
 struct RawProductRepo {
+    /// Only to refuse it here: `agents_dir` is top-level.
+    agents_dir: Option<toml::Value>,
     repo: Option<String>,
     site: Option<String>,
     factory_dir: Option<String>,
@@ -1642,6 +1648,9 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     };
 
     let factory_dir = raw.as_ref().and_then(|raw| factory_dir(raw, root, &mut problems));
+    if raw.as_ref().is_some_and(agents_dir_under_a_table) {
+        problems.push("agents_dir is a top-level setting, one folder for every repository: move it above the first table".to_string());
+    }
     let agents_dir = raw.as_ref().and_then(|raw| raw.agents_dir.as_deref()).and_then(|value| checked_folder("agents_dir", value, &mut problems));
     let factory: Value = match &factory_dir {
         None => Value::Null,
@@ -1960,6 +1969,12 @@ fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option
     checked_folder(&key, value, problems)
 }
 
+/// Whether `agents_dir` was written under a table, where it would otherwise be dropped unread.
+fn agents_dir_under_a_table(raw: &RawToml) -> bool {
+    raw.workspace.as_ref().is_some_and(|w| w.agents_dir.is_some())
+        || raw.products.iter().any(|p| p.agents_dir.is_some() || p.repos.iter().any(|r| r.agents_dir.is_some()))
+}
+
 /// The folder a setting names that Kiln reads or runs files from: absolute, existing and with no link in it. Canonical;
 /// `None` with the problem said.
 fn checked_folder(key: &str, value: &str, problems: &mut Vec<String>) -> Option<PathBuf> {
@@ -2201,6 +2216,19 @@ mod tests {
         ] {
             let problems = refusal(dir.path(), &toml_with_agents(dir.path(), &token, value));
             assert!(problems.contains("agents_dir") && problems.contains(why), "{value}: {problems}");
+        }
+    }
+
+    #[test]
+    fn agents_dir_under_a_table_is_refused_rather_than_ignored() {
+        let (dir, token) = setup();
+        for tail in [
+            "[workspace]\ndir = \"/srv/ws\"\nagents_dir = \"/srv/agents\"\n",
+            "[[products]]\nname = \"C\"\nteam = \"C\"\nagents_dir = \"/srv/agents\"\n",
+            "[[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"o/app\"\nagents_dir = \"/srv/agents\"\n",
+        ] {
+            let problems = refusal(Path::new("/srv/ws/o/app/main"), &toml_for(dir.path(), &ws_body(&token, tail)));
+            assert!(problems.contains("agents_dir is a top-level setting"), "{tail}: {problems}");
         }
     }
 
