@@ -56,7 +56,7 @@ impl Clock for SystemClock {
 pub fn sweep(store: &Store, loops: &[LoopKind], now: i64, w: Window, reason: Reason) -> Result<(), StoreError> {
     for &kind in loops {
         store.enqueue(Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason }, now, w)?;
-        store.record_sweep(kind, now)?;
+        store.record_sweep(kind, TRANSITIONAL, now)?;
     }
     Ok(())
 }
@@ -135,7 +135,7 @@ fn tick(store: &Store, loops: &[LoopKind], cfg: &DaemonConfig, now: (i64, u64), 
     }
     let mut swept = false;
     for &kind in loops {
-        if sweep_due(store.last_sweep(kind)?, now.0, cfg.sweep_secs) {
+        if sweep_due(store.last_sweep(kind, TRANSITIONAL)?, now.0, cfg.sweep_secs) {
             sweep(store, &[kind], now.0, window, Reason::Sweep)?;
             swept = true;
         }
@@ -243,13 +243,13 @@ mod tests {
         let (_d, _p, s) = open();
         sweep(&s, &[LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake], 100, NOW, Reason::Sweep).unwrap();
         for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake] {
-            let (_, wake) = s.take_due(kind, 100).unwrap().unwrap_or_else(|| panic!("no row for {}", kind.name()));
+            let (_, wake) = s.take_due(kind, TRANSITIONAL, 100).unwrap().unwrap_or_else(|| panic!("no row for {}", kind.name()));
             assert_eq!(wake, Wake { kind, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Sweep });
-            assert!(s.take_due(kind, 100).unwrap().is_none(), "one row per loop");
-            assert_eq!(s.last_sweep(kind).unwrap(), Some(100));
+            assert!(s.take_due(kind, TRANSITIONAL, 100).unwrap().is_none(), "one row per loop");
+            assert_eq!(s.last_sweep(kind, TRANSITIONAL).unwrap(), Some(100));
         }
-        assert!(s.take_due(LoopKind::Implement, 100).unwrap().is_none());
-        assert_eq!(s.last_sweep(LoopKind::Implement).unwrap(), None);
+        assert!(s.take_due(LoopKind::Implement, TRANSITIONAL, 100).unwrap().is_none());
+        assert_eq!(s.last_sweep(LoopKind::Implement, TRANSITIONAL).unwrap(), None);
     }
 
     #[test]
@@ -257,9 +257,9 @@ mod tests {
         let (_d, _p, s) = open();
         sweep(&s, &[LoopKind::Intake], 100, Window { delay: 3, cap: 30 }, Reason::Start).unwrap();
         sweep(&s, &[LoopKind::Intake], 110, Window { delay: 3, cap: 30 }, Reason::Sweep).unwrap();
-        assert!(s.take_due(LoopKind::Intake, 1000).unwrap().is_some());
-        assert!(s.take_due(LoopKind::Intake, 1000).unwrap().is_none(), "no duplicate row");
-        assert_eq!(s.last_sweep(LoopKind::Intake).unwrap(), Some(110));
+        assert!(s.take_due(LoopKind::Intake, TRANSITIONAL, 1000).unwrap().is_some());
+        assert!(s.take_due(LoopKind::Intake, TRANSITIONAL, 1000).unwrap().is_none(), "no duplicate row");
+        assert_eq!(s.last_sweep(LoopKind::Intake, TRANSITIONAL).unwrap(), Some(110));
     }
 
     #[test]
@@ -267,25 +267,27 @@ mod tests {
         let (_d, path, s) = open();
         let clock = FakeClock::new(5000);
         let r = Running::start(&path, &[LoopKind::Merge, LoopKind::Intake], clock);
-        wait_until("the start-up sweep", || s.last_sweep(LoopKind::Intake).unwrap().is_some() && s.last_sweep(LoopKind::Merge).unwrap().is_some());
-        assert_eq!(s.last_sweep(LoopKind::Merge).unwrap(), Some(5000));
+        wait_until("the start-up sweep", || {
+            s.last_sweep(LoopKind::Intake, TRANSITIONAL).unwrap().is_some() && s.last_sweep(LoopKind::Merge, TRANSITIONAL).unwrap().is_some()
+        });
+        assert_eq!(s.last_sweep(LoopKind::Merge, TRANSITIONAL).unwrap(), Some(5000));
         assert!(r.notify.epoch() >= 1, "the workers were told");
         r.stop();
-        let (_, wake) = s.take_due(LoopKind::Intake, 5000).unwrap().unwrap();
+        let (_, wake) = s.take_due(LoopKind::Intake, TRANSITIONAL, 5000).unwrap().unwrap();
         assert_eq!(wake.reason, Reason::Start);
-        assert!(s.take_due(LoopKind::Merge, 5000).unwrap().is_some());
+        assert!(s.take_due(LoopKind::Merge, TRANSITIONAL, 5000).unwrap().is_some());
     }
 
     #[test]
     fn the_scheduler_never_enqueues_for_a_loop_not_in_the_list() {
         let (_d, path, s) = open();
         let r = Running::start(&path, &[LoopKind::Merge], FakeClock::new(5000));
-        wait_until("the start-up sweep", || s.last_sweep(LoopKind::Merge).unwrap().is_some());
+        wait_until("the start-up sweep", || s.last_sweep(LoopKind::Merge, TRANSITIONAL).unwrap().is_some());
         std::thread::sleep(Duration::from_millis(1300)); // at least one tick
         r.stop();
         for kind in [LoopKind::Deploy, LoopKind::Intake, LoopKind::Implement] {
-            assert!(s.take_due(kind, 1_000_000).unwrap().is_none(), "{} was enqueued", kind.name());
-            assert_eq!(s.last_sweep(kind).unwrap(), None);
+            assert!(s.take_due(kind, TRANSITIONAL, 1_000_000).unwrap().is_none(), "{} was enqueued", kind.name());
+            assert_eq!(s.last_sweep(kind, TRANSITIONAL).unwrap(), None);
         }
     }
 
@@ -294,14 +296,14 @@ mod tests {
         let (_d, path, s) = open();
         let clock = FakeClock::new(1000);
         let r = Running::start(&path, &[LoopKind::Merge], clock.clone());
-        wait_until("the start-up sweep", || s.last_sweep(LoopKind::Merge).unwrap() == Some(1000));
-        let (_, first) = s.take_due(LoopKind::Merge, 1000).unwrap().unwrap();
+        wait_until("the start-up sweep", || s.last_sweep(LoopKind::Merge, TRANSITIONAL).unwrap() == Some(1000));
+        let (_, first) = s.take_due(LoopKind::Merge, TRANSITIONAL, 1000).unwrap().unwrap();
         assert_eq!(first.reason, Reason::Start);
         // 300 s of wall time with no monotonic time: past the 60 s slack, short of the 600 s interval.
         clock.sleep(300);
-        wait_until("the wake sweep", || s.last_sweep(LoopKind::Merge).unwrap() == Some(1300));
+        wait_until("the wake sweep", || s.last_sweep(LoopKind::Merge, TRANSITIONAL).unwrap() == Some(1300));
         r.stop();
-        let (_, woken) = s.take_due(LoopKind::Merge, 1300).unwrap().unwrap();
+        let (_, woken) = s.take_due(LoopKind::Merge, TRANSITIONAL, 1300).unwrap().unwrap();
         assert_eq!(woken.reason, Reason::Sweep);
     }
 
@@ -312,7 +314,7 @@ mod tests {
         let r = Running::start(&path, &[LoopKind::Merge], clock.clone());
         wait_until("the start-up sweep", || r.notify.epoch() >= 1);
         clock.sleep(300);
-        wait_until("the wake sweep", || r.notify.epoch() >= 2 && s.last_sweep(LoopKind::Merge).unwrap() == Some(1300));
+        wait_until("the wake sweep", || r.notify.epoch() >= 2 && s.last_sweep(LoopKind::Merge, TRANSITIONAL).unwrap() == Some(1300));
         std::thread::sleep(Duration::from_millis(3500)); // several ticks with the clocks steady
         assert_eq!(r.notify.epoch(), 2, "start-up and the one wake, nothing since");
         r.stop();
@@ -323,11 +325,13 @@ mod tests {
         let (_d, path, s) = open();
         let clock = FakeClock::new(1000);
         let r = Running::start(&path, &[LoopKind::Merge, LoopKind::Intake], clock.clone());
-        wait_until("the start-up sweep", || s.last_sweep(LoopKind::Merge).unwrap() == Some(1000) && s.last_sweep(LoopKind::Intake).unwrap() == Some(1000));
-        s.record_sweep(LoopKind::Intake, 1650).unwrap(); // another sweep of intake just ran
+        wait_until("the start-up sweep", || {
+            s.last_sweep(LoopKind::Merge, TRANSITIONAL).unwrap() == Some(1000) && s.last_sweep(LoopKind::Intake, TRANSITIONAL).unwrap() == Some(1000)
+        });
+        s.record_sweep(LoopKind::Intake, TRANSITIONAL, 1650).unwrap(); // another sweep of intake just ran
         clock.advance(700);
-        wait_until("merge's sweep", || s.last_sweep(LoopKind::Merge).unwrap() == Some(1700));
-        assert_eq!(s.last_sweep(LoopKind::Intake).unwrap(), Some(1650), "intake was swept 50 s ago");
+        wait_until("merge's sweep", || s.last_sweep(LoopKind::Merge, TRANSITIONAL).unwrap() == Some(1700));
+        assert_eq!(s.last_sweep(LoopKind::Intake, TRANSITIONAL).unwrap(), Some(1650), "intake was swept 50 s ago");
         r.stop();
     }
 
@@ -335,7 +339,7 @@ mod tests {
     fn stop_ends_the_scheduler_promptly() {
         let (_d, path, s) = open();
         let r = Running::start(&path, &[LoopKind::Merge], FakeClock::new(1000));
-        wait_until("the start-up sweep", || s.last_sweep(LoopKind::Merge).unwrap().is_some());
+        wait_until("the start-up sweep", || s.last_sweep(LoopKind::Merge, TRANSITIONAL).unwrap().is_some());
         let start = Instant::now();
         r.stop();
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());

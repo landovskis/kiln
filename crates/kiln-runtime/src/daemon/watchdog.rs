@@ -11,6 +11,7 @@ use std::time::Duration;
 use kiln_core::wake::LoopKind;
 
 use crate::config::daemon::Deadlines;
+use crate::daemon::units::TRANSITIONAL;
 use crate::daemon::worker::{Running, Slots};
 use crate::store::Store;
 
@@ -61,7 +62,7 @@ pub fn spawn_watchdog(
             };
             let Some(kind) = overdue else { continue };
             // Record first so the next start is backed off; if that fails the exit still happens.
-            let _ = Store::open(&db_path).and_then(|store| store.bump_timeouts(kind, now()));
+            let _ = Store::open(&db_path).and_then(|store| store.bump_timeouts(kind, TRANSITIONAL, now()));
             eprintln!("kiln-runtime daemon: loop {} exceeded its deadline; exiting", kind.name());
             exit(EXIT_DEADLINE);
             return;
@@ -153,7 +154,7 @@ mod tests {
         let handle = spawn_watchdog(db, slots, D, now, mono, Arc::new(AtomicBool::new(false)), exit);
         handle.join().unwrap(); // it ends by itself after the exit
         assert_eq!(*calls.lock().unwrap(), vec![70]);
-        assert_eq!(store.loop_state(LoopKind::Merge).unwrap().unwrap().consecutive_timeouts, 1);
+        assert_eq!(store.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap().consecutive_timeouts, 1);
     }
 
     #[test]

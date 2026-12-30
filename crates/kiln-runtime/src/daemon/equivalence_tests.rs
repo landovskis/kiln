@@ -316,7 +316,7 @@ impl Rig {
     fn settle_start(&self, kinds: &[LoopKind]) {
         wait_until("the start sweep to run every loop", || {
             let store = self.store();
-            kinds.iter().all(|k| store.last_sweep(*k).unwrap().is_some())
+            kinds.iter().all(|k| store.last_sweep(*k, TRANSITIONAL).unwrap().is_some())
         });
         self.drain(kinds);
     }
@@ -440,7 +440,7 @@ impl Rig {
         let store = Store::open(&self.db()).unwrap();
         let loops = kinds
             .iter()
-            .map(|k| match store.loop_state(*k).unwrap() {
+            .map(|k| match store.loop_state(*k, TRANSITIONAL).unwrap() {
                 Some(s) => format!(
                     "{} {} timeouts={} panics={} backed-off={}",
                     k.name(),
@@ -716,15 +716,15 @@ fn kill_at(rig: &Rig, point: Point) {
             store
                 .enqueue(Wake { kind: LoopKind::Implement, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Start }, now, w)
                 .unwrap();
-            assert!(store.take_due(LoopKind::Implement, now).unwrap().is_some());
+            assert!(store.take_due(LoopKind::Implement, TRANSITIONAL, now).unwrap().is_some());
             if matches!(point, Point::AfterRunStart | Point::AfterRunEnd) {
-                store.record_run_start(LoopKind::Implement, now).unwrap();
+                store.record_run_start(LoopKind::Implement, TRANSITIONAL, now).unwrap();
             }
             if point == Point::AfterRunEnd {
                 // The pass ran to its end (its writes are in the world) and the outcome was recorded; `finish` was not.
                 let wake = Wake { kind: LoopKind::Implement, project: None, issue: None, product: TRANSITIONAL.to_string(), reason: Reason::Start };
                 PassRunner::new(&rig.world, None).run(LoopKind::Implement, &wake);
-                store.record_run_end(LoopKind::Implement, now, crate::store::loops::Recorded::Ok).unwrap();
+                store.record_run_end(LoopKind::Implement, TRANSITIONAL, now, crate::store::loops::Recorded::Ok).unwrap();
             }
             assert_eq!(store.unfinished_wakeups(LoopKind::Implement).unwrap(), 1, "left taken");
         }
@@ -745,7 +745,8 @@ fn kill_at(rig: &Rig, point: Point) {
                     let Ok(store) = Store::open_read_only(&rig.db()) else {
                         return false;
                     };
-                    store.last_sweep(LoopKind::Implement).ok().flatten().is_some() && store.unfinished_wakeups(LoopKind::Implement).ok() == Some(0)
+                    store.last_sweep(LoopKind::Implement, TRANSITIONAL).ok().flatten().is_some()
+                        && store.unfinished_wakeups(LoopKind::Implement).ok() == Some(0)
                 });
                 child.0.kill().unwrap();
                 child.0.wait().unwrap();

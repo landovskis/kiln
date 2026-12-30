@@ -1033,7 +1033,7 @@ mod tests {
             let store = Store::open(&rig.db()).unwrap();
             store.enqueue(wake(LoopKind::Merge), now, w).unwrap(); // queued
             store.enqueue(wake(LoopKind::Intake), now, w).unwrap();
-            assert!(store.take_due(LoopKind::Intake, now).unwrap().is_some()); // taken
+            assert!(store.take_due(LoopKind::Intake, TRANSITIONAL, now).unwrap().is_some()); // taken
             store.enqueue(wake(LoopKind::Deploy), now, w).unwrap(); // a loop that runs
         }
         let runner = Recorder::ok();
@@ -1248,9 +1248,9 @@ mod tests {
                 reason: Reason::Manual,
             };
             store.enqueue(wake(Some("p1")), now - 200, w).unwrap();
-            assert!(store.take_due(LoopKind::Intake, now).unwrap().is_some());
+            assert!(store.take_due(LoopKind::Intake, TRANSITIONAL, now).unwrap().is_some());
             store.enqueue(wake(None), now - 100, w).unwrap();
-            assert!(store.take_due(LoopKind::Intake, now).unwrap().is_some());
+            assert!(store.take_due(LoopKind::Intake, TRANSITIONAL, now).unwrap().is_some());
             assert_eq!(store.unfinished_wakeups(LoopKind::Intake).unwrap(), 2, "both left taken");
         }
         // Held in its first run, the worker leaves the other row queued while the start sweep arrives.
@@ -1265,7 +1265,7 @@ mod tests {
         let daemon = start(&rig, &[LoopKind::Intake], runner.clone());
         assert!(rig.log().contains("2 wake-up(s) a stopped daemon had taken run again, once"), "{}", rig.log());
         let store = Store::open(&rig.db()).unwrap();
-        wait_until("the start sweep", || store.last_sweep(LoopKind::Intake).unwrap().is_some());
+        wait_until("the start sweep", || store.last_sweep(LoopKind::Intake, TRANSITIONAL).unwrap().is_some());
         gate.store(true, Ordering::SeqCst);
         wait_until("both requeued rows to run", || runner.count(LoopKind::Intake) >= 2);
         std::thread::sleep(Duration::from_millis(1500));

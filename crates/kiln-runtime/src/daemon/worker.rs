@@ -11,6 +11,7 @@ use std::time::Duration;
 use kiln_core::wake::{LoopKind, Wake};
 
 use crate::config::daemon::DaemonConfig;
+use crate::daemon::units::TRANSITIONAL;
 use crate::loops::LoopOutcome;
 use crate::store::loops::Recorded;
 use crate::store::{Store, StoreError};
@@ -151,42 +152,42 @@ pub fn run_one(
 ) -> Result<Ran, StoreError> {
     // Held over the whole attempt: from before the row is taken until its outcome is written (or an error returns).
     let _attempt = inflight.guard();
-    if store.loop_state(kind)?.and_then(|s| s.backoff_until).is_some_and(|until| until > now) {
+    if store.loop_state(kind, TRANSITIONAL)?.and_then(|s| s.backoff_until).is_some_and(|until| until > now) {
         return Ok(Ran::BackedOff);
     }
-    let Some((id, wake)) = store.take_due(kind, now)? else {
+    let Some((id, wake)) = store.take_due(kind, TRANSITIONAL, now)? else {
         return Ok(Ran::Idle);
     };
-    store.record_run_start(kind, now)?;
+    store.record_run_start(kind, TRANSITIONAL, now)?;
     lock(slots)[slot(kind)] = Some(Running { kind, started: now, started_mono: mono_ms });
     let result = catch_unwind(AssertUnwindSafe(|| runner.run(kind, &wake)));
     lock(slots)[slot(kind)] = None;
     let ended = clock();
     match result {
         Ok(LoopOutcome::Ok { .. }) => {
-            store.record_run_end(kind, ended, Recorded::Ok)?;
+            store.record_run_end(kind, TRANSITIONAL, ended, Recorded::Ok)?;
             store.finish(id, ended)?;
             Ok(Ran::Done)
         }
         Ok(LoopOutcome::Errors { .. }) => {
-            store.record_run_end(kind, ended, Recorded::Errors)?;
+            store.record_run_end(kind, TRANSITIONAL, ended, Recorded::Errors)?;
             store.finish(id, ended)?;
             Ok(Ran::Failed)
         }
         Ok(LoopOutcome::Refused(_)) => {
-            store.record_run_end(kind, ended, Recorded::Refused)?;
+            store.record_run_end(kind, TRANSITIONAL, ended, Recorded::Refused)?;
             store.finish(id, ended)?;
             Ok(Ran::Done)
         }
         Ok(LoopOutcome::LockBusy) => {
-            store.record_run_end(kind, ended, Recorded::LockBusy)?;
+            store.record_run_end(kind, TRANSITIONAL, ended, Recorded::LockBusy)?;
             if !store.requeue_busy(id, ended, cfg.lock_retry_secs, cfg.lock_retry_max)? {
                 eprintln!("kiln-runtime daemon: the {} loop's lock stayed busy; its wake-up was dropped after {} tries", kind.name(), cfg.lock_retry_max);
             }
             Ok(Ran::Busy)
         }
         Err(_) => {
-            store.record_run_end(kind, ended, Recorded::Panic)?;
+            store.record_run_end(kind, TRANSITIONAL, ended, Recorded::Panic)?;
             store.finish(id, ended)?;
             Ok(Ran::Panicked)
         }
@@ -299,7 +300,6 @@ mod tests {
     use kiln_core::wake::{Reason, Window};
 
     use super::*;
-    use crate::daemon::units::TRANSITIONAL;
 
     type Script = dyn Fn(LoopKind, &Wake) -> LoopOutcome + Send + Sync;
 
@@ -334,7 +334,7 @@ mod tests {
 
     fn queued(store: &Store, kind: LoopKind, now: i64) -> bool {
         // take_due marks the row taken, so this is only for the end of a test.
-        store.take_due(kind, now).unwrap().is_some()
+        store.take_due(kind, TRANSITIONAL, now).unwrap().is_some()
     }
 
     fn step(store: &Store, r: &dyn Runner, kind: LoopKind, now: i64, slots: &Slots) -> Ran {
@@ -350,7 +350,7 @@ mod tests {
         let (_d, _p, s) = open();
         let r = fake(|_, _| panic!("no row, no run"));
         assert_eq!(step(&s, &r, LoopKind::Merge, 100, &new_slots()), Ran::Idle);
-        assert_eq!(s.loop_state(LoopKind::Merge).unwrap(), None);
+        assert_eq!(s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap(), None);
     }
 
     #[test]
@@ -367,7 +367,7 @@ mod tests {
             enqueue(&s, LoopKind::Merge, None, now);
             let r = fake(move |_, _| outcome.clone());
             assert_eq!(step(&s, &r, LoopKind::Merge, now, &slots), ran);
-            let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
+            let st = s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap();
             assert_eq!((st.last_outcome.as_deref(), st.last_run_started, st.last_run_ended, st.backoff_until), (Some(word), Some(now), Some(now), None));
             assert!(!queued(&s, LoopKind::Merge, now + 1000), "the row is finished");
         }
@@ -398,13 +398,13 @@ mod tests {
         let r = fake(|kind, _| if kind == LoopKind::Merge { panic!("boom") } else { LoopOutcome::Ok { changed: true } });
 
         assert_eq!(step(&s, &r, LoopKind::Merge, 100, &slots), Ran::Panicked);
-        let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
+        let st = s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap();
         assert_eq!((st.consecutive_panics, st.last_outcome.as_deref(), st.backoff_until), (1, Some("panic"), Some(160)));
         assert_eq!(*lock(&slots), [None; 6], "a panic clears the slot");
         assert!(!queued(&s, LoopKind::Merge, 10_000), "the panicked row is not requeued");
 
         assert_eq!(step(&s, &r, LoopKind::Deploy, 100, &slots), Ran::Done);
-        assert_eq!(s.loop_state(LoopKind::Deploy).unwrap().unwrap().last_outcome.as_deref(), Some("ok"));
+        assert_eq!(s.loop_state(LoopKind::Deploy, TRANSITIONAL).unwrap().unwrap().last_outcome.as_deref(), Some("ok"));
     }
 
     #[test]
@@ -419,31 +419,31 @@ mod tests {
         for want in [60, 120, 240, 480, 600, 600] {
             enqueue(&s, LoopKind::Merge, None, now);
             assert_eq!(step(&s, &r, LoopKind::Merge, now, &slots), Ran::Panicked);
-            let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
+            let st = s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap();
             assert_eq!(st.backoff_until, Some(now + want));
             now += want;
         }
         panics.store(false, Ordering::SeqCst);
         enqueue(&s, LoopKind::Merge, None, now);
         assert_eq!(step(&s, &r, LoopKind::Merge, now, &slots), Ran::Done);
-        let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
+        let st = s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap();
         assert_eq!((st.consecutive_panics, st.backoff_until), (0, None));
 
         panics.store(true, Ordering::SeqCst);
         enqueue(&s, LoopKind::Merge, None, now);
         step(&s, &r, LoopKind::Merge, now, &slots);
-        assert_eq!(s.loop_state(LoopKind::Merge).unwrap().unwrap().backoff_until, Some(now + 60), "the streak starts again");
+        assert_eq!(s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap().backoff_until, Some(now + 60), "the streak starts again");
     }
 
     #[test]
     fn a_backed_off_loop_takes_no_row_until_the_time_passes() {
         let (_d, _p, s) = open();
         let slots = new_slots();
-        s.record_run_end(LoopKind::Merge, 100, Recorded::Panic).unwrap();
+        s.record_run_end(LoopKind::Merge, TRANSITIONAL, 100, Recorded::Panic).unwrap();
         enqueue(&s, LoopKind::Merge, None, 100);
         let r = fake(|_, _| LoopOutcome::Ok { changed: false });
         assert_eq!(step(&s, &r, LoopKind::Merge, 159, &slots), Ran::BackedOff);
-        assert_eq!(s.loop_state(LoopKind::Merge).unwrap().unwrap().last_run_started, None);
+        assert_eq!(s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap().last_run_started, None);
         assert_eq!(step(&s, &r, LoopKind::Merge, 160, &slots), Ran::Done);
     }
 
@@ -467,7 +467,7 @@ mod tests {
         }
         assert_eq!(runs.load(Ordering::SeqCst), 20);
         assert_eq!(step(&s, &r, LoopKind::Merge, 30 * 40, &slots), Ran::Idle, "dropped after 20 tries");
-        let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
+        let st = s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap();
         assert_eq!((st.last_outcome.as_deref(), st.backoff_until, st.consecutive_panics), (Some("lock_busy"), None, 0));
     }
 
@@ -665,7 +665,7 @@ mod tests {
         enqueue(&s, LoopKind::Merge, None, 100);
         let r = fake(move |_, _| {
             let db = rusqlite::Connection::open(&path).unwrap();
-            db.execute_batch("ALTER TABLE daemon_loops RENAME TO daemon_loops_gone").unwrap();
+            db.execute_batch("ALTER TABLE daemon_unit_loops RENAME TO daemon_unit_loops_gone").unwrap();
             LoopOutcome::Ok { changed: false }
         });
         assert!(attempt(&s, &r, &inflight).is_err());
