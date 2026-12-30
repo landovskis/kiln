@@ -22,7 +22,7 @@ records and checks, and refuses to act when it cannot tell that acting is safe.
 ## Background
 
 The **software factory** is a line of agents that serves a repository: its settings, prompts and gate scripts
-are in the factory folder, `factory_dir`. It
+are in the factory folder, `factory_dir`, and the station prompts all products share in `agents_dir`. It
 takes a work item through triage, a plan, failing tests, code, review, evidence, a pull request (PR), a merge and a deploy.
 It runs as four Claude Code skills, `/factory-intake`, `/factory-implement`, `/factory-merge` and `/factory-deploy`, each
 kept going by `/loop`.
@@ -58,7 +58,8 @@ Kiln was built in phases, each one switched on separately:
   guards, with its diagrams in the folder of the same name. Status: approved, partly built.
 - `docs/superpowers/specs/2026-12-18-gui-around-the-model-design.md`: the workbench's pipeline, work item and run pages.
 - `docs/superpowers/specs/2026-12-13-cityloom-structure-design.md`: how Kiln reads today's served repository's layout.
-- `factory/cityloom/` in the Kiln repository: CityLoom's factory folder (`config.json`, `agents/`, `scripts/`).
+- `crates/kiln-runtime/factory/cityloom/` in the Kiln repository: CityLoom's factory folder (`config.json`, `scripts/`).
+- `crates/kiln-runtime/factory/agents/`: the station prompts every product shares (`agents_dir`).
 
 ## Goals
 
@@ -80,8 +81,8 @@ Kiln was built in phases, each one switched on separately:
 
 ## Non-goals
 
-- **Replacing the stations.** The prompts in the factory folder's `agents/` and the checks in its `scripts/` are one
-  served repository's own. Kiln runs them; it does not change them.
+- **Replacing the stations.** The station prompts (shared in `agents_dir`, replaced per repository in its factory
+  folder) and the checks in a factory folder's `scripts/` are input to Kiln. Kiln runs them; it does not change them.
 - **Merging on a model's word.** In Kiln, only a person's approval of a PR's current head merges it. The product owner's
   `accepted` record is advice. (The `factory-merge` skill does merge on acceptance; Kiln does not port that.)
 - **A hosted service.** Kiln runs on one machine the owner controls (launchd on a Mac is the documented setup). There is
@@ -327,7 +328,7 @@ These are the things that are hard to change:
 | Dependency | Used for |
 | --- | --- |
 | **The tracker** | Work items, their states, labels, relations and comments: the factory's source of truth. Reached through kiln-core's `Tracker` trait (see Shape). |
-| **The served repository's factory folder** (`factory_dir`) | The station prompts (`agents/`), the gate and batch scripts (`scripts/`: `gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from that folder, outside every checkout. CityLoom's is carried in `factory/cityloom/`. |
+| **The served repository's factory folder** (`factory_dir`) | Replaced station prompts (`agents/`), the gate and batch scripts (`scripts/`: `gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from that folder, outside every checkout. CityLoom's is carried in `crates/kiln-runtime/factory/cityloom/`. The shared prompts are in `agents_dir`. |
 | **The code host**, and `git` | Behind kiln-core's `CodeHost` trait: reading PRs, reviews and checks; pushing as the factory's own identity; merging as the person. |
 | **Docker** | The sandboxes stations and gates run in (containers of the toolchain image), and what serves them: the credential proxy, OPA and a shared Postgres. It is behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln-runtime/sandbox/provision.sh`. |
 | **`claude -p`** | Running each station. It reaches the provider through the proxy, which adds the API key. |

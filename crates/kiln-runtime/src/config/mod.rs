@@ -1,6 +1,7 @@
 //! Kiln's configuration: the factory's `config.json` and Kiln's own TOML.
 
 pub(crate) mod daemon;
+pub(crate) mod prompts;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -76,6 +77,9 @@ pub struct Config {
     /// The factory folder of this repository: `config.json`, the station prompts and the merge scripts. Canonical, and outside
     /// every checkout, so that nothing a branch holds can change what Kiln reads or runs.
     pub factory_dir: PathBuf,
+    /// The station prompts every repository shares; a file of the same name in `factory_dir`'s `agents/` replaces one.
+    /// Canonical, and outside every checkout. `None`: only `factory_dir`'s are read.
+    pub agents_dir: Option<PathBuf>,
     /// The repository's main checkout (the `--root`), where git's worktrees and branches are managed.
     pub main_checkout: PathBuf,
     /// `linear.states.done`.
@@ -560,6 +564,8 @@ use serde_json::Value;
 struct RawToml {
     /// The factory folder of the one repository; with a `[workspace]` each `[[products.repos]]` names its own.
     factory_dir: Option<String>,
+    /// The shared station prompts, one folder for every repository.
+    agents_dir: Option<String>,
     allowed_authors: Option<Vec<String>>,
     db_path: Option<PathBuf>,
     tracker_token_file: Option<PathBuf>,
@@ -589,6 +595,8 @@ struct RawToml {
 #[derive(Deserialize)]
 struct RawWorkspace {
     dir: Option<String>,
+    /// Only to refuse it here: `agents_dir` is top-level.
+    agents_dir: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -599,10 +607,14 @@ struct RawProduct {
     paused_projects: Vec<String>,
     #[serde(default)]
     repos: Vec<RawProductRepo>,
+    /// Only to refuse it here: `agents_dir` is top-level.
+    agents_dir: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
 struct RawProductRepo {
+    /// Only to refuse it here: `agents_dir` is top-level.
+    agents_dir: Option<toml::Value>,
     repo: Option<String>,
     site: Option<String>,
     factory_dir: Option<String>,
@@ -1636,6 +1648,10 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     };
 
     let factory_dir = raw.as_ref().and_then(|raw| factory_dir(raw, root, &mut problems));
+    if raw.as_ref().is_some_and(agents_dir_under_a_table) {
+        problems.push("agents_dir is a top-level setting, one folder for every repository: move it above the first table".to_string());
+    }
+    let agents_dir = raw.as_ref().and_then(|raw| raw.agents_dir.as_deref()).and_then(|value| checked_folder("agents_dir", value, &mut problems));
     let factory: Value = match &factory_dir {
         None => Value::Null,
         Some(dir) => {
@@ -1815,14 +1831,18 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     }
 
     // A folder inside a checkout is only known once `worktrees` has been read.
-    if let Some(dir) = &factory_dir {
+    let folders: Vec<(&str, &PathBuf)> =
+        [("factory_dir", &factory_dir), ("agents_dir", &agents_dir)].into_iter().filter_map(|(key, dir)| Some((key, dir.as_ref()?))).collect();
+    if !folders.is_empty() {
         let mut checkouts = vec![root.to_path_buf(), worktrees_dir(root, BESIDE_MAIN)];
         checkouts.extend(workspace.as_ref().map(|w: &WorkspaceConfig| w.dir.clone()));
         if !worktrees.is_empty() {
             checkouts.push(worktrees_dir(root, &worktrees));
         }
-        if checkouts.iter().any(|c| dir.starts_with(std::fs::canonicalize(c).unwrap_or_else(|_| c.clone()))) {
-            problems.push(format!("factory_dir {} is inside a checkout: a branch could change what Kiln reads and runs", dir.display()));
+        for (key, dir) in folders {
+            if checkouts.iter().any(|c| dir.starts_with(std::fs::canonicalize(c).unwrap_or_else(|_| c.clone()))) {
+                problems.push(format!("{key} {} is inside a checkout: a branch could change what Kiln reads and runs", dir.display()));
+            }
         }
     }
 
@@ -1838,6 +1858,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         rounds_accept,
         worktrees: worktrees_dir(root, &worktrees),
         factory_dir: factory_dir.unwrap_or_default(),
+        agents_dir,
         main_checkout: root.to_path_buf(),
         done_state,
         feasible_label,
@@ -1945,6 +1966,18 @@ fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option
         problems.push(format!("{key} is missing"));
         return None;
     };
+    checked_folder(&key, value, problems)
+}
+
+/// Whether `agents_dir` was written under a table, where it would otherwise be dropped unread.
+fn agents_dir_under_a_table(raw: &RawToml) -> bool {
+    raw.workspace.as_ref().is_some_and(|w| w.agents_dir.is_some())
+        || raw.products.iter().any(|p| p.agents_dir.is_some() || p.repos.iter().any(|r| r.agents_dir.is_some()))
+}
+
+/// The folder a setting names that Kiln reads or runs files from: absolute, existing and with no link in it. Canonical;
+/// `None` with the problem said.
+fn checked_folder(key: &str, value: &str, problems: &mut Vec<String>) -> Option<PathBuf> {
     if !Path::new(value).is_absolute() {
         problems.push(format!("{key} must be an absolute path"));
         return None;
@@ -1953,7 +1986,7 @@ fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option
         Ok(dir) if dir.is_dir() => {
             // A link could lead into a checkout, where a branch could change what is read or run through it.
             let before = problems.len();
-            refuse_links(&dir, problems);
+            refuse_links(&dir, key.split(' ').next().unwrap_or(key), problems);
             (problems.len() == before).then_some(dir)
         }
         _ => {
@@ -1964,15 +1997,15 @@ fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option
 }
 
 /// Says every symbolic link at or below `dir`, and what could not be looked at.
-fn refuse_links(dir: &Path, problems: &mut Vec<String>) {
+fn refuse_links(dir: &Path, key: &str, problems: &mut Vec<String>) {
     let entries = match std::fs::read_dir(dir).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>()) {
         Ok(entries) => entries,
         Err(e) => return problems.push(format!("{} cannot be read: {e}", dir.display())),
     };
     for entry in entries {
         match entry.file_type() {
-            Ok(kind) if kind.is_symlink() => problems.push(format!("{} is a link: factory_dir holds files and folders only", entry.path().display())),
-            Ok(kind) if kind.is_dir() => refuse_links(&entry.path(), problems),
+            Ok(kind) if kind.is_symlink() => problems.push(format!("{} is a link: {key} holds files and folders only", entry.path().display())),
+            Ok(kind) if kind.is_dir() => refuse_links(&entry.path(), key, problems),
             Ok(_) => {}
             Err(e) => problems.push(format!("{} cannot be read: {e}", entry.path().display())),
         }
@@ -2102,13 +2135,15 @@ mod tests {
         let other = factory_of(dir.path()).with_file_name("other");
         fs::create_dir_all(&other).unwrap();
         fs::write(other.join("config.json"), FIXTURE.replace("\"inFlight\": 5", "\"inFlight\": 2")).unwrap();
+        let shared = shared_agents(dir.path());
         let path = dir.path().join("kiln.toml");
         fs::write(
             &path,
             format!(
-                "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n[workspace]\ndir = \"{}\"\n\
+                "agents_dir = \"{}\"\nallowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n[workspace]\ndir = \"{}\"\n\
                  [[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"O/App\"\nfactory_dir = \"{}\"\n\
                  [[products.repos]]\nrepo = \"o/site\"\nfactory_dir = \"{}\"\n[[products.repos]]\nrepo = \"o/none\"\n",
+                shared.display(),
                 token.display(),
                 ws.display(),
                 factory_of(dir.path()).display(),
@@ -2116,8 +2151,10 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(load(&ws.join("o/app/main"), &path).expect("loads").caps_in_flight, 5);
-        assert_eq!(load(&ws.join("o/site/main"), &path).expect("loads").caps_in_flight, 2);
+        let (app, site) = (load(&ws.join("o/app/main"), &path).expect("loads"), load(&ws.join("o/site/main"), &path).expect("loads"));
+        assert_eq!((app.caps_in_flight, site.caps_in_flight), (5, 2));
+        let shared = Some(shared.canonicalize().unwrap());
+        assert_eq!((app.agents_dir, site.agents_dir), (shared.clone(), shared));
         let problems = load(&ws.join("o/none/main"), &path).unwrap_err().join("\n");
         assert!(problems.contains("factory_dir") && problems.contains("o/none") && problems.contains("is missing"), "{problems}");
     }
@@ -2146,6 +2183,65 @@ mod tests {
         assert!(problems.contains("agents/triage.md is a link"), "{problems}");
     }
 
+    /// The shared prompts folder beside the checkout at `root`, made.
+    fn shared_agents(root: &Path) -> PathBuf {
+        let folder = root.with_file_name("shared-agents");
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// `kiln.toml` for `root` with `agents_dir` at `folder`.
+    fn toml_with_agents(root: &Path, token: &Path, folder: &str) -> PathBuf {
+        toml_for(root, &format!("agents_dir = \"{folder}\"\n{}", good_toml(token)))
+    }
+
+    #[test]
+    fn agents_dir_is_optional_and_canonical() {
+        let (dir, token) = setup();
+        assert_eq!(load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads").agents_dir, None);
+        let shared = shared_agents(dir.path());
+        let cfg = load(dir.path(), &toml_with_agents(dir.path(), &token, shared.to_str().unwrap())).expect("loads");
+        assert_eq!(cfg.agents_dir, Some(shared.canonicalize().unwrap()));
+    }
+
+    #[test]
+    fn a_bad_agents_dir_is_refused_by_name() {
+        let (dir, token) = setup();
+        let inside = dir.path().join("agents");
+        fs::create_dir_all(&inside).unwrap();
+        for (value, why) in [
+            ("agents", "agents_dir must be an absolute path"),
+            ("/no/such/folder", "agents_dir /no/such/folder is not a folder"),
+            (inside.to_str().unwrap(), "is inside a checkout"),
+        ] {
+            let problems = refusal(dir.path(), &toml_with_agents(dir.path(), &token, value));
+            assert!(problems.contains("agents_dir") && problems.contains(why), "{value}: {problems}");
+        }
+    }
+
+    #[test]
+    fn agents_dir_under_a_table_is_refused_rather_than_ignored() {
+        let (dir, token) = setup();
+        for tail in [
+            "[workspace]\ndir = \"/srv/ws\"\nagents_dir = \"/srv/agents\"\n",
+            "[[products]]\nname = \"C\"\nteam = \"C\"\nagents_dir = \"/srv/agents\"\n",
+            "[[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"o/app\"\nagents_dir = \"/srv/agents\"\n",
+        ] {
+            let problems = refusal(Path::new("/srv/ws/o/app/main"), &toml_for(dir.path(), &ws_body(&token, tail)));
+            assert!(problems.contains("agents_dir is a top-level setting"), "{tail}: {problems}");
+        }
+    }
+
+    #[test]
+    fn a_link_inside_agents_dir_is_refused() {
+        let (dir, token) = setup();
+        let shared = shared_agents(dir.path());
+        fs::create_dir_all(shared.join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("config.json"), shared.join("sub/triage.md")).unwrap();
+        let problems = refusal(dir.path(), &toml_with_agents(dir.path(), &token, shared.to_str().unwrap()));
+        assert!(problems.contains("triage.md is a link: agents_dir holds files and folders only"), "{problems}");
+    }
+
     #[test]
     fn a_factory_dir_under_a_workspace_or_the_worktrees_folder_is_refused() {
         let (dir, token) = setup();
@@ -2154,6 +2250,8 @@ mod tests {
         fs::write(beside.join("config.json"), FIXTURE).unwrap();
         let problems = refusal(dir.path(), &toml_naming(dir.path(), &token, beside.to_str().unwrap()));
         assert!(problems.contains("is inside a checkout"), "{problems}");
+        let problems = refusal(dir.path(), &toml_with_agents(dir.path(), &token, beside.to_str().unwrap()));
+        assert!(problems.contains("agents_dir") && problems.contains("is inside a checkout"), "{problems}");
         // Under the workspace, in no repository's clone.
         let ws = dir.path().with_file_name("ws");
         fs::create_dir_all(ws.join("factory")).unwrap();

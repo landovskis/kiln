@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
+use crate::config::prompts::read_prompt;
 use crate::ideate::pass::{IdeateEnv, IdeateOpts, IdeateReport, IdeateStation, ideate_once};
-use crate::ideate::{IDEATE_AGENT_FILE, IdeateInput, IdeateRunner};
+use crate::ideate::{IDEATE_AGENT_NAME, IdeateInput, IdeateRunner};
 use crate::intake::station_host;
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
@@ -52,11 +53,9 @@ pub(crate) fn check_proposed(states: &dyn TeamStates, team: &str, state: &str) -
     }
 }
 
-/// The station's prompt, from `factory_dir`.
-pub(crate) fn read_agent_file(factory_dir: &Path) -> Result<String, String> {
-    let path = factory_dir.join(IDEATE_AGENT_FILE);
-    std::fs::read_to_string(&path)
-        .map_err(|e| format!("{} cannot be read: {e}; copy deploy/ideate.agent.example.md there from Kiln's repository", path.display()))
+/// The station's prompt.
+pub(crate) fn read_agent_file(factory_dir: &Path, agents_dir: Option<&Path>) -> Result<String, String> {
+    read_prompt(factory_dir, agents_dir, IDEATE_AGENT_NAME).map_err(|why| format!("{why}; copy deploy/ideate.agent.example.md there from Kiln's repository"))
 }
 
 /// Where a finished pass is recorded: the `Store`, or a fake in the tests.
@@ -235,7 +234,7 @@ fn ideate_pass_once(cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &m
     // A dry run reads Linear and reports: no agent file, self-check, lock, database or station.
     let (mut _lock, mut store, mut agent_file, mut runner_cfg) = (None, None, String::new(), None);
     if !opts.dry_run {
-        agent_file = read_agent_file(&cfg.factory_dir)?;
+        agent_file = read_agent_file(&cfg.factory_dir, cfg.agents_dir.as_deref())?;
         runner_cfg = Some(crate::station_config_refusal(&cfg)?);
         match crate::begin_live_pass_with(&ideate_lock_path(&cfg.db_path), &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
@@ -345,11 +344,15 @@ mod tests {
     #[test]
     fn a_missing_agent_file_refuses() {
         let dir = tempfile::tempdir().unwrap();
-        let e = read_agent_file(dir.path()).unwrap_err();
+        let e = read_agent_file(dir.path(), None).unwrap_err();
         assert!(e.contains(&dir.path().join("agents/ideate.md").display().to_string()) && e.contains("ideate.agent.example.md"), "{e}");
         std::fs::create_dir_all(dir.path().join("agents")).unwrap();
         std::fs::write(dir.path().join("agents/ideate.md"), "propose").unwrap();
-        assert_eq!(read_agent_file(dir.path()).unwrap(), "propose");
+        assert_eq!(read_agent_file(dir.path(), None).unwrap(), "propose");
+        let shared = tempfile::tempdir().unwrap();
+        std::fs::write(shared.path().join("ideate.md"), "shared").unwrap();
+        std::fs::remove_file(dir.path().join("agents/ideate.md")).unwrap();
+        assert_eq!(read_agent_file(dir.path(), Some(shared.path())).unwrap(), "shared");
     }
 
     /// Two products: `o/a` (primary) with `o/b`, and `o/c`.

@@ -87,7 +87,7 @@ A notification follows the move it tells of and never fails it.
 ## The walkthrough
 
 After the review passes and the evidence is captured, and before the work item moves to `In Review`, the implement loop runs
-the **walkthrough** station (prompt `<factory_dir>/agents/walkthrough.md`; a read-only sandbox; `[runner.stations.walkthrough]`
+the **walkthrough** station (the [station prompt](../reference/factory-config.md#station-prompts) `walkthrough.md`; a read-only sandbox; `[runner.stations.walkthrough]`
 overrides its model, memory and timeout). It reads the diff, the plan and the issue and writes: what changed, in what order to
 read it, and where the evidence is. Kiln posts it as a comment on the pull request (its first line is `walkthrough for
 <head sha>`), then records `**Factory · walkthrough** \`<head sha>\`` on the work item. The record is the gate: a work item

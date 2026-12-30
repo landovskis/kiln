@@ -558,7 +558,7 @@ fn cityloom(live: &Live, factory_files: &[(&str, &str)]) -> Option<(PathBuf, Pat
         to
     };
     let (main, workspace) = (clone("main"), clone("workspace"));
-    let checker = include_str!("../../../../factory/cityloom/scripts/check_fetch.py");
+    let checker = include_str!("../../factory/cityloom/scripts/check_fetch.py");
     let mut files = vec![("scripts/check_fetch.py", checker)];
     files.extend_from_slice(factory_files);
     let factory = live.repository("factory", &files);

@@ -3,9 +3,10 @@
 ## The factory and the served repository
 
 The **software factory** is a line of agents that serves a repository, the **served repository**. The factory's own
-settings, station prompts and gate scripts are in the **factory folder** (`factory_dir`), which is outside every checkout,
+settings and gate scripts are in the **factory folder** (`factory_dir`), and the station prompts all products share in
+`agents_dir`, where a repository's factory folder can replace any of them. Both are outside every checkout,
 so that nothing a branch holds can change what Kiln reads or runs. This repository carries CityLoom's in
-`factory/cityloom/`.
+`crates/kiln-runtime/factory/cityloom/`, and the shared prompts in `crates/kiln-runtime/factory/agents/`.
 
 The **tracker** holds the work; a **work item** is one unit of it (an issue, a ticket). The **code host** holds the
 repositories, pull requests, reviews, checks and CI runs.
