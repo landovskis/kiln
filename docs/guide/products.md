@@ -37,7 +37,7 @@ site = "https://site.example.com"
   `Repo: owner/name` naming a listed repository as the plan's first line, then the plan. The newest counting plan wins.
 - What runs for what: intake and plan once per product, in its primary clone; implement, merge and deploy once per repository
   of the product; ideate once per product. The daemon keeps a worker for each loop and product, and the wake queue, back-off,
-  in-flight slot and pass lock (`<kind>-<product>.lock`, the product's name as a file name) are for each loop and product, so
+  in-flight slot and pass lock ([`<kind>-<product>.lock`](#lock-files)) are for each loop and product, so
   one product's slow or backed-off pass leaves the others alone. Without products the root repository is the one unit. A hung
   run still restarts the whole daemon; only that product's loop is then backed off.
 - The shadow pass, in a secondary repository, places the whole team's issues without plan routing.
@@ -67,3 +67,13 @@ site = "https://site.example.com"
   repository, and need that table. Without them the table's values apply. The station prompts are not told the key: one
   that names a Sonar project, as CityLoom's `agents/merge.md` does, must be edited in that repository's factory folder.
 - The rest of `[runner]`, the sandbox settings and Sonar's `base_url` and `token_file` are one for all repositories.
+- A loop runs for a product only when at least one of the product's repositories could run it: a repository's own settings can
+  rule out a loop there. The daemon says at start-up which loops it runs for each product, and why it leaves one out. A product
+  none of whose repositories could be loaded at start-up keeps every loop, since its clones may come back.
+
+## Lock files
+
+A pass holds the file `<kind>-<product>.lock` beside the database, where `<product>` is the product's name in lowercase with
+every character other than an ASCII letter or digit replaced by `-`. The merge loop of the product `City Loom` locks
+`merge-city-loom.lock`; without products the root repository `owner/name` locks `merge-owner-name.lock`. Two products whose
+names come out the same (`City Loom` and `city-loom`) would share a lock, so the daemon refuses to start and names both.

@@ -8,7 +8,7 @@ Kiln refuses to act when it cannot tell that acting is safe. It says why on stde
 | The daemon exits 2 at once | Usage or configuration. It prints every problem found. See [Configuration](../reference/configuration.md). |
 | The daemon exits 1 | Another daemon holds the database. Run one per Docker host. |
 | The daemon exits 70 | A pass passed its deadline (`[daemon] deadline_<loop>_secs`); launchd restarts it. |
-| `the <loop> loop is not run: ...` | It is not enabled, or its settings are incomplete. |
+| `the <loop> loop (<product>) is not run: ...` | It is not enabled, or its settings are incomplete for that product. |
 | `the <loop> loop (<product>) was refused: ...` | A switch, the configuration or the host is not ready. |
 | `another pass is running` | A pass of that loop holds its lock file beside the database. |
 | A token or secret file is refused | Its mode must be 0600 (`[sandbox]` files may be 0400). `chmod 600 <file>`. |

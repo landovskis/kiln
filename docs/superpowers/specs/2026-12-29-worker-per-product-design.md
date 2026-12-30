@@ -82,8 +82,8 @@ The set of units is read at start-up, from the same configuration the daemon alr
 - A repository that a product lists belongs to that product's unit, including the one named by `--root`. The
   single "root repository" unit exists only when `kiln.toml` has no `[[products]]`.
 - The unit's key, in the queue, in the state table and in logs, is its raw name. A name is turned into a file name
-  (lowercase, every character outside letters and digits becomes `-`) only for the lock. Configuration loading refuses two
-  units whose file names come out the same. (My call.)
+  (lowercase, every character outside letters and digits becomes `-`) only for the lock. The daemon refuses to start
+  when two units' file names come out the same; only it takes these locks, so configuration loading does not check. (My call.)
 
 ### Wake-ups
 

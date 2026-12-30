@@ -4,7 +4,7 @@
 (`deploy/kiln.daemon.plist.example`). It holds a queue of wake-ups, a sweep that runs every loop on a timer (`[daemon]
 sweep_secs`, default 600) and, when `[hooks]` is set, a webhook receiver on `127.0.0.1` that turns GitHub and Linear events
 into wake-ups for the loops. It runs only the loops `kiln.toml` enables (`--dry-run` runs every configured loop, each dry,
-enabled or not). Each loop has one worker for each product (the root repository is the one unit when `kiln.toml` lists no products), and the
+enabled or not). Each loop has one worker for each product it can run for (the root repository is the one unit when `kiln.toml` lists no products), and the
 wake queue, back-off, in-flight slot and pass lock are kept for each loop and product: a slow or failing product does not hold
 up another's pass of the same loop. Without `[hooks]`, or while the tunnel is down, the sweep alone still moves work.
 Only `/hooks/github` and `/hooks/linear` answer, each checked against its secret's signature.
@@ -61,7 +61,9 @@ The log (`kiln-daemon.log` in the plist) holds lines that start `kiln-runtime da
   Said once until one is served again.
 - `the <loop> loop (<product>) ...`: a line about one product's loop, such as `... found its lock busy; its wake-up was dropped
   after N tries` or `... worker hit a store error: ...`.
-- `the <loop> loop is not run: <reason>` (at start-up): it is not enabled, or its settings are incomplete, in `kiln.toml`.
+- `running N loop(s): <product> (<loop>, ...), ...` (at start-up): the loops that run for each product, each counted once.
+- `the <loop> loop (<product>) is not run: <reason>` (at start-up): it is not enabled, or its settings are incomplete, in
+  `kiln.toml` or in every one of that product's repositories.
 - `the <loop> loop (<product>) was refused: ...`: the pass itself refused to run (a switch, the configuration or the host is not
   ready).
 - `the decisions of <product> could not be recorded: ...`: the shadow pass after a run failed; the run itself is not affected.
@@ -91,6 +93,20 @@ journal instead, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, 
 two secret files, Linear organisation, default branch, silent window, capture) are in `deploy/kiln.example.toml`, every key with
 its default. A bad key stops the daemon from starting. A missing, empty or group- or world-readable secret file stops the
 receiver only; the loops keep running on the sweep.
+
+## Upgrading
+
+From a daemon that kept one worker per loop:
+
+- The old `<kind>.lock` files and the `daemon_loops` table are left behind and no longer used; the lock files may be deleted.
+- Wake-ups queued before the upgrade are closed at the first start, and the start-up sweep queues one for every loop and
+  product in their place. A back-off in force is forgotten.
+- Passes of different products now overlap, so the sandboxes open at once and the simultaneous requests to Linear and GitHub
+  grow with the number of products. Nothing caps the passes; `[implement] heavy_limit` still bounds the heavy steps of all
+  products together.
+
+Renaming a product in `kiln.toml` makes it a new one to the daemon: at the next start its queued wake-ups are retired, its
+back-off is reset, and ideate, when enabled, is due at once, because its last pass is recorded under the old name.
 
 ## Unproven
 

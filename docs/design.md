@@ -231,8 +231,8 @@ Every loop has the same safety rails:
 
 - It refuses to run unless its section of `kiln.toml` says `enabled = true`.
 - A dry run (`--dry-run`) writes nothing, takes no lock and runs no station.
-- A lock file beside the database, `<kind>-<product>.lock` (for example `merge-cityloom.lock`; the product's name as a file
-  name), keeps two passes of the same loop for the same unit apart. A unit is a product, or the root repository when
+- A lock file beside the database, `<kind>-<product>.lock` (for example `merge-cityloom.lock`; [how the name is
+  made](guide/products.md#lock-files)), keeps two passes of the same loop for the same unit apart. A unit is a product, or the root repository when
   `kiln.toml` lists no products.
 - Every live pass writes a row to a pass table.
 

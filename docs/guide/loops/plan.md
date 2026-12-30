@@ -13,8 +13,8 @@ record but no plan, the plan loop runs the planner station in a sandbox, checks 
   state. A dry run says which labels it would remove and sends no reminder.
 - In a dry run it writes nothing, takes no lock and runs no station; it prints `would plan` for each issue a pass would
   plan.
-- A lock file `plan-<product>.lock` beside the database keeps two plan passes of a product from running at once (a unit is
-  a product, or the root repository when there are no products); it is not intake's lock, so a
+- A lock file `plan-<product>.lock` beside the database keeps two plan passes of a product from running at once
+  ([how the name is made](../products.md#lock-files)); it is not intake's lock, so a
   plan pass and an intake pass run side by side. Each live pass records a row in the database's `plan_passes` table and
   prints the `Kiln plan · last pass ...` status line. It also records a loop run (phase `plan`, in `loop_runs`) for each
   issue it planned, handed back, failed to plan or stopped on, its one task `plan` or `hand back`; a pass with no such
