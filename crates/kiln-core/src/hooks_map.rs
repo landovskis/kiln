@@ -187,9 +187,11 @@ mod tests {
     fn a_github_delivery_wakes_the_product_of_its_repository() {
         let (p, n) = (projects(), products());
         let e = Expect { product: "api", ..expect(&p, &n) };
-        let got = map_github("pull_request", PR.as_bytes(), &e);
-        assert!(!got.is_empty());
-        assert!(got.iter().all(|w| w.product == "api"), "{got:?}");
+        for (event, body) in [("pull_request", PR), ("check_suite", CHECK), ("push", PUSH_MAIN)] {
+            let got = map_github(event, body.as_bytes(), &e);
+            assert!(!got.is_empty(), "{event}");
+            assert!(got.iter().all(|w| w.product == "api"), "{event}: {got:?}");
+        }
     }
 
     #[test]
@@ -203,7 +205,9 @@ mod tests {
 
     #[test]
     fn a_linear_delivery_for_an_unknown_project_is_dropped() {
-        assert!(lin(&L_ISSUE.replace("proj-1", "proj-9")).is_empty());
+        let body = L_ISSUE.replace("proj-1", "proj-9");
+        assert_ne!(body, L_ISSUE, "the project id is in the fixture");
+        assert!(lin(&body).is_empty());
     }
 
     #[test]
@@ -332,7 +336,9 @@ mod tests {
 
     #[test]
     fn unconfigured_project_wakes_nothing() {
-        assert!(lin(&L_ISSUE.replace("proj-1", "proj-9")).is_empty());
+        let body = L_ISSUE.replace("proj-1", "proj-9");
+        assert_ne!(body, L_ISSUE, "the project id is in the fixture");
+        assert!(lin(&body).is_empty());
     }
 
     #[test]

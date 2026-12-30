@@ -8,15 +8,10 @@ use std::path::PathBuf;
 pub struct Unit {
     pub name: String,
     /// `owner/name`, in listed order.
-    #[allow(dead_code)] // Read by the tests only until the receiver routes by it (Task 5).
     pub repos: Vec<String>,
     /// Linear project ids.
-    #[allow(dead_code)] // As `repos` (Task 5).
     pub projects: Vec<String>,
 }
-
-/// A placeholder for the unit's name in the receiver, which does not know the units yet.
-pub(crate) const TRANSITIONAL: &str = "";
 
 /// The name as it appears in a lock's file name: lowercase, every character outside ASCII letters and digits a `-`.
 pub fn lock_slug(name: &str) -> String {

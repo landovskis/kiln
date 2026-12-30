@@ -231,7 +231,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use crate::daemon::units::TRANSITIONAL;
+    const UNIT: &str = "a";
     use crate::store::Store;
     use rusqlite::Connection;
 
@@ -303,7 +303,7 @@ mod tests {
     const W: Window = Window { delay: 3, cap: 30 };
 
     fn wake(kind: LoopKind, project: Option<&str>, issue: Option<&str>) -> Wake {
-        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), product: TRANSITIONAL.to_string(), reason: Reason::Linear }
+        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), product: UNIT.to_string(), reason: Reason::Linear }
     }
 
     fn open() -> (tempfile::TempDir, std::path::PathBuf, Store) {
@@ -378,15 +378,15 @@ mod tests {
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("A")), 10, W).unwrap();
         s.enqueue(wake(LoopKind::Intake, Some("p"), None), 5, W).unwrap();
         // Nothing is due before its delay has passed.
-        assert!(s.take_due(LoopKind::Implement, TRANSITIONAL, 12).unwrap().is_none());
-        let (_, first) = s.take_due(LoopKind::Implement, TRANSITIONAL, 100).unwrap().unwrap();
+        assert!(s.take_due(LoopKind::Implement, UNIT, 12).unwrap().is_none());
+        let (_, first) = s.take_due(LoopKind::Implement, UNIT, 100).unwrap().unwrap();
         assert_eq!(first.issue.as_deref(), Some("A"));
         assert_eq!(first.reason, Reason::Linear);
-        let (_, second) = s.take_due(LoopKind::Implement, TRANSITIONAL, 100).unwrap().unwrap();
+        let (_, second) = s.take_due(LoopKind::Implement, UNIT, 100).unwrap().unwrap();
         assert_eq!(second.issue.as_deref(), Some("B"));
-        assert!(s.take_due(LoopKind::Implement, TRANSITIONAL, 100).unwrap().is_none());
-        assert_eq!(s.take_due(LoopKind::Intake, TRANSITIONAL, 100).unwrap().unwrap().1.kind, LoopKind::Intake);
-        assert!(s.take_due(LoopKind::Deploy, TRANSITIONAL, 100).unwrap().is_none());
+        assert!(s.take_due(LoopKind::Implement, UNIT, 100).unwrap().is_none());
+        assert_eq!(s.take_due(LoopKind::Intake, UNIT, 100).unwrap().unwrap().1.kind, LoopKind::Intake);
+        assert!(s.take_due(LoopKind::Deploy, UNIT, 100).unwrap().is_none());
     }
 
     #[test]
@@ -400,7 +400,7 @@ mod tests {
                 let store = Store::open(&path).unwrap();
                 std::thread::spawn(move || {
                     let mut ids = Vec::new();
-                    while let Some((id, _)) = store.take_due(LoopKind::Implement, TRANSITIONAL, 100).unwrap() {
+                    while let Some((id, _)) = store.take_due(LoopKind::Implement, UNIT, 100).unwrap() {
                         ids.push(id);
                     }
                     ids
@@ -418,11 +418,11 @@ mod tests {
     fn finish_marks_done() {
         let (_d, path, s) = open();
         s.enqueue(wake(LoopKind::Merge, None, None), 10, W).unwrap();
-        let (id, _) = s.take_due(LoopKind::Merge, TRANSITIONAL, 50).unwrap().unwrap();
+        let (id, _) = s.take_due(LoopKind::Merge, UNIT, 50).unwrap().unwrap();
         s.finish(id, 60).unwrap();
         assert_eq!(count(&path, "SELECT done_at FROM wakeups"), 60);
         // A finished row is neither due again nor merged into.
-        assert!(s.take_due(LoopKind::Merge, TRANSITIONAL, 100).unwrap().is_none());
+        assert!(s.take_due(LoopKind::Merge, UNIT, 100).unwrap().is_none());
         assert!(matches!(s.enqueue(wake(LoopKind::Merge, None, None), 100, W).unwrap(), Merge::Added(_)));
     }
 
@@ -431,17 +431,17 @@ mod tests {
         let (_d, path, s) = open();
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("A")), 0, W).unwrap();
         let mut now = 10;
-        let (id, _) = s.take_due(LoopKind::Implement, TRANSITIONAL, now).unwrap().unwrap();
+        let (id, _) = s.take_due(LoopKind::Implement, UNIT, now).unwrap().unwrap();
         for n in 1..20 {
             assert!(s.requeue_busy(id, now, 30, 20).unwrap(), "attempt {n} is requeued");
             assert_eq!(count(&path, "SELECT not_before FROM wakeups"), now + 30);
-            assert!(s.take_due(LoopKind::Implement, TRANSITIONAL, now + 29).unwrap().is_none());
+            assert!(s.take_due(LoopKind::Implement, UNIT, now + 29).unwrap().is_none());
             now += 30;
-            assert_eq!(s.take_due(LoopKind::Implement, TRANSITIONAL, now).unwrap().unwrap().0, id);
+            assert_eq!(s.take_due(LoopKind::Implement, UNIT, now).unwrap().unwrap().0, id);
         }
         assert!(!s.requeue_busy(id, now, 30, 20).unwrap());
         assert_eq!(count(&path, "SELECT done_at FROM wakeups"), now);
-        assert!(s.take_due(LoopKind::Implement, TRANSITIONAL, now + 1000).unwrap().is_none());
+        assert!(s.take_due(LoopKind::Implement, UNIT, now + 1000).unwrap().is_none());
     }
 
     #[test]
@@ -449,24 +449,24 @@ mod tests {
         let (_d, path, s) = open();
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("A")), 0, W).unwrap();
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("B")), 1, W).unwrap();
-        s.take_due(LoopKind::Implement, TRANSITIONAL, 10).unwrap().unwrap();
+        s.take_due(LoopKind::Implement, UNIT, 10).unwrap().unwrap();
         assert_eq!(s.requeue_taken_at_start(20).unwrap(), 1);
         // The row runs again, and dies again: the next start-up gives up on it.
-        let (_, again) = s.take_due(LoopKind::Implement, TRANSITIONAL, 20).unwrap().unwrap();
+        let (_, again) = s.take_due(LoopKind::Implement, UNIT, 20).unwrap().unwrap();
         assert_eq!(again.issue.as_deref(), Some("A"));
         assert_eq!(s.requeue_taken_at_start(30).unwrap(), 0);
         assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups WHERE done_at = 30"), 1);
         // The untouched queued row stays queued.
-        assert_eq!(s.take_due(LoopKind::Implement, TRANSITIONAL, 40).unwrap().unwrap().1.issue.as_deref(), Some("B"));
+        assert_eq!(s.take_due(LoopKind::Implement, UNIT, 40).unwrap().unwrap().1.issue.as_deref(), Some("B"));
     }
 
     #[test]
     fn a_busy_requeued_row_is_not_mistaken_for_a_start_up_requeue() {
         let (_d, _p, s) = open();
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("A")), 0, W).unwrap();
-        let (id, _) = s.take_due(LoopKind::Implement, TRANSITIONAL, 10).unwrap().unwrap();
+        let (id, _) = s.take_due(LoopKind::Implement, UNIT, 10).unwrap().unwrap();
         s.requeue_busy(id, 10, 30, 20).unwrap();
-        s.take_due(LoopKind::Implement, TRANSITIONAL, 40).unwrap().unwrap();
+        s.take_due(LoopKind::Implement, UNIT, 40).unwrap().unwrap();
         assert_eq!(s.requeue_taken_at_start(50).unwrap(), 1);
     }
 
@@ -482,10 +482,10 @@ mod tests {
     fn purge_removes_only_old_rows() {
         let (_d, path, s) = open();
         s.enqueue(wake(LoopKind::Merge, None, None), 0, W).unwrap();
-        let (old_done, _) = s.take_due(LoopKind::Merge, TRANSITIONAL, 5).unwrap().unwrap();
+        let (old_done, _) = s.take_due(LoopKind::Merge, UNIT, 5).unwrap().unwrap();
         s.finish(old_done, 10).unwrap();
         s.enqueue(wake(LoopKind::Deploy, None, None), 0, W).unwrap();
-        let (new_done, _) = s.take_due(LoopKind::Deploy, TRANSITIONAL, 5).unwrap().unwrap();
+        let (new_done, _) = s.take_due(LoopKind::Deploy, UNIT, 5).unwrap().unwrap();
         s.finish(new_done, 100).unwrap();
         s.enqueue(wake(LoopKind::Intake, Some("p"), None), 0, W).unwrap(); // queued, never done
         s.record_delivery(Source::Github, "old", 10).unwrap();

@@ -154,7 +154,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::units::TRANSITIONAL;
+    const UNIT: &str = "a";
 
     fn open() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
@@ -165,14 +165,14 @@ mod tests {
     #[test]
     fn a_loop_that_never_ran_has_no_state() {
         let (_d, s) = open();
-        assert_eq!(s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap(), None);
+        assert_eq!(s.loop_state(LoopKind::Merge, UNIT).unwrap(), None);
     }
 
     #[test]
     fn a_run_start_creates_the_row() {
         let (_d, s) = open();
-        s.record_run_start(LoopKind::Merge, TRANSITIONAL, 100).unwrap();
-        let st = s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap();
+        s.record_run_start(LoopKind::Merge, UNIT, 100).unwrap();
+        let st = s.loop_state(LoopKind::Merge, UNIT).unwrap().unwrap();
         assert_eq!(st.last_run_started, Some(100));
         assert_eq!((st.last_run_ended, st.last_outcome, st.backoff_until), (None, None, None));
         assert_eq!((st.consecutive_panics, st.consecutive_timeouts), (0, 0));
@@ -181,12 +181,12 @@ mod tests {
     #[test]
     fn a_panic_backs_off_and_a_clean_run_clears_it() {
         let (_d, s) = open();
-        s.record_run_end(LoopKind::Deploy, TRANSITIONAL, 100, Recorded::Panic).unwrap();
-        s.record_run_end(LoopKind::Deploy, TRANSITIONAL, 200, Recorded::Panic).unwrap();
-        let st = s.loop_state(LoopKind::Deploy, TRANSITIONAL).unwrap().unwrap();
+        s.record_run_end(LoopKind::Deploy, UNIT, 100, Recorded::Panic).unwrap();
+        s.record_run_end(LoopKind::Deploy, UNIT, 200, Recorded::Panic).unwrap();
+        let st = s.loop_state(LoopKind::Deploy, UNIT).unwrap().unwrap();
         assert_eq!((st.consecutive_panics, st.backoff_until, st.last_outcome.as_deref()), (2, Some(320), Some("panic")));
-        s.record_run_end(LoopKind::Deploy, TRANSITIONAL, 400, Recorded::Errors).unwrap();
-        let st = s.loop_state(LoopKind::Deploy, TRANSITIONAL).unwrap().unwrap();
+        s.record_run_end(LoopKind::Deploy, UNIT, 400, Recorded::Errors).unwrap();
+        let st = s.loop_state(LoopKind::Deploy, UNIT).unwrap().unwrap();
         assert_eq!((st.consecutive_panics, st.consecutive_timeouts, st.backoff_until), (0, 0, None));
         assert_eq!((st.last_outcome.as_deref(), st.last_run_ended), (Some("errors"), Some(400)));
     }
@@ -195,9 +195,9 @@ mod tests {
     fn refused_and_ok_are_clean_runs() {
         let (_d, s) = open();
         for (how, name) in [(Recorded::Ok, "ok"), (Recorded::Refused, "refused")] {
-            s.record_run_end(LoopKind::Intake, TRANSITIONAL, 10, Recorded::Panic).unwrap();
-            s.record_run_end(LoopKind::Intake, TRANSITIONAL, 20, how).unwrap();
-            let st = s.loop_state(LoopKind::Intake, TRANSITIONAL).unwrap().unwrap();
+            s.record_run_end(LoopKind::Intake, UNIT, 10, Recorded::Panic).unwrap();
+            s.record_run_end(LoopKind::Intake, UNIT, 20, how).unwrap();
+            let st = s.loop_state(LoopKind::Intake, UNIT).unwrap().unwrap();
             assert_eq!((st.consecutive_panics, st.backoff_until, st.last_outcome.as_deref()), (0, None, Some(name)));
         }
     }
@@ -205,30 +205,30 @@ mod tests {
     #[test]
     fn a_busy_lock_neither_sets_nor_clears_the_back_off() {
         let (_d, s) = open();
-        s.record_run_end(LoopKind::Merge, TRANSITIONAL, 100, Recorded::Panic).unwrap();
-        s.record_run_end(LoopKind::Merge, TRANSITIONAL, 110, Recorded::LockBusy).unwrap();
-        let st = s.loop_state(LoopKind::Merge, TRANSITIONAL).unwrap().unwrap();
+        s.record_run_end(LoopKind::Merge, UNIT, 100, Recorded::Panic).unwrap();
+        s.record_run_end(LoopKind::Merge, UNIT, 110, Recorded::LockBusy).unwrap();
+        let st = s.loop_state(LoopKind::Merge, UNIT).unwrap().unwrap();
         assert_eq!((st.consecutive_panics, st.backoff_until, st.last_outcome.as_deref(), st.last_run_ended), (1, Some(160), Some("lock_busy"), Some(110)));
 
-        s.record_run_end(LoopKind::Intake, TRANSITIONAL, 100, Recorded::LockBusy).unwrap();
-        let st = s.loop_state(LoopKind::Intake, TRANSITIONAL).unwrap().unwrap();
+        s.record_run_end(LoopKind::Intake, UNIT, 100, Recorded::LockBusy).unwrap();
+        let st = s.loop_state(LoopKind::Intake, UNIT).unwrap().unwrap();
         assert_eq!((st.consecutive_panics, st.backoff_until), (0, None));
     }
 
     #[test]
     fn timeouts_count_up_and_back_off_up_to_ten_minutes() {
         let (_d, s) = open();
-        let got: Vec<u32> = (0..7).map(|i| s.bump_timeouts(LoopKind::Implement, TRANSITIONAL, 1000 + i).unwrap()).collect();
+        let got: Vec<u32> = (0..7).map(|i| s.bump_timeouts(LoopKind::Implement, UNIT, 1000 + i).unwrap()).collect();
         assert_eq!(got, [1, 2, 3, 4, 5, 6, 7]);
-        let st = s.loop_state(LoopKind::Implement, TRANSITIONAL).unwrap().unwrap();
+        let st = s.loop_state(LoopKind::Implement, UNIT).unwrap().unwrap();
         assert_eq!((st.consecutive_timeouts, st.backoff_until), (7, Some(1006 + 600)));
     }
 
     #[test]
     fn loops_keep_separate_state() {
         let (_d, s) = open();
-        s.record_run_end(LoopKind::Merge, TRANSITIONAL, 100, Recorded::Panic).unwrap();
-        assert_eq!(s.loop_state(LoopKind::Deploy, TRANSITIONAL).unwrap(), None);
+        s.record_run_end(LoopKind::Merge, UNIT, 100, Recorded::Panic).unwrap();
+        assert_eq!(s.loop_state(LoopKind::Deploy, UNIT).unwrap(), None);
     }
 
     #[test]

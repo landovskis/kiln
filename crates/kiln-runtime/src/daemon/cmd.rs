@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::config::daemon::{DaemonConfig, HooksConfig, read_secret_0600};
 use crate::daemon::receiver::{self, Accept, Receiver, Secrets};
 use crate::daemon::scheduler::{self, Clock, SystemClock};
+use crate::daemon::units::Unit;
 use crate::daemon::worker::{InFlight, Notify, Runner, Slots, new_slots, spawn_workers};
 use crate::daemon::{panic_hook, shutdown, silent, start, units, watchdog};
 use crate::loops::work::Restrict;
@@ -121,17 +122,6 @@ fn load_all(config: &Path, root: &Path, err: &mut dyn Write) -> Result<Vec<(Path
     load_each(&roots, &load, err)
 }
 
-/// Every Linear project of every repository's configuration, once, in first-seen order.
-fn union_projects(cfgs: &[Config]) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    for p in cfgs.iter().flat_map(|c| &c.projects) {
-        if !ids.contains(&p.tracker_project_id) {
-            ids.push(p.tracker_project_id.clone());
-        }
-    }
-    ids
-}
-
 /// Why the daemon is not running a loop is said once, at start-up.
 fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String> {
     let loaded = load_all(config, root, &mut std::io::stderr())?;
@@ -147,12 +137,6 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
     }
     let mode = if dry_run { Mode::DryRun } else { Mode::Live };
     let cfgs: Vec<Config> = loaded.iter().map(|(_, c)| c.clone()).collect();
-    let mut repos: Vec<String> = Vec::new();
-    for c in &cfgs {
-        if !repos.contains(&c.repo) {
-            repos.push(c.repo.clone());
-        }
-    }
     // A dry run makes no sandbox.
     let infra = if dry_run { None } else { infra_prepare(cfg, config, root) };
     let real: Arc<dyn Runner> = Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL });
@@ -163,9 +147,9 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
     let opts = AssembleOpts {
         db_path: cfg.db_path.clone(),
         kinds: eligibility.run,
-        units: units.into_iter().map(|u| u.name).collect(),
+        units: units.iter().map(|u| u.name.clone()).collect(),
         daemon,
-        hooks: hooks.map(|cfg_hooks| HooksSetup { cfg: cfg_hooks, repos, linear_projects: union_projects(&cfgs) }),
+        hooks: hooks.map(|cfg_hooks| HooksSetup { cfg: cfg_hooks, units }),
         // The loops expand the original arguments per repository themselves.
         runner: Arc::new(IdeateInterval {
             inner: Arc::new(
@@ -507,11 +491,10 @@ impl Runner for NotingRunner {
 
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// The receiver's settings beyond `[hooks]`: what it accepts comes from the project table.
+/// The receiver's settings beyond `[hooks]`: what it accepts comes from the units.
 pub struct HooksSetup {
     pub cfg: HooksConfig,
-    pub repos: Vec<String>,
-    pub linear_projects: Vec<String>,
+    pub units: Vec<Unit>,
 }
 
 /// Everything the daemon touches, so a test supplies fakes.
@@ -663,7 +646,7 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
         match read_secrets(&h.cfg) {
             Err(why) => log(&format!("the webhook receiver is not started: {why}; the loops still run on the sweep")),
             Ok(secrets) => {
-                let accept = Accept { repos: h.repos, linear_projects: h.linear_projects, window, kinds: kinds.clone() };
+                let accept = Accept { units: h.units, window, kinds: kinds.clone() };
                 // The receiver's lines already name the daemon; the log adds its own prefix.
                 let receiver_log = log.clone();
                 let rx_log: receiver::LogFn = Arc::new(move |line| receiver_log(line.strip_prefix("kiln-runtime daemon: ").unwrap_or(&line)));
@@ -835,7 +818,7 @@ mod tests {
     }
 
     fn setup(h: HooksConfig) -> Option<HooksSetup> {
-        Some(HooksSetup { cfg: h, repos: vec!["o/r".into()], linear_projects: vec!["p1".into()] })
+        Some(HooksSetup { cfg: h, units: vec![Unit { name: "a".into(), repos: vec!["o/r".into()], projects: vec!["p1".into()] }] })
     }
 
     // --- parsing
@@ -1537,14 +1520,6 @@ mod tests {
         cfg.daemon = Ok(DaemonConfig::default());
         cfg.hooks = Err(vec!["hooks.public_host is missing".into()]);
         assert_eq!(sections(&cfg).unwrap_err(), "the daemon will not start: [hooks] has problems:\n  hooks.public_host is missing");
-    }
-
-    #[test]
-    fn the_projects_of_every_repository_are_united_without_repeats_in_first_seen_order() {
-        let (a, b) = (testutil::config(vec![project("p2"), project("p1")]), testutil::config(vec![project("p1"), project("p3")]));
-        assert_eq!(union_projects(&[a.clone(), b]), ["p2", "p1", "p3"]);
-        assert_eq!(union_projects(&[a]), ["p2", "p1"]);
-        assert!(union_projects(&[]).is_empty());
     }
 
     #[test]
