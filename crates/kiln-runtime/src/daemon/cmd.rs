@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -141,7 +141,7 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
     let infra = if dry_run { None } else { infra_prepare(cfg, config, root) };
     let real: Arc<dyn Runner> = Arc::new(RealRunner { args: LoopArgs::new(config.to_path_buf(), root.to_path_buf()), mode, loops: Loops::REAL });
     let real = match &infra {
-        Some(prepare) => Arc::new(InfraFirst { inner: real, prepare: prepare.clone() }),
+        Some(prepare) => Arc::new(InfraFirst::new(real, prepare.clone())),
         None => real,
     };
     let opts = AssembleOpts {
@@ -270,12 +270,24 @@ fn makes_sandboxes(kind: LoopKind) -> bool {
 struct InfraFirst {
     inner: Arc<dyn Runner>,
     prepare: Prepare,
+    /// Held for each call of `prepare`: one worker per product runs at once, and preparing touches the host's shared
+    /// state (the worktrees folders' sweep, the database roles).
+    preparing: Mutex<()>,
+}
+
+impl InfraFirst {
+    fn new(inner: Arc<dyn Runner>, prepare: Prepare) -> Self {
+        InfraFirst { inner, prepare, preparing: Mutex::new(()) }
+    }
 }
 
 impl Runner for InfraFirst {
     fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
         if makes_sandboxes(kind)
-            && let Err(why) = (self.prepare)()
+            && let Err(why) = {
+                let _one_at_a_time = self.preparing.lock().unwrap_or_else(PoisonError::into_inner);
+                (self.prepare)()
+            }
         {
             let message = format!("the sandboxes' infrastructure is not ready, so no sandbox was made: {why}");
             eprintln!("kiln-runtime daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
@@ -932,7 +944,7 @@ mod tests {
             seen.lock().unwrap().push(format!("run {}", kind.name()));
             LoopOutcome::Ok { changed: false }
         });
-        let runner = Arc::new(InfraFirst { inner: inner.clone(), prepare: prepare.clone() });
+        let runner = Arc::new(InfraFirst::new(inner.clone(), prepare.clone()));
 
         let rig = Rig::new();
         let mut opts = rig.opts(&[LoopKind::Implement], runner.clone());
@@ -974,6 +986,29 @@ mod tests {
         opts.infra = Some(prepare);
         assemble(opts).unwrap().stop_and_join();
         assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_concurrent_runs_never_overlap_their_preparation() {
+        use std::sync::atomic::AtomicUsize;
+        let preparing = Arc::new(AtomicUsize::new(0));
+        let counter = preparing.clone();
+        let prepare: Prepare = Arc::new(move || {
+            let now = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            std::thread::sleep(Duration::from_millis(50));
+            let overlapped = counter.load(Ordering::SeqCst) != 1;
+            counter.fetch_sub(1, Ordering::SeqCst);
+            if now == 1 && !overlapped { Ok(()) } else { Err("two preparations overlapped".to_string()) }
+        });
+        let runner = InfraFirst::new(Recorder::ok(), prepare);
+        let wake = Wake { kind: LoopKind::Implement, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Manual };
+        let outcomes: Vec<LoopOutcome> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..2).map(|_| s.spawn(|| runner.run(LoopKind::Implement, &wake))).collect();
+            runs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for outcome in &outcomes {
+            assert!(matches!(outcome, LoopOutcome::Ok { .. }), "{outcome:?}");
+        }
     }
 
     #[test]
