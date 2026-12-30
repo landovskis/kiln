@@ -435,11 +435,15 @@ pub(crate) fn ideating_since(events: &[HistoryEvent], states: &FeatureStates, tr
 }
 
 /// When a person last put the item where it is, from which its limits are counted and a hand-back is this stay's:
-/// [`ideating_since`], or for an item in Spec approved or In delivery its latest move there (who may approve is [`approved`]'s
-/// to judge, and In delivery approves nothing).
+/// [`ideating_since`], or for an item in Spec approved its latest move there (who may approve is [`approved`]'s to judge), or for
+/// one in In delivery the latest move there by a trusted person or by Kiln, which puts it there once its tasks are filed. A move
+/// by anyone else releases nothing.
 pub(crate) fn counted_from(status: &str, events: &[HistoryEvent], states: &FeatureStates, trust: &Trust, kiln: &str) -> Option<i64> {
-    if status == states.spec_approved || status == states.in_delivery {
+    if status == states.spec_approved {
         latest_entry(events, status).map(|e| e.at)
+    } else if status == states.in_delivery {
+        let counts = |e: &&HistoryEvent| e.actor.id == kiln || by_trusted_person(&e.actor, trust, kiln);
+        events.iter().rev().filter(counts).find(|e| matches!(&e.change, Change::State { to, .. } if to == status)).map(|e| e.at)
     } else {
         ideating_since(events, states, trust, kiln)
     }
@@ -1282,9 +1286,16 @@ mod tests {
     #[test]
     fn the_newest_breakdown_record_counts_even_when_the_specification_is_newer() {
         let breakdown = |at, id: &str| record(at, RecordKind::Breakdown { tasks: vec![id.into()] });
-        let records = vec![breakdown(90, "CLM-8"), breakdown(50, "CLM-7"), record(95, RecordKind::Spec { draft: 2 })];
+        let records = vec![breakdown(50, "CLM-7"), breakdown(90, "CLM-8"), breakdown(60, "CLM-9"), record(95, RecordKind::Spec { draft: 2 })];
         assert_eq!(filed_tasks(&records), Some(&["CLM-8".to_string()][..]));
         assert_eq!(filed_tasks(&[request()]), None);
+    }
+
+    #[test]
+    fn a_hand_back_from_before_in_delivery_is_over_once_kiln_moved_the_item_there() {
+        let mut i = delivering(&[("CLM-7", Some("Done"))]);
+        i.records.push(record(50, RecordKind::HandedBack { station: "feature".into() }));
+        assert_eq!(step(&i), Step::Close { done: true });
     }
 
     #[test]
@@ -1293,6 +1304,11 @@ mod tests {
         let mut i = delivering(&[("CLM-7", Some("Done"))]);
         i.records.push(handed);
         assert!(matches!(step(&i), Step::HandBack(_)), "{:?}", step(&i));
+        // Only a trusted person releases it.
+        for (at, actor) in [(115, Actor { id: "u-eve".into(), kind: ActorKind::Person }), (116, Actor { id: ADA.into(), kind: ActorKind::App })] {
+            i.history.as_mut().unwrap().push(moved(at, actor, Some("Handed Back"), "In delivery"));
+            assert!(matches!(step(&i), Step::HandBack(_)), "{:?}", step(&i));
+        }
         i.history.as_mut().unwrap().push(moved(120, person(ADA), Some("Handed Back"), "In delivery"));
         assert_eq!(step(&i), Step::Close { done: true });
     }

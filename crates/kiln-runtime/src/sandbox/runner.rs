@@ -517,7 +517,8 @@ pub(crate) fn budget_hand_back(why: &str, what: &str) -> Option<String> {
 }
 
 /// How the reason of a station refused because the tokens its work item has spent cannot be read begins. It also begins
-/// `REFUSED budget`, but the work item is not handed back: nothing says it is over, and the next pass reads again.
+/// `REFUSED budget`, but [`budget_hand_back`] does not take it: nothing says the work item is over its cap, and the next pass reads
+/// again. The feature loop counts it as a failed step like any other, so an item is handed back after three in a row.
 const BUDGET_UNREADABLE: &str = "REFUSED budget unreadable: ";
 
 /// Holds a work item to `[budget] max_tokens_per_work_item`: its station is refused when the work item has spent the cap, or when

@@ -292,9 +292,10 @@ fn count_failure(cx: &Cx, before: Option<FailedSteps>, why: &str, report: &mut F
     }
 }
 
-/// Hands back an item whose steps failed too often; answers whether that was done.
+/// Hands back an item whose steps failed too often; answers whether that was done. A person moves it back to the status it was in:
+/// nothing was wrong with what it holds, and a move to Ideating would open an approved specification again.
 fn give_up(cx: &Cx, failed: &FailedSteps, report: &mut FeatureReport) -> bool {
-    match hand_back(cx, &text::failed_too_often(failed.count, &failed.cause), report) {
+    match hand_back_until(cx, cx.status, &text::failed_too_often(failed.count, &failed.cause), report) {
         Ok(line) => {
             report.lines.push(format!("{}: {line}", cx.id));
             forget_failures(cx.env, cx.id, report);
@@ -902,9 +903,12 @@ fn move_to_person(cx: &Cx, to: &str, gate: Gate, report: &mut FeatureReport) -> 
 /// Stage 1's hand-back: the record (once since the last release), the move to Handed Back, the notification. A reason too long
 /// for a record is cut, never left unposted; what releases the item is said after it, uncut.
 fn hand_back(cx: &Cx, why: &str, report: &mut FeatureReport) -> Result<String, String> {
+    hand_back_until(cx, &cx.states.ideating, why, report)
+}
+
+/// [`hand_back`], released by a person's move to `to`.
+fn hand_back_until(cx: &Cx, to: &str, why: &str, report: &mut FeatureReport) -> Result<String, String> {
     let (env, id, since) = (cx.env, cx.id, cx.since);
-    // Its specification is approved and its tasks are filed: Ideating would open the specification again.
-    let to = if cx.status == cx.states.in_delivery { &cx.states.in_delivery } else { &cx.states.ideating };
     let release = format!("\n\nWhen that is done, move this item to {to}.\n");
     let room = cx.cfg.max_record_chars.saturating_sub(release.chars().count());
     let body = redact(&with_cut_note(cx, &handed_back(HAND_BACK_STATION, why), room), env.secrets);
@@ -3209,6 +3213,7 @@ mod tests {
     /// Runs 50 passes, one step each, over CLM-1, whose every step fails, and CLM-2, a new request: CLM-1 is handed back
     /// once, after three passes, with `cause`, and CLM-2 gets its turn.
     fn fifty_passes_over(mut rig: Rig, w: &World, cause: &str) -> Rig {
+        let was_in = w.status("CLM-1");
         rig.cfg = config(FeatureConfig { max_per_pass: 1, ..feature_cfg() });
         w.add("CLM-2", "Another request.", Some(person(ADA)));
         let handed = |w: &World| w.bodies("CLM-1").iter().filter(|b| b.starts_with("**Factory \u{b7} handed back** (feature)")).count();
@@ -3221,7 +3226,7 @@ mod tests {
         assert_eq!(w.status("CLM-1"), "Handed Back");
         let why = w.bodies("CLM-1").pop().unwrap();
         assert!(why.contains("3 steps in a row") && why.contains(cause), "{why}");
-        assert!(why.trim_end().ends_with("move this item to Ideating."), "{why}");
+        assert!(why.trim_end().ends_with(&format!("move this item to {was_in}.")), "{why}");
         assert!(w.bodies("CLM-2").iter().any(|b| b.starts_with("**Factory \u{b7} request**")), "the other request had its turn");
         assert!(rig.failures.items.borrow().get("CLM-1").is_none(), "the count ends with the hand-back");
         rig
@@ -3246,8 +3251,19 @@ mod tests {
         let w = broken_down(&rig, &["Map"]);
         // The next work item's id once CLM-2 is there.
         *w.unreadable.borrow_mut() = "CLM-102".into();
-        fifty_passes_over(rig, &w, "its task CLM-102 could not be read");
+        let rig = fifty_passes_over(rig, &w, "its task CLM-102 could not be read");
         assert_eq!(w.take_writes().iter().filter(|l| l.starts_with("create ")).count(), 1, "the task is filed once");
+        // The person moves it where the record says, which approves the specification again and starts the count again.
+        let rig = Rig { cfg: config(feature_cfg()), ..rig };
+        w.move_by("CLM-1", person(ADA), "Spec approved");
+        for _ in 0..2 {
+            rig.pass(&w);
+            assert_eq!(w.status("CLM-1"), "Spec approved");
+        }
+        w.unreadable.borrow_mut().clear();
+        rig.pass(&w);
+        assert_eq!(w.status("CLM-1"), "In delivery", "it goes on with the breakdown it had");
+        assert!(!w.take_writes().iter().any(|l| l.starts_with("create ")), "and files nothing twice");
     }
 
     #[test]
