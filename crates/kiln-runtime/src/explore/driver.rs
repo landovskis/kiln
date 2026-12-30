@@ -28,7 +28,7 @@ fn text<'a>(object: &'a serde_json::Map<String, Value>, key: &str) -> Result<&'a
 }
 
 /// A path of the app: starts with one `/`, so neither `//host` nor `https://host` nor `file:` can be meant.
-fn app_path(path: &str) -> bool {
+pub(crate) fn app_path(path: &str) -> bool {
     path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
 }
 

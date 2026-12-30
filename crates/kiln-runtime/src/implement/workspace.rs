@@ -111,7 +111,7 @@ fn setup_commands(flow: Flow) -> Vec<(&'static str, &'static [&'static str], &'s
 
 /// Whether something listens on `port`. Only `lsof` exiting 1 with nothing printed means free and only exit 0 with a
 /// listing means taken; a missing program, a timeout, any other exit status, or exit 0 with no listing is "cannot tell".
-fn listening(shell: &dyn Shell, port: u16) -> Result<bool, String> {
+pub(crate) fn listening(shell: &dyn Shell, port: u16) -> Result<bool, String> {
     let mut cmd = Cmd::new("lsof", &["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN"], PROBE_TIMEOUT);
     cmd.env_only = Some(std::env::vars().filter(|(name, _)| name == "PATH").collect());
     let out = shell.run(&cmd);

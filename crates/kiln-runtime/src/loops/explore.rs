@@ -1,14 +1,20 @@
 //! The exploratory loop as a plain function, which the daemon calls. It runs once per product, in the clone of the product's
 //! primary repository, as the feature loop does.
 
+use std::cell::RefCell;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kiln_core::trust::Trust;
 use kiln_core::wake::LoopKind;
 
 use crate::config::{Config, ExploreConfig};
+use crate::explore::crawl::{Crawler, SandboxCrawler};
 use crate::explore::linear_env::LinearEnv;
 use crate::explore::pass::{PassOpts, PassOutcome};
+use crate::gates::warm_image::MainWarm;
+use crate::implement::evidence_app::SandboxRunner;
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::shared::shell::RealShell;
@@ -73,10 +79,10 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     // A dry run opens no database and takes no lock: it leaves nothing behind.
-    let mut _lock = None;
+    let (mut _lock, mut store) = (None, None);
     if !dry_run {
         match crate::begin_live_pass_with(&crate::daemon::start::loop_lock_path(LoopKind::Explore, &cfg.db_path, cfg.unit()), &cfg.db_path, out)? {
-            Some((l, _)) => _lock = Some(l),
+            Some((l, st)) => (_lock, store) = (Some(l), Some(RefCell::new(st))),
             None => return Ok(LoopOutcome::LockBusy),
         }
         crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
@@ -88,6 +94,44 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
         return Err("the run and bug labels are not configured".to_string());
     };
     let shell = RealShell { interrupted: crate::sandbox::interrupted };
+
+    // Only a live pass makes sandboxes: a dry run needs no `[sandbox]` and touches no container.
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
+    let mut backends = None;
+    let warm = store.as_ref().map(|_| MainWarm::from_config(cfg)).transpose()?;
+    let (mut sandbox_runner, mut scratch, mut secrets) = (None, None, Vec::new());
+    if let Some(warm) = &warm {
+        secrets.push(SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?.expose().to_string());
+        let implement = cfg.implement().map_err(|problems| problems.join("; "))?;
+        let gate_sandbox =
+            implement.gate_sandbox.as_ref().ok_or("[implement.gate_sandbox] is required while [explore] is enabled: the crawl runs in the app sandbox")?;
+        let dir = implement.scratch_dir.join("explore");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{} cannot be made private: {e}", dir.display()))?;
+        scratch = Some(dir);
+        let (docker, stale) = &*backends.insert(crate::sandbox::backends(cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
+        // The crawl runs a sandbox: an interrupt must end it and remove it.
+        crate::sandbox::install_signal_handlers();
+        sandbox_runner = Some((SandboxRunner { sandbox: docker, infra: stale, cfg: gate_sandbox, warm, now: &now }, gate_sandbox.app_timeout_min));
+    }
+    let port_of = |run: &str| -> Result<u16, String> {
+        let store = store.as_ref().ok_or("no store")?;
+        store.borrow_mut().port_for(run, 20000, &|port| crate::implement::workspace::listening(&shell, port)).map_err(|e| e.to_string())
+    };
+    let crawler = match (&sandbox_runner, &scratch) {
+        (Some((runner, app_timeout_min)), Some(scratch)) => Some(SandboxCrawler {
+            runner,
+            port_of: &port_of,
+            root: &args.root,
+            factory: &cfg.factory_dir,
+            base: format!("origin/{}", cfg.github_base),
+            scratch,
+            timeout: Duration::from_secs(u64::from(*app_timeout_min).min(u64::from(explore.crawl_minutes)) * 60),
+            restricted_uid: cfg.runner().map_err(|p| p.join("; "))?.restricted_uid,
+            secrets: &secrets,
+        }),
+        _ => None,
+    };
     let mut env = LinearEnv {
         tracker: &linear,
         shell: &shell,
@@ -100,6 +144,8 @@ fn explore_once(args: &LoopArgs, cfg: &Config, dry_run: bool, out: &mut dyn Writ
         owner_email: owner.as_deref(),
         known_items_max: explore.known_items_max,
         max_failed_runs: explore.max_failed_runs,
+        crawler: crawler.as_ref().map(|c| c as &dyn Crawler),
+        interrupted: &crate::sandbox::interrupted,
     };
     let outcome = crate::explore::pass::run(&mut env, &explore, PassOpts { dry_run });
     let (text, answer) = render(&outcome);

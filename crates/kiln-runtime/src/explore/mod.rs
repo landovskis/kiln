@@ -8,6 +8,7 @@
 pub mod rules;
 
 // Nothing outside its tests calls these until the pass is built on them (the last task of the stage removes the allowance).
+pub mod crawl;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod driver;
 pub mod linear_env;

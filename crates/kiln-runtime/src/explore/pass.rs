@@ -26,6 +26,15 @@ impl RunView {
     }
 }
 
+/// Why a crawl gave nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrawlFailure {
+    /// The crawl failed: the run ends `crawl failed`.
+    Failed(String),
+    /// Kiln was stopped while it ran: nothing is written, and the next pass crawls again.
+    Interrupted,
+}
+
 /// What a pass reads and writes. The real one is Linear and git; the tests' is a fake.
 pub trait ExploreEnv {
     /// Seconds since the Unix epoch.
@@ -41,6 +50,8 @@ pub trait ExploreEnv {
     fn post(&mut self, run: &str, body: &str) -> Result<(), String>;
     /// Comments on the run item, mentioning the owner.
     fn pause(&mut self, run: &str, text: &str) -> Result<(), String>;
+    /// Crawls the run's app on the sha it started on; the text of the `crawl` record.
+    fn crawl(&mut self, run: &str, sha: &str) -> Result<String, CrawlFailure>;
     /// Whether the author of a comment is in `allowed_authors` (which holds Kiln's own user, the loop refuses to run otherwise).
     fn trusted(&self, author: &str) -> bool;
 }
@@ -171,7 +182,26 @@ fn step(env: &mut dyn ExploreEnv, cfg: &ExploreConfig, opts: PassOpts, run: &Run
             Err(e) => return PassOutcome::Failed(format!("main could not be read: {e}")),
         },
         RunStep::Finish(reason) => text::run_finished(reason, stats_of(&run.records)),
-        RunStep::NeedCrawl | RunStep::NeedExplore | RunStep::NeedReplay | RunStep::NeedDedupe | RunStep::File => {
+        RunStep::NeedCrawl => {
+            let Some(sha) = run.records.iter().find_map(|k| if let RecordKind::RunStarted { sha } = k { Some(sha.clone()) } else { None }) else {
+                return PassOutcome::Failed(format!("{id} has no started record to take the build from"));
+            };
+            if opts.dry_run {
+                return PassOutcome::Would(format!("crawl the app at {sha} for {id}"));
+            }
+            match env.crawl(&id, &sha) {
+                Ok(record) => record,
+                Err(CrawlFailure::Interrupted) => return PassOutcome::Failed(format!("the crawl of {id} was interrupted; the next pass crawls again")),
+                Err(CrawlFailure::Failed(why)) => {
+                    // The run ends here, and counts toward the pause.
+                    return match env.post(&id, &text::run_finished(StopReason::CrawlFailed, stats_of(&run.records))) {
+                        Ok(()) => PassOutcome::Stepped(id, RunStep::Finish(StopReason::CrawlFailed)),
+                        Err(e) => PassOutcome::Failed(format!("the crawl failed ({why}) and its finish could not be posted on {id}: {e}")),
+                    };
+                }
+            }
+        }
+        RunStep::NeedExplore | RunStep::NeedReplay | RunStep::NeedDedupe | RunStep::File => {
             return PassOutcome::NotBuiltYet(id, next);
         }
     };
@@ -198,7 +228,6 @@ mod tests {
     const NOW: i64 = 1_798_588_800; // 2026-12-30 00:00:00 UTC
     const DAY: i64 = 86_400;
 
-    #[derive(Default)]
     struct Fake {
         runs: Vec<RunView>,
         runs_error: bool,
@@ -207,6 +236,7 @@ mod tests {
         sha_error: bool,
         fail_post: bool,
         fail_create: bool,
+        crawl: Result<String, CrawlFailure>,
         fail_pause: bool,
         /// Everything written, in order.
         writes: Vec<String>,
@@ -246,8 +276,29 @@ mod tests {
             self.writes.push(format!("pause {run} {}", text.lines().next().unwrap_or_default()));
             Ok(())
         }
+        fn crawl(&mut self, run: &str, sha: &str) -> Result<String, CrawlFailure> {
+            self.writes.push(format!("crawl {run} {sha}"));
+            self.crawl.clone()
+        }
         fn trusted(&self, author: &str) -> bool {
             author == "u-ada"
+        }
+    }
+
+    impl Default for Fake {
+        fn default() -> Self {
+            Fake {
+                runs: vec![],
+                runs_error: false,
+                known: vec![],
+                known_error: false,
+                sha_error: false,
+                fail_post: false,
+                fail_create: false,
+                crawl: Ok("**Factory \u{b7} crawl**\n\nseen".into()),
+                fail_pause: false,
+                writes: vec![],
+            }
         }
     }
 
@@ -397,10 +448,49 @@ mod tests {
     }
 
     #[test]
-    fn an_open_run_takes_the_step_after_its_records_and_a_step_not_built_writes_nothing() {
+    fn a_step_not_built_yet_writes_nothing() {
+        let records = vec![RecordKind::RunStarted { sha: "abc".into() }, RecordKind::Crawl];
+        let mut fake = Fake { runs: vec![open_run("CLM-7", 600, records)], ..Fake::default() };
+        assert_eq!(go(&mut fake), PassOutcome::NotBuiltYet("CLM-7".into(), RunStep::NeedExplore));
+        assert!(fake.writes.is_empty());
+    }
+
+    #[test]
+    fn a_crawl_is_posted_as_the_crawl_record_after_the_crawl_and_a_pass_killed_after_it_goes_on_to_explore() {
         let started = vec![RecordKind::RunStarted { sha: "abc".into() }];
         let mut fake = Fake { runs: vec![open_run("CLM-7", 600, started)], ..Fake::default() };
-        assert_eq!(go(&mut fake), PassOutcome::NotBuiltYet("CLM-7".into(), RunStep::NeedCrawl));
+        assert_eq!(go(&mut fake), PassOutcome::Stepped("CLM-7".into(), RunStep::NeedCrawl));
+        assert_eq!(fake.writes, ["crawl CLM-7 abc", "post CLM-7 **Factory \u{b7} crawl**"]);
+        let mut resumed = Fake { runs: vec![open_run("CLM-7", 700, vec![RecordKind::RunStarted { sha: "abc".into() }, RecordKind::Crawl])], ..Fake::default() };
+        assert_eq!(go(&mut resumed), PassOutcome::NotBuiltYet("CLM-7".into(), RunStep::NeedExplore));
+        assert!(resumed.writes.is_empty(), "no second crawl");
+    }
+
+    #[test]
+    fn a_failed_crawl_ends_the_run_crawl_failed_and_counts_toward_the_pause() {
+        let started = vec![RecordKind::RunStarted { sha: "abc".into() }];
+        let mut fake = Fake { runs: vec![open_run("CLM-7", 600, started)], crawl: Err(CrawlFailure::Failed("exit 1".into())), ..Fake::default() };
+        assert_eq!(go(&mut fake), PassOutcome::Stepped("CLM-7".into(), RunStep::Finish(StopReason::CrawlFailed)));
+        assert_eq!(fake.writes, ["crawl CLM-7 abc", "post CLM-7 **Factory \u{b7} run finished** crawl failed"]);
+        // Three of them in a row pause the loop.
+        let mut runs = vec![finished_run("CLM-7", 3 * DAY, StopReason::CrawlFailed)];
+        runs.extend(three_failed().into_iter().skip(1));
+        assert!(matches!(go(&mut Fake { runs, ..Fake::default() }), PassOutcome::Paused { failed: 3, .. }));
+    }
+
+    #[test]
+    fn a_crawl_interrupted_by_a_stop_writes_nothing_and_does_not_count() {
+        let started = vec![RecordKind::RunStarted { sha: "abc".into() }];
+        let mut fake = Fake { runs: vec![open_run("CLM-7", 600, started)], crawl: Err(CrawlFailure::Interrupted), ..Fake::default() };
+        assert!(matches!(go(&mut fake), PassOutcome::Failed(m) if m.contains("interrupted")));
+        assert_eq!(fake.writes, ["crawl CLM-7 abc"]);
+    }
+
+    #[test]
+    fn a_dry_run_does_not_crawl() {
+        let started = vec![RecordKind::RunStarted { sha: "abc".into() }];
+        let mut fake = Fake { runs: vec![open_run("CLM-7", 600, started)], ..Fake::default() };
+        assert!(matches!(run(&mut fake, &settings(true), PassOpts { dry_run: true }), PassOutcome::Would(m) if m.contains("crawl")));
         assert!(fake.writes.is_empty());
     }
 

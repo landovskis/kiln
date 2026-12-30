@@ -7,7 +7,8 @@ use kiln_core::record::{RecordKind, parse_record};
 use kiln_core::tracker::{Notifier, ProposalWriter, TeamFactsLister, TeamLister, WorkItemReader, WorkItemWriter};
 use kiln_core::trust::Trust;
 
-use crate::explore::pass::{ExploreEnv, RunView};
+use crate::explore::crawl::{CrawlError, Crawler};
+use crate::explore::pass::{CrawlFailure, ExploreEnv, RunView};
 use crate::explore::rules::{Known, reason_of};
 use crate::shared::shell::{Cmd, Shell};
 use std::time::Duration;
@@ -34,6 +35,10 @@ pub struct LinearEnv<'a> {
     pub owner_email: Option<&'a str>,
     pub known_items_max: u32,
     pub max_failed_runs: u32,
+    /// Crawls the app; `None` in a dry run, which never reaches the crawl.
+    pub crawler: Option<&'a dyn Crawler>,
+    /// Whether Kiln was stopped.
+    pub interrupted: &'a dyn Fn() -> bool,
 }
 
 fn tracker_error(e: impl std::fmt::Display) -> String {
@@ -131,6 +136,17 @@ impl ExploreEnv for LinearEnv<'_> {
         match self.owner_email {
             Some(email) => self.tracker.mention(run, email, text).map_err(tracker_error),
             None => self.tracker.post_comment(run, text).map_err(tracker_error),
+        }
+    }
+
+    fn crawl(&mut self, run: &str, sha: &str) -> Result<String, CrawlFailure> {
+        let Some(crawler) = self.crawler else {
+            return Err(CrawlFailure::Failed("this pass has no sandbox to crawl in".to_string()));
+        };
+        match crawler.crawl(run, sha) {
+            Ok(map) => Ok(crate::explore::text::crawl_record(&map)),
+            Err(_) if (self.interrupted)() => Err(CrawlFailure::Interrupted),
+            Err(CrawlError::Failed(why) | CrawlError::Unreadable(why)) => Err(CrawlFailure::Failed(why)),
         }
     }
 
@@ -235,6 +251,8 @@ mod tests {
             owner_email: owner,
             known_items_max: max,
             max_failed_runs: 3,
+            crawler: None,
+            interrupted: &|| false,
         }
     }
 
