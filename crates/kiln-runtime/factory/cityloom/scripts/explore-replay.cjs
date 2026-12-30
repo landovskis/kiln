@@ -26,6 +26,8 @@ function readCandidate(text) {
     if (parsed.error) return { error: `a step is refused: ${parsed.error}` };
     steps.push(parsed);
   }
+  // Every observation is of a page: steps that never open one would be checked on a blank page, where an element is always missing.
+  if (!steps.some((s) => s.action === 'goto')) return { error: 'the candidate never opens a page' };
   const o = c.observation;
   if (o === null || typeof o !== 'object' || !KINDS.includes(o.kind)) return { error: 'the candidate has no observation' };
   return { language: c.language, steps, observation: o };

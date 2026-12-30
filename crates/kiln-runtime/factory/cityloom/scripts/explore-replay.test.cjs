@@ -21,6 +21,7 @@ test('a step outside the vocabulary, an address, no steps, too many, a bad langu
     { ...good, steps: [{ action: 'eval', code: '1' }] },
     { ...good, steps: [{ action: 'goto', path: 'https://example.com/' }] },
     { ...good, steps: [] },
+    { ...good, steps: [{ action: 'console' }], observation: { kind: 'missing_element', selector: 'h1' } },
     { ...good, steps: Array(31).fill({ action: 'console' }) },
     { ...good, language: 'de' },
     { ...good, observation: { kind: 'vibes' } },

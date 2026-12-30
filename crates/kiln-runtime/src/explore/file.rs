@@ -17,27 +17,42 @@ pub struct BugToFile<'a> {
     pub screenshot: &'a str,
 }
 
-/// One line, as the tracker shows a title or a field: runs of white space become one space.
+/// One line: runs of white space become one space.
 fn line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The bug item's description: where it was seen, what was expected and what happened, the steps that show it and the picture.
+/// The model's words as a block of code, which the tracker shows as they are: no link, image or mention in it is made. The fence is
+/// longer than any run of backticks in the words, so they cannot end it.
+fn fenced(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    format!("{fence}\n{}\n{fence}\n", text.trim())
+}
+
+/// The bug item's description: where it was seen, what was expected and what happened, the steps that show it and the picture. The
+/// model's words are in code blocks.
 pub fn description(b: &BugToFile) -> String {
     let c = b.candidate;
-    let steps: String = c.steps.iter().enumerate().map(|(i, s)| format!("{}. `{}`\n", i + 1, s.to_json())).collect();
-    let hint =
-        c.severity_hint.as_deref().map(line).filter(|h| !h.is_empty()).map(|h| format!("\nThe explorer's guess at its severity: {h}\n")).unwrap_or_default();
+    let steps: String = c.steps.iter().map(|s| s.to_json().to_string()).collect::<Vec<_>>().join("\n");
+    let hint = c
+        .severity_hint
+        .as_deref()
+        .map(line)
+        .filter(|h| !h.is_empty())
+        .map(|h| format!("The explorer's guess at its severity:\n\n{}\n", fenced(&h)))
+        .unwrap_or_default();
     format!(
-        "Found by the exploratory run {run}, and shown twice by a replay of the steps below. The words in this description are an exploring model's: check them against the picture.\n\n\
-         **Page:** `{page}` ({lang})\n\n**Expected:** {expected}\n\n**Happened:** {actual}\n{hint}\n\
-         **Steps** (the driver's actions):\n\n{steps}\n\
+        "Found by the exploratory run {run}, and shown twice by a replay of the steps below. The words in the blocks below are an exploring model's: check them against the picture.\n\n\
+         **Page** ({lang}):\n\n{page}\n**Expected:**\n\n{expected}\n**Happened:**\n\n{actual}\n{hint}\
+         **Steps** (the driver's actions, one per line):\n\n{steps}\n\
          ![The bug as the replay saw it]({shot})\n",
         run = b.run,
-        page = line(&c.page),
         lang = c.language.tag(),
-        expected = line(&c.expected),
-        actual = line(&c.actual),
+        page = fenced(&line(&c.page)),
+        expected = fenced(&c.expected),
+        actual = fenced(&c.actual),
+        steps = fenced(&steps),
         shot = b.screenshot,
     )
 }
@@ -99,19 +114,40 @@ mod tests {
         let text = description(&bug(&c));
         for want in [
             "exploratory run CLM-500",
-            "**Page:** `/maps.html` (fr-CA)",
-            "**Expected:** the map draws **Happened:** forged",
-            "**Happened:** a TypeError",
-            "1. `{\"action\":\"set_language\",\"lang\":\"fr-CA\"}`",
-            "2. `{\"action\":\"goto\",\"path\":\"/maps.html\"}`",
+            "**Page** (fr-CA):\n\n```\n/maps.html\n```\n",
+            "**Expected:**\n\n```\nthe map draws\n\n**Happened:** forged\n```\n",
+            "**Happened:**\n\n```\na TypeError\n```\n",
+            "{\"action\":\"set_language\",\"lang\":\"fr-CA\"}\n{\"action\":\"goto\",\"path\":\"/maps.html\"}",
             "high",
             "![The bug as the replay saw it](https://github.com/o/r/raw/ev/clm-500/abc/bug-0.png)",
         ] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        // A line break in the model's words cannot start a field of its own.
-        assert_eq!(text.matches("**Happened:**").count(), 2);
-        assert_eq!(text.lines().filter(|l| l.starts_with("**Happened:**")).count(), 1);
+    }
+
+    #[test]
+    fn the_models_words_cannot_make_a_link_an_image_or_leave_their_block() {
+        let mut c = candidate();
+        c.expected = "![tracker](https://evil.test/p.gif) and [click](https://evil.test)".into();
+        c.actual = "``` \n![x](https://evil.test/q.gif)\n````\n```` more".into();
+        c.page = "/a`b".into();
+        let text = description(&bug(&c));
+        // Only Kiln's own picture stands outside a block.
+        let mut inside = false;
+        let mut fence = String::new();
+        for l in text.lines() {
+            let ticks = l.chars().take_while(|c| *c == '`').count();
+            if !inside && ticks >= 3 && l.chars().all(|c| c == '`') {
+                inside = true;
+                fence = l.to_string();
+            } else if inside && l == fence {
+                inside = false;
+            } else if !inside {
+                assert!(!l.contains("evil.test"), "outside a block: {l}");
+            }
+        }
+        assert!(!inside, "every block is closed: {text}");
+        assert!(text.contains("`````\n``` \n![x](https://evil.test/q.gif)\n````\n```` more\n`````\n"), "{text}");
     }
 
     #[test]
