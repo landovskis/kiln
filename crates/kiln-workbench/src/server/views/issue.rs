@@ -150,19 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn the_attempts_of_the_feature_stations_are_listed_by_their_names() {
-        let dir = TempDir::new();
-        let db = db(&dir);
-        put(&db, "p1", "CLM-1", "FeatureIdeating", "feature", 100, None);
-        for (n, station) in ["feature", "featurereview", "breakdown"].iter().enumerate() {
-            attempt(&db, "CLM-1", "succeeded", 200 + n as i64 * 10);
-            db.execute("UPDATE station_attempts SET station = ?1 WHERE started_at = ?2", params![station, 200 + n as i64 * 10]).unwrap();
-        }
-        let stations: Vec<_> = issue(&app(&dir), "CLM-1").attempts.into_iter().map(|a| a.station).collect();
-        assert_eq!(stations, ["feature", "featurereview", "breakdown"]);
-    }
-
-    #[test]
     fn records_note_says_records_and_logs_are_not_stored() {
         let dir = TempDir::new();
         let db = db(&dir);

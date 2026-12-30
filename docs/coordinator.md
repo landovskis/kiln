@@ -432,7 +432,8 @@ use: a wrong or ambiguous email shows as a notification failure in the pass's er
 A notification follows the move it tells of and never fails it.
 
 - **Without `[notify]`, nobody is told and nothing changes.** With it, a plan or pull request gate that has no person (no
-  `owner` and no key of its own) hands the work item back with the reason `no person configured`. Unknown keys are
+  `owner` and no key of its own) hands the work item back with the reason `no person configured`, naming the status to move it
+  back to once there is one. The person is mentioned even when the work item could not be assigned to them. Unknown keys are
   refused, and a `[notify]` with a problem refuses the loops that notify.
 - **Reminders.** A work item that has waited `escalate_after_hours` (default 4) in one of these states is mentioned
   again with `**Factory · reminder** (<state>)`, then once each period after the last one, at most `escalate_max_reminders`
@@ -537,7 +538,8 @@ specification, breaks it into tasks in the intake state, and closes the request 
 - **Set-up.** Create the five statuses and `Handed Back` in the team, name them in the factory's `config.json`, and set
   `[feature] enabled = true` in `kiln.toml` (`deploy/kiln.example.toml` lists the other keys and their defaults). The loop
   runs stations, so it needs `[runner]` and `[sandbox]`, and the prompts `feature.md`, `feature-review.md` and `breakdown.md`
-  in `<factory_dir>/agents/`. A pass is refused, saying why, when a status is not configured or the team lacks it.
+  in `<factory_dir>/agents/`. A pass is refused, saying why, when a status is not configured or the team lacks it, or lacks
+  `Canceled`, in which the loop closes a request none of whose tasks was done.
 - **The dedicated Kiln user is a requirement here too.** Answers, change requests, approvals and releases count only from a
   person in `allowed_authors` who is not Kiln's own user (the owner of the Linear key). With a person's own key, that
   person's answers and moves are taken for Kiln's and ignored.
@@ -561,14 +563,21 @@ specification, breaks it into tasks in the intake state, and closes the request 
   (a station's answer that cannot be used, a tracker error, a task that cannot be read). A stop of Claude's or of Kiln's own is
   no failure. The count is kept in Kiln's database (`feature_failures`), survives a restart, and starts again after a step that
   succeeds or a person's release. A fault that lasts three passes and touches every item, such as sandboxes that cannot be made
-  halfway through a pass, therefore hands back every item it reaches. An item handed back from `In delivery` is released to
-  `In delivery`, not to `Ideating`, which would open its specification again.
+  halfway through a pass, therefore hands back every item it reaches.
+- **Which status releases a hand-back.** The record names it. For three failed steps it is the status the item was in: a move
+  to `Ideating` would open an approved specification again, while a trusted person's move to `Spec approved` approves it anew,
+  and one to `In delivery` goes on waiting for the tasks. For every other reason, exhausted review rounds of the breakdown
+  included, it is `Ideating`: comment what to change. This departs from the design, which had `Ideating` for all of them.
 - **Who is told.** With `[notify]` set, `Needs answers` and `Spec review` wait for the person who made the request: their Linear
-  user must be in `allowed_authors` and have an email Kiln can read. When they cannot be told, `owner` is. With neither, the
-  item is handed back with `no person configured`. A hand-back goes to `handback` or `owner`, as any other does.
+  user must be in `allowed_authors` and have an email that leads back to them alone. When there is no such person, `owner` is
+  told; with no `owner` either, the item is handed back with `no person configured`, and the record names the status to move it
+  to. When who made the request **could not be read**, the pass's errors say so; `owner` is told if there is one, and otherwise
+  the item stays where it is until a later reminder pass can read it. A hand-back goes to `handback` or `owner`, as any other does.
 - **Reminders** follow the rules of "Telling the person". They also repair a pass that was killed: a request that has been in one
   of the two statuses for ten minutes with no notification is told of then, and a hand-back for want of a person that was cut
-  short is finished. Like all reminders they need the plan loop's sweep (`[plan] enabled`) or `kiln-runtime notify once`.
+  short is finished. Like all reminders they need the plan loop's sweep (`[plan] enabled`) or `kiln-runtime notify once`:
+  **where the plan loop is off and nobody runs that command, a notification that was lost stays lost**, and the request waits
+  in its status with nobody told.
 - **Running it.** The daemon runs the loop on its sweep, once per product in the clone of the product's primary repository;
   webhooks do not wake it, so an answer may wait up to `[daemon] sweep_secs`. A pass takes one step on each of at most
   `max_per_pass` items, those nearest to delivery first. `feature.lock` beside the database keeps two passes from running at
@@ -580,7 +589,7 @@ specification, breaks it into tasks in the intake state, and closes the request 
 
 **Not verified live.** The loop has run only against fakes: no real request has gone through it. Watch these in a dry run and in
 the first live request: the creator of an issue (`Issue.creator { id app }`); a requester's email
-(`user(id: ...) { email active }`; without it the owner is told); the history reads that tell a person's approval
+(`user(id: ...) { email active }`; if the query is wrong it is an error in every pass, and the owner is told); the history reads that tell a person's approval
 from Kiln's own move; the relations and the search that find a filed task again; that `claude --json-schema` accepts the three
 stations' schemas; and Linear's limit on a comment's length against `max_record_chars`.
 
