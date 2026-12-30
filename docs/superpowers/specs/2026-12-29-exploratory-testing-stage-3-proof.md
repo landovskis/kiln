@@ -23,7 +23,7 @@ pins it:
 | A secret in anything that leaves is caught | `runner_scan` kills the model's processes, then scans the answer and every output (`runner_owner::take`) for the key | `runner_owner::tests`, `runner_scan::tests` |
 | The model cannot write outside its scratch folder or leave anything but plain files | `runner_owner::make_dir` / `take`: plain `.png` files, size caps, never links | `runner_owner::tests` |
 | The model cannot drive the browser beyond the vocabulary, or leave the app's origin | The trusted driver (`scripts/explore-driver.cjs`) and `explore::driver::parse_action` accept `goto` (a path of the app only), `read_text`, `screenshot` | `explore::driver::tests`, `explore-driver.test.cjs` |
-| A session ends at its turn and time limits | The driver counts turns and minutes (`stopReason`, `session::stop_reason`), and the station's own timeout (`[runner.stations.explore]`) kills one that ignores it | `explore::session::tests`, `explore-driver.test.cjs`, the runner's timeout tests |
+| A session ends at its turn and time limits | The driver counts turns and minutes (`stopReason`, `session::stop_reason`; a refused action counts, an unreadable state ends the session). The driver runs as the model's user, so the model could reset its own count: the hard bounds are the station's timeout (`[runner.stations.explore]`) and the work item's token cap | `explore::session::tests`, `explore-driver.test.cjs`, the runner's timeout tests |
 
 What is new in this stage and not yet wired: the station itself (`Station::Explore`, Task 6) and `explore::session::run`, which is a
 thin builder of a `StationJob` for `run_station` once the station exists. The driver is put in the sandbox with `StationJob.files`.

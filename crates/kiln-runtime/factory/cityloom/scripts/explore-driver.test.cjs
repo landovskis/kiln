@@ -37,3 +37,43 @@ test('the limits stop the session, the time limit first', () => {
   assert.strictEqual(stopReason(1, 30 * 60, 60, 30), 'time limit');
   assert.strictEqual(stopReason(60, 30 * 60, 60, 30), 'time limit');
 });
+
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// The driver as a process, without a browser: the paths that answer before Chromium is touched.
+function drive(action, state, extra = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'explore-'));
+  if (state !== undefined) fs.writeFileSync(path.join(dir, 'state.json'), state);
+  const env = { PATH: process.env.PATH, EXPLORE_DIR: dir, EXPLORE_PORT: '8080', EXPLORE_MAX_TURNS: '3', EXPLORE_MAX_MINUTES: '30', ...extra };
+  const run = spawnSync(process.execPath, [path.join(__dirname, 'explore-driver.cjs'), action], { env, encoding: 'utf8' });
+  let saved = null;
+  try { saved = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')); } catch (e) { /* none, or the bad one the test wrote */ }
+  return { out: JSON.parse(run.stdout), saved };
+}
+
+test('a driver that is not set up says so', () => {
+  assert.deepStrictEqual(drive('{"action":"goto","path":"/"}', undefined, { EXPLORE_MAX_TURNS: '' }).out, { ok: false, error: 'the driver is not set up' });
+});
+
+test('an action outside the vocabulary is refused and still counts as a turn', () => {
+  const { out, saved } = drive('{"action":"eval"}', JSON.stringify({ turns: 1, started: Date.now() }));
+  assert.strictEqual(out.ok, false);
+  assert.ok(out.error);
+  assert.strictEqual(saved.turns, 2);
+});
+
+test('the call after the last turn answers stop and counts nothing', () => {
+  const { out, saved } = drive('{"action":"goto","path":"/"}', JSON.stringify({ turns: 3, started: Date.now() }));
+  assert.deepStrictEqual(out, { ok: false, stop: 'turn limit' });
+  assert.strictEqual(saved.turns, 3);
+});
+
+test('a session older than its minutes answers stop, and a state that cannot be read ends the session', () => {
+  assert.deepStrictEqual(drive('{"action":"goto","path":"/"}', JSON.stringify({ turns: 0, started: Date.now() - 31 * 60 * 1000 })).out, { ok: false, stop: 'time limit' });
+  for (const state of ['{not json', '{"turns":"x","started":1}', 'null']) {
+    assert.deepStrictEqual(drive('{"action":"goto","path":"/"}', state).out, { ok: false, stop: 'time limit' }, state);
+  }
+});

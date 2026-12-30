@@ -47,14 +47,23 @@ async function main() {
   const maxTurns = Number(env.EXPLORE_MAX_TURNS), maxMinutes = Number(env.EXPLORE_MAX_MINUTES);
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   if (!dir || !port || !maxTurns || !maxMinutes) return out({ ok: false, error: 'the driver is not set up' });
-  const parsed = parseAction(process.argv[2] ?? '');
-  if (parsed.error) return out({ ok: false, error: parsed.error });
   const stateFile = `${dir}/state.json`;
-  const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : { turns: 0, started: Date.now() };
+  let state;
+  try {
+    state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : { turns: 0, started: Date.now() };
+    if (!Number.isFinite(state.turns) || !Number.isFinite(state.started)) throw new Error('bad state');
+  } catch (e) {
+    // Fail closed: a state that cannot be read ends the session. (The model's user owns this folder, so the limits here are a
+    // courtesy to a cooperating model; the hard bounds are the station's timeout and token cap.)
+    return out({ ok: false, stop: 'time limit' });
+  }
   const stop = stopReason(state.turns, (Date.now() - state.started) / 1000, maxTurns, maxMinutes);
   if (stop) return out({ ok: false, stop });
+  // Every call counts, a refused action too: a model cannot spend turns for free.
   state.turns += 1;
   fs.writeFileSync(stateFile, JSON.stringify(state));
+  const parsed = parseAction(process.argv[2] ?? '');
+  if (parsed.error) return out({ ok: false, error: parsed.error });
   const { chromium } = require('playwright');
   const cdp = `http://127.0.0.1:${env.EXPLORE_CDP_PORT || 9222}`;
   let browser;
