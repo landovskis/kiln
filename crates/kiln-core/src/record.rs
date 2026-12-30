@@ -142,10 +142,18 @@ pub enum RecordKind {
     },
     /// What the crawl saw.
     Crawl,
-    /// The candidate bugs the explore station returned.
-    Explore,
+    /// The candidate bugs the explore station returned. `stopped` is `Finished` when the station ended on its own, and the limit
+    /// (`TurnLimit` or `TimeLimit`) when it was cut.
+    Explore {
+        stopped: StopReason,
+    },
     /// Each candidate's replay verdict.
     Replay,
+    /// Which reproduced bugs are new: `selected` are to be filed and `left_out` were over the limit.
+    Dedupe {
+        selected: u32,
+        left_out: u32,
+    },
     /// A bug an exploratory run filed: its fingerprint (`v1:<hex>`) and the steps that show it.
     Bug {
         fp: String,
@@ -272,8 +280,12 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
         "task" => RecordKind::Task { feature: identifier(tail)?.to_string() },
         "run started" => RecordKind::RunStarted { sha: sha(tail)? },
         "crawl" => RecordKind::Crawl,
-        "explore" => RecordKind::Explore,
+        "explore" => RecordKind::Explore { stopped: explore_stop(tail)? },
         "replay" => RecordKind::Replay,
+        "dedupe" => {
+            let (selected, left_out) = tail.strip_prefix("selected ")?.split_once(", left out ")?;
+            RecordKind::Dedupe { selected: number(selected)?, left_out: number(left_out)? }
+        }
         "bug" => RecordKind::Bug { fp: fingerprint(tail)? },
         "run finished" => RecordKind::RunFinished { reason: StopReason::parse(tail)? },
         "reminder" => {
@@ -339,6 +351,14 @@ fn draft_review(tail: &str) -> Option<(u32, u32, Verdict)> {
     Some((word_number(draft, "draft")?, number(k)?, verdict))
 }
 
+/// The tail of an `explore` header: nothing, or the limit that cut the station.
+fn explore_stop(tail: &str) -> Option<StopReason> {
+    match tail {
+        "" => Some(StopReason::Finished),
+        _ => StopReason::parse(tail).filter(|r| matches!(r, StopReason::TurnLimit | StopReason::TimeLimit)),
+    }
+}
+
 /// `fp: v1:<hex>`, the whole of a `bug` header's tail: a versioned fingerprint of lower-case hex.
 fn fingerprint(tail: &str) -> Option<String> {
     let fp = tail.strip_prefix("fp: ")?;
@@ -400,7 +420,10 @@ mod tests {
     fn the_exploratory_run_headers_parse() {
         assert_eq!(parse("**Factory \u{b7} run started** `abc123`\nlimits"), Some(RecordKind::RunStarted { sha: s("abc123") }));
         assert_eq!(parse("**Factory \u{b7} crawl**\nobservations"), Some(RecordKind::Crawl));
-        assert_eq!(parse("**Factory \u{b7} explore**\n[]"), Some(RecordKind::Explore));
+        assert_eq!(parse("**Factory \u{b7} explore**\n[]"), Some(RecordKind::Explore { stopped: StopReason::Finished }));
+        assert_eq!(parse("**Factory \u{b7} explore** turn limit\n[]"), Some(RecordKind::Explore { stopped: StopReason::TurnLimit }));
+        assert_eq!(parse("**Factory \u{b7} explore** time limit"), Some(RecordKind::Explore { stopped: StopReason::TimeLimit }));
+        assert_eq!(parse("**Factory \u{b7} dedupe** selected 3, left out 1"), Some(RecordKind::Dedupe { selected: 3, left_out: 1 }));
         assert_eq!(parse("**Factory \u{b7} replay**\nverdicts"), Some(RecordKind::Replay));
         assert_eq!(parse("**Factory \u{b7} bug** fp: v1:0a1b2c\nsteps"), Some(RecordKind::Bug { fp: s("v1:0a1b2c") }));
         for (phrase, reason) in [
@@ -431,6 +454,15 @@ mod tests {
             "**Factory \u{b7} bug** fp: v1:ZZ",
             "**Factory \u{b7} run finished**",
             "**Factory \u{b7} run finished** done",
+            "**Factory \u{b7} explore** cost cap",
+            "**Factory \u{b7} explore** finished",
+            "**Factory \u{b7} dedupe**",
+            "**Factory \u{b7} dedupe** selected 3",
+            "**Factory \u{b7} dedupe** selected x, left out 1",
+            "**Factory \u{b7} dedupe** selected 3, left out",
+            "**Factory \u{b7} bug** fp: v1:AB",
+            "**Factory \u{b7} bug** fp: vx:0a",
+            "**Factory \u{b7} bug** fp: v1:0a extra",
         ] {
             assert_eq!(parse(body), None, "{body}");
         }
