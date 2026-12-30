@@ -1342,7 +1342,8 @@ fn a_failed_notification_leaves_the_hand_back_intact_and_is_reported() {
     let report = second.run();
     assert_eq!(report.handed_back, 1, "{report:?}");
     let writes = second.w.written();
-    assert_eq!(writes.last().unwrap(), "state Handed Back", "the hand-back is intact and nothing follows: {writes:?}");
+    let after = writes.iter().rposition(|w| w == "state Handed Back").expect("the hand-back is intact") + 1;
+    assert_eq!(writes[after..], ["mention ada@example.com"], "the person is told all the same: {writes:?}");
     assert!(report.errors.iter().any(|e| e.contains("could not be assigned")), "{:?}", report.errors);
 }
 

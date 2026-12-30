@@ -272,8 +272,8 @@ pub trait Notifier {
     /// Posts `text` as a comment that mentions the person, after the text. A tracker that cannot make a mention it
     /// knows to work writes nothing and answers an error.
     fn mention(&self, id: &str, person_email: &str, text: &str) -> Result<(), SourceError>;
-    /// The email of the active user with this id, as the history and [`WorkItemReader::creator`] name people. A tracker that
-    /// does not say answers an error.
+    /// The email of the active user with this id, as the history and [`WorkItemReader::creator`] name people: one the other
+    /// methods find them by. [`SourceError::NotFound`] when it is known that they have none; any other error says nothing of them.
     fn email_of(&self, user_id: &str) -> Result<String, SourceError> {
         Err(SourceError::NotFound(format!("this tracker gives no email of the user {user_id}")))
     }

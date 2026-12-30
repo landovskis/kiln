@@ -1402,8 +1402,9 @@ mod tests {
         assert_eq!(got.end, TriageEnd::HandedBack("Which page?".into()));
         assert_eq!(got.writes.last().unwrap(), "state CLM-7 Handed Back");
         assert_eq!(got.writes.len(), 4, "the hand-back's own writes, and no notification: {:?}", got.writes);
-        assert_eq!(got.notify_failures.len(), 1);
+        assert_eq!(got.notify_failures.len(), 2);
         assert!(got.notify_failures[0].contains("could not be assigned"), "{:?}", got.notify_failures);
+        assert!(got.notify_failures[1].contains("could not be mentioned"), "{:?}", got.notify_failures);
     }
 
     #[test]

@@ -127,11 +127,13 @@ pub fn run_notify_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &m
     for e in &report.errors {
         let _ = writeln!(err, "{e}");
     }
-    if report.errors.is_empty() {
-        LoopOutcome::Ok { changed: !dry_run && !report.reminded.is_empty() }
-    } else {
-        LoopOutcome::Errors { changed: !dry_run && !report.reminded.is_empty() }
-    }
+    outcome(&report, dry_run)
+}
+
+/// How a pass ended. Only a live one that told somebody or handed a work item back changed something.
+fn outcome(report: &NotifyReport, dry_run: bool) -> LoopOutcome {
+    let changed = !dry_run && !(report.reminded.is_empty() && report.handed_back.is_empty());
+    if report.errors.is_empty() { LoopOutcome::Ok { changed } } else { LoopOutcome::Errors { changed } }
 }
 
 #[cfg(test)]
@@ -168,6 +170,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reminder_and_a_hand_back_are_changes_and_a_dry_run_makes_none() {
+        let reminded = NotifyReport { reminded: vec!["CLM-1".into()], ..Default::default() };
+        let handed_back = NotifyReport { handed_back: vec!["CLM-1".into()], ..Default::default() };
+        for report in [&reminded, &handed_back] {
+            assert_eq!(outcome(report, false), LoopOutcome::Ok { changed: true });
+            assert_eq!(outcome(report, true), LoopOutcome::Ok { changed: false });
+        }
+        assert_eq!(outcome(&NotifyReport::default(), false), LoopOutcome::Ok { changed: false });
+        let failed = NotifyReport { errors: vec!["x".into()], ..handed_back };
+        assert_eq!(outcome(&failed, false), LoopOutcome::Errors { changed: true });
+    }
+
+    #[test]
     fn a_dry_run_writes_nothing() {
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
@@ -184,7 +199,7 @@ mod tests {
         env.writer.set_state("CLM-1", "Handed Back").unwrap();
         assert!(tracker.calls.borrow().is_empty(), "{:?}", tracker.calls.borrow());
         assert_eq!(*silent.would.borrow(), ["CLM-1: Waiting."]);
-        // Who would be told is still asked of the tracker, and this one gives no email.
-        assert!(env.notifier.email_of("u-ada").is_err());
+        // Who would be told is still asked of the tracker.
+        assert_eq!(env.notifier.email_of("u-ada").unwrap(), "u-ada@example.com");
     }
 }
