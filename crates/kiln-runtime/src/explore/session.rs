@@ -7,7 +7,6 @@ use std::path::Path;
 
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
-use kiln_core::record::StopReason;
 use kiln_core::station::Reply;
 use kiln_core::task::Stop;
 
@@ -27,20 +26,6 @@ use crate::store::Store;
 pub struct Limits {
     pub max_turns: u32,
     pub max_minutes: u32,
-}
-
-/// Why the session stops now, if it does: the turn limit once `turns` actions were taken, the time limit once `elapsed_secs` reach
-/// `max_minutes`. The time limit wins when both hold, since it is the one that also cuts a stuck action short.
-// The driver script decides this at run time; this is its rule written where Rust's tests can pin it, and nothing else calls it.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn stop_reason(turns: u32, elapsed_secs: u64, limits: Limits) -> Option<StopReason> {
-    if elapsed_secs >= u64::from(limits.max_minutes) * 60 {
-        Some(StopReason::TimeLimit)
-    } else if turns >= limits.max_turns {
-        Some(StopReason::TurnLimit)
-    } else {
-        None
-    }
 }
 
 /// The folder in the sandbox that holds the station's three trusted files; root's, so the station's user cannot change them.
@@ -276,34 +261,10 @@ mod tests {
         assert!(why.contains("explore.md") && why.contains("explore-serve.sh"), "{why}");
     }
 
-    const LIMITS: Limits = Limits { max_turns: 60, max_minutes: 30 };
-
-    #[test]
-    fn a_session_inside_both_limits_goes_on() {
-        assert_eq!(stop_reason(0, 0, LIMITS), None);
-        assert_eq!(stop_reason(59, 30 * 60 - 1, LIMITS), None);
-    }
-
-    #[test]
-    fn a_session_that_runs_over_its_wall_clock_is_stopped_and_reports_time_limit() {
-        assert_eq!(stop_reason(1, 30 * 60, LIMITS), Some(StopReason::TimeLimit));
-        assert_eq!(stop_reason(1, 99_999, LIMITS), Some(StopReason::TimeLimit));
-    }
-
-    #[test]
-    fn a_session_that_takes_its_last_turn_reports_turn_limit() {
-        assert_eq!(stop_reason(60, 5, LIMITS), Some(StopReason::TurnLimit));
-        assert_eq!(stop_reason(61, 5, LIMITS), Some(StopReason::TurnLimit));
-    }
-
-    #[test]
-    fn both_limits_at_once_report_the_time_limit() {
-        assert_eq!(stop_reason(60, 30 * 60, LIMITS), Some(StopReason::TimeLimit));
-    }
-
     use crate::config::GateSandboxConfig;
     use crate::sandbox::ExecUser;
     use crate::sandbox::runner_testkit::{Call, Fake, OneImage, WORKSPACE, api_key_file, cfg, done, new_store, stream};
+    use kiln_core::record::StopReason;
 
     const SCRATCH: &str = "/tmp/explore-12";
 

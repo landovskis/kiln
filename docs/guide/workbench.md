@@ -6,7 +6,7 @@ The daemon records where every issue is (the shadow pass, in every paired reposi
 issues under the phases Intake, Plan, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
 newest run, each card with its issue's), an issue (where it is among the phases, its loop runs, places, attempts and
 deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order),
-an agent run's activity (below), the projects (to [pause and resume](#pausing-a-project) them) and health. The pipeline shows all products at once, or one chosen with the filter
+an agent run's activity (below), the projects (to [pause and resume](#pausing-a-project) them) and health. A bug an [exploratory run](loops/explore.md) filed, waiting in `Bug review`, is among the issues that need you ("Judge") and in the pipeline's "Handed back" column; a run's own work item is shown nowhere. The pipeline shows all products at once, or one chosen with the filter
 (`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes one table of it, `project_pauses` (see
 [Pausing a project](#pausing-a-project)); it writes nothing else there, and nothing to Linear, GitHub or git. (When a writer was killed mid-commit, the next
 read or pause first rolls its journal back.) It is the

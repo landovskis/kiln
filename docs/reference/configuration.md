@@ -4,7 +4,7 @@ Kiln's own settings. A complete, commented example is `deploy/kiln.example.toml`
 The factory's settings are in [`config.json`](factory-config.md).
 
 A problem in a loop's section stops that loop, not the rest of the file. These sections refuse a key they do not know:
-`[daemon]`, `[hooks]`, `[ideate]`, `[feature]`, `[sandbox]`, `[runner.stations.*]`, `[plan]`, `[merge]`, `[deploy]`, `[notify]`,
+`[daemon]`, `[hooks]`, `[ideate]`, `[feature]`, `[explore]`, `[sandbox]`, `[runner.stations.*]`, `[plan]`, `[merge]`, `[deploy]`, `[notify]`,
 `[budget]` and `[workbench]`. An unknown top-level key, or an unknown key in another section, is ignored.
 
 ## Top level
@@ -48,7 +48,7 @@ See [Products and repositories](../guide/products.md).
 ## Loop switches
 
 Every loop is off until its section says `enabled = true`: `[intake]`, `[plan]`, `[implement]`, `[merge]`, `[deploy]`,
-`[ideate]` and `[feature]`.
+`[ideate]`, `[feature]` and `[explore]`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -65,9 +65,17 @@ Every loop is off until its section says `enabled = true`: `[intake]`, `[plan]`,
 | `feature.max_per_pass` | 3 | Requests one pass takes a step on. |
 | `feature.max_tasks` | 10 | The most tasks of one specification. |
 | `feature.max_record_chars` | 30000 | The longest record posted. |
+| `explore.interval_hours` | 24 | A run is due when none was made in this many hours. |
+| `explore.max_turns`, `explore.max_minutes` | 60, 30 | The most browser actions and minutes of wall clock the exploring station may take. |
+| `explore.crawl_minutes` | 10 | The most minutes the crawl may take. |
+| `explore.max_candidates`, `explore.max_bugs` | 10, 5 | The most candidates a run takes from the station, and the most bugs it files. |
+| `explore.max_failed_runs` | 3 | Failed runs in a row before the loop pauses itself until a person comments `resume`. |
+| `explore.known_items_max` | 300 | The most known bug items a run reads; with more, no run starts. |
 
 `[ideate]` also needs `linear.proposed` in `config.json`. `[feature]` needs the five feature statuses and
-`linear.states.handedBack` there, and a `[notify]` section (see [Running the feature loop](../guide/loops/feature.md)).
+`linear.states.handedBack` there, and a `[notify]` section (see [Running the feature loop](../guide/loops/feature.md)). `[explore]` needs
+`linear.states.bugReview` and the labels `linear.labels.exploratoryRun` and `bug` there, and a `[notify]` section (see
+[Running the exploratory loop](../guide/loops/explore.md)).
 
 ## `[implement]`
 
@@ -168,7 +176,7 @@ All in seconds, each above 0 and at most 86400 (`lock_retry_max` is a count, at 
 | `lock_retry_secs` | 30 |
 | `lock_retry_max` | 20 |
 | `deadline_deploy_secs` | 1800 |
-| `deadline_merge_secs`, `deadline_intake_secs`, `deadline_plan_secs`, `deadline_ideate_secs`, `deadline_feature_secs` | 3600 |
+| `deadline_merge_secs`, `deadline_intake_secs`, `deadline_plan_secs`, `deadline_ideate_secs`, `deadline_feature_secs`, `deadline_explore_secs` | 3600 |
 | `deadline_implement_secs` | 7200 |
 
 ## `[hooks]`

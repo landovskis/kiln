@@ -19,9 +19,9 @@ added, each specified in a note under `docs/superpowers/specs/` first, as `docs/
 - in stage 1, a person's approval of the plan, the guided walkthrough on the pull request, notifying the person a state waits
   for and reminding them, the hand-back, stop and cancel rules, and the lead time and guardrail measures;
 - in stage 2, ideation from a human's request: questions, PRD, specification, a person's approval of the specification, and
-  the breakdown into tasks (the feature loop; it has not yet run on a real request).
-
-Still to be specified and built: exploratory testing (stage 3).
+  the breakdown into tasks (the feature loop; it has not yet run on a real request);
+- in stage 3, exploratory testing: a daily run against a sandbox build of `main`, whose bugs a person judges in `Bug review`
+  (the exploratory loop; it has not yet run against a live tracker or a real model session).
 
 ## Target users
 
@@ -71,7 +71,14 @@ No dates are set yet. Milestone 1 is staged so that each stage can finish on its
   As built, a request is a feature work item with five tracker statuses of its own: `Ideating` (Kiln's turn), `Needs answers`
   and `Spec review` (a person's), `Spec approved` (Kiln's) and `In delivery` (its tasks'). A person makes it, in `Ideating`; Kiln
   copies its text once. It is closed as Done when every task is closed and one is Done, and as Cancelled when none is.
-- **Stage 3, exploratory testing:** a scheduled run files bugs in `Bug review`. Exit: one run's bugs are judged.
+- **Stage 3, exploratory testing:** a scheduled run files bugs in `Bug review`. Exit: one run's bugs are judged. Built, off by
+  default (`[explore] enabled`), and not yet run live.
+
+  As built, a run is a work item of its own (`Exploratory run <date>`, in the done state, with a label), and every step it takes is
+  a record on it, so a killed pass resumes and repeats nothing. A fixed crawl of the app in both languages feeds a read-only
+  exploring station that drives a browser through a fixed vocabulary of actions; each candidate bug is replayed twice by a
+  trusted script with no model, the picture is the replay's, and a fingerprint and a read-only duplicate station drop what is
+  already known in any state. At most five new bugs a run are filed, each with its picture, and the person is told once per run.
 
 The < 1 day target is judged on the monthly median once there are enough work items to read it; the milestone's exit
 needs only that the metric is reported.
@@ -95,7 +102,7 @@ in `docs/design.md`.
 | R8 | Failure is contained | As a software engineer, I want a failure to cost the least work and tell me | High | A conflict or a changed head hands back that work item. When a batch's CI fails, Kiln bisects it (within a limit): the culprits are handed back and the other items retry in the next batch; if no culprit is found, the whole batch is handed back and a stop is recorded. A failed or timed-out deploy moves the batch to Deploy failed, files an Urgent fix work item and records a stop. No batch merges while a stop is open, until a person clears it. | |
 | R9 | Recoverable and observable | As a product owner, I want to see where a work item is and have a crashed pass resume without repeating a push, merge or comment | Medium | A pass killed at any step and restarted repeats no irreversible action; each pass's decisions are recorded. | |
 | R10 | Measured lead time | As a product owner, I want to see whether the line is fast enough | High | Lead time, human wait time and the guardrails are computable from recorded state changes. | |
-| R11 | Exploratory testing | As a validation engineer, I want to judge the bugs an agent finds | Medium | A run, daily, against a sandbox build of main, ends at its limit and files each bug not already a work item (any state) in `Bug review`. A valid bug goes to `To triage`; a rejected one is Cancelled with its reason, which later runs read. | |
+| R11 | Exploratory testing | As a validation engineer, I want to judge the bugs an agent finds | Medium | A run, daily, against a sandbox build of main, ends at its limit and files each bug not already a work item (any state) in `Bug review`. A valid bug goes to `To triage`; a rejected one is Cancelled with its reason, which later runs read. As built, a bug is filed only when two replays of its steps show it, with the replay's picture, and a person's reason for cancelling it that says it is by design or will not be fixed counts as a decision that later runs do not repeat. | |
 | R12 | Notify people | As a software engineer, I want to be told when work waits for me, and reminded if it keeps waiting | High | Moving a work item into a state a person must act on assigns it to that person and mentions them in the tracker (the questions and the specification go to the person who made the request, else to the configured owner); a state older than the escalation time (a setting, 4 hours by default) mentions them again. | |
 | R13 | Who may approve | As a product owner, I want approval to be a real person's | High | Only a person, not a bot and not the work's author, approves a pull request head; an agent's identity never counts at any gate. | |
 | R14 | Bounded spend | As a product owner, I want agent cost capped | Medium | Each work item has a cost budget. Reaching it hands the work item back. | |

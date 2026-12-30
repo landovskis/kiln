@@ -12,12 +12,12 @@ legend right
   (the working state). Deploy failed is a label. Needs revision is no status: it is a reason of
   Handed Back. The five states of a feature request are all statuses; one that is handed back goes
   again to the status its record names. A task of an approved specification skips Plan review.
-  Bug review (stage 3) is not built.
+  Bug review is a status too: a bug an exploratory run filed waits there for a person.
 endlegend
 
 package "Linear: Triage or Backlog\nJira: To Do" as todo {
     rectangle "To triage\n<size:10>status; read by Triage</size>" as s1
-    rectangle "Bug review\n<size:10>stage 3; a person judges the bug</size>" as s3 <<human>>
+    rectangle "Bug review\n<size:10>status; a person judges the bug</size>" as s3 <<human>>
     rectangle "Handed back\n<size:10>status; a person decides, the comment says why</size>\n<size:10>(triage finding, budget, a limit, a failed gate)</size>" as s4 <<stop>>
 }
 

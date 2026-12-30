@@ -17,7 +17,7 @@ and `kiln-runtime metrics` (see [Measuring the line](metrics.md)).
 
 ## The loop switches
 
-Each loop (intake, plan, implement, merge, deploy, ideate and feature) is switched on by `enabled = true` in its own section
+Each loop (intake, plan, implement, merge, deploy, ideate, feature and explore) is switched on by `enabled = true` in its own section
 of `kiln.toml`. **Kiln does not read
 `owners.json`**: setting an owner to `"skill"` there does not stop Kiln. To hand a loop back, set its
 `enabled` to false and restart the daemon, between passes. The served repository's skills may still read the file, so
