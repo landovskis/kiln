@@ -7,8 +7,9 @@ legend right
   person acts (To triage, Plan Review, In Review, Handed Back) and for Done and Cancelled. A place is
   derived by `place` from the work item's records, its worktree and its pull request: the tracker shows
   In Progress while the line works, and Deploy failed is a label. Needs revision is not a status: it is a
-  reason of Handed Back. A feature work item is the exception: its five states are all statuses.
-  Exploratory testing is stage 3: not built.
+  reason of Handed Back. A feature work item is the exception: its five states are all statuses, and so
+  is Bug review, where a bug an exploratory run filed waits for a person. A run's own work item is
+  made in the done state and is in no loop's line.
 endlegend
 
 state "To triage\n<size:10>status: the intake state</size>" as ToTriage
@@ -102,8 +103,8 @@ state "Feature work items (from a human's request)" as Feature {
     FeatureHandedBack --> SpecReview : human named a person to tell
 }
 
-state "Bug review\n<size:10>stage 3, not built</size>" as BugReview <<human>>
-[*] --> BugReview : exploratory testing finds a bug
+state "Bug review\n<size:10>status</size>" as BugReview <<human>>
+[*] --> BugReview : an exploratory run files a bug that\nits replays show twice and no known bug repeats
 BugReview --> ToTriage : a person judges it valid
-BugReview --> Cancelled : a person judges it not valid
+BugReview --> Cancelled : a person judges it not valid,\nwith the reason as a comment that later runs read
 @enduml

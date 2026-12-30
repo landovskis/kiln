@@ -67,7 +67,8 @@ escalate_max_reminders = 3
 ```
 
 When a loop moves a work item into `Plan Review`, `In Review` or `Handed Back` (or a feature request into `Needs answers` or
-`Spec review`: see [Running the feature loop](loops/feature.md) for who is told) it assigns the work item to the gate's person
+`Spec review`: see [Running the feature loop](loops/feature.md) for who is told; and a run of the [exploratory loop](loops/explore.md)
+that filed bugs, once per run and on the run's work item, with the bugs listed, to the `owner` alone) it assigns the work item to the gate's person
 if it has no assignee, and posts a comment that mentions them (`@[name](id)`); a work item already assigned to someone else
 keeps its assignee, who is mentioned too. People are Linear users named by email, and the email is resolved to a user on first
 use: a wrong or ambiguous email shows as a notification failure in the pass's errors, not when the settings are checked.
@@ -77,7 +78,7 @@ A notification follows the move it tells of and never fails it.
   pull request gate that has no person (no `owner` and no key of its own) hands the work item back with the reason `no person
   configured`, naming the status to move it back to once there is one. The person is mentioned even when the work item could
   not be assigned to them. Unknown keys are refused, and a `[notify]` with a problem refuses the loops that notify.
-- **Reminders.** A work item that has waited `escalate_after_hours` (default 4) in one of these states is mentioned
+- **Reminders.** A work item that has waited `escalate_after_hours` (default 4) in one of these states, or in `Bug review`, is mentioned
   again with `**Factory · reminder** (<state>)`, then once each period after the last one, at most `escalate_max_reminders`
   (default 3) times for one stay. The time in the state is read from the work item's history, so a restart does not reset it.
   A work item whose history or comments cannot be read is skipped, never reminded on a guess.

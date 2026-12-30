@@ -87,6 +87,14 @@ const WRITING_DENIED: [&str; 10] = [
 /// disposable. No `git`: it judges, it never commits.
 pub const PRODUCT_OWNER_ALLOWED: [&str; 8] = ["Read", "Glob", "Grep", "Bash(just *)", "Bash(node *)", "Bash(npx *)", "Bash(lsof *)", "Write"];
 
+/// The tools of the explore station: it reads the checkout and tries the running app only through the trusted driver's wrapper (the
+/// one command it may run, in a folder Kiln made). No `node`, `just` or `npx`: nothing else of the app is reachable by a command
+/// of its own, and no `Write`: it keeps nothing but what it says in its answer.
+pub const EXPLORE_ALLOWED: [&str; 4] = ["Read", "Glob", "Grep", "Bash(sh /opt/kiln-explore/drive.sh *)"];
+
+/// Where the explore station's driver wrapper is, in its sandbox.
+pub const EXPLORE_DRIVER: &str = "/opt/kiln-explore/drive.sh";
+
 /// Denied to the product owner (deny wins over allow): the git write verbs [`WRITING_DENIED`] shuts and the commands that
 /// store a change, no repository edit and no web tool.
 const PRODUCT_OWNER_DENIED: [&str; 11] = [
@@ -116,12 +124,18 @@ fn read_only(station: Station) -> bool {
             | Station::Feature
             | Station::FeatureReview
             | Station::Breakdown
+            | Station::Dedupe
     )
 }
 
 /// Whether a station judges with its own tool list ([`PRODUCT_OWNER_ALLOWED`]): it runs the app and exports nothing.
 fn judges(station: Station) -> bool {
     station == Station::ProductOwner
+}
+
+/// Whether a station is the explorer, which has its own tool list ([`EXPLORE_ALLOWED`]) and the owner's denials.
+fn explores(station: Station) -> bool {
+    station == Station::Explore
 }
 
 /// Whether a station edits and commits in its sandbox clone.
@@ -134,6 +148,8 @@ pub fn writes(station: Station) -> bool {
 pub fn allowed_tools(station: Station, cfg: &RunnerConfig) -> Vec<String> {
     if judges(station) {
         PRODUCT_OWNER_ALLOWED.map(String::from).to_vec()
+    } else if explores(station) {
+        EXPLORE_ALLOWED.map(String::from).to_vec()
     } else if writes(station) {
         WRITING_ALLOWED.map(String::from).to_vec()
     } else {
@@ -186,7 +202,7 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
     if nonce.len() < 16 || !nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("the nonce must be 16 or more lowercase hex characters".to_string());
     }
-    if !read_only(station) && !writes(station) && !judges(station) {
+    if !read_only(station) && !writes(station) && !judges(station) && !explores(station) {
         return Err(format!("the {station:?} station is not run by the runner"));
     }
     // The nonce keeps an issue from quoting the marker; the `:end` keeps one run's marker from being the start of
@@ -217,7 +233,7 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
     argv.push("--allowedTools".to_string());
     argv.extend(allowed_tools(station, cfg));
     argv.push("--disallowedTools".to_string());
-    if judges(station) {
+    if judges(station) || explores(station) {
         argv.extend(PRODUCT_OWNER_DENIED.map(String::from));
     } else if writes(station) {
         argv.extend(WRITING_DENIED.map(String::from));
@@ -553,6 +569,21 @@ mod tests {
         assert!(denied.contains(&s("Bash(git push*)")) && denied.contains(&s("Bash(git rebase*)")) && denied.contains(&s("Bash(git * --amend*)")));
         assert_eq!(allowed_tools(Station::Implement, &cfg()), allowed);
         assert!(allowed.iter().all(|t| !t.starts_with("Bash(git push") && t != "Bash" && t != "WebFetch"));
+    }
+
+    #[test]
+    fn the_explorer_reads_and_runs_only_the_drivers_wrapper_and_exports_nothing() {
+        assert!(!writes(Station::Explore), "it exports nothing");
+        let (allowed, denied) = tool_lists(Station::Explore);
+        assert_eq!(allowed, EXPLORE_ALLOWED.map(s));
+        assert_eq!(denied, PRODUCT_OWNER_DENIED.map(s));
+        assert_eq!(allowed_tools(Station::Explore, &cfg()), allowed);
+        assert!(allowed.contains(&format!("Bash(sh {EXPLORE_DRIVER} *)")), "the one command it may run is the wrapper");
+        for forbidden in ["Write", "Edit", "WebFetch", "WebSearch", "Bash", "Bash(node *)", "Bash(just *)", "Bash(npx *)"] {
+            assert!(!allowed.contains(&s(forbidden)), "{forbidden}");
+        }
+        assert_eq!(allowed.iter().filter(|t| t.starts_with("Bash(")).count(), 1);
+        assert!(denied.contains(&s("Bash(git commit*)")) && denied.contains(&s("WebFetch")) && denied.contains(&s("Edit")));
     }
 
     #[test]

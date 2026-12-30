@@ -155,7 +155,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     fetch_dependencies(sandbox, name, uid, &base).map_err(|why| stopped_or_refused("the fetch", why, secrets))?;
     // The product owner builds and runs the app and exports no commits, so it is given the lock the fetch wrote. A writer's
     // commits come from its clone, which stays as the branch has it.
-    if job.station == Station::ProductOwner {
+    if matches!(job.station, Station::ProductOwner | Station::Explore) {
         place_fetched_lock(sandbox, name, uid).map_err(|why| stopped_or_refused("the fetched lock", why, secrets))?;
     }
     if interrupted() {

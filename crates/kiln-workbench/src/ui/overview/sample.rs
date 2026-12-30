@@ -97,6 +97,7 @@ pub fn overview() -> Overview {
                 hand_backs: 0,
                 hand_back_reasons: vec![],
                 left_out: 0,
+                explore: Default::default(),
             },
             MetricsRow {
                 month: "2024-02".into(),
@@ -114,6 +115,7 @@ pub fn overview() -> Overview {
                 hand_backs: 3,
                 hand_back_reasons: vec![("tests do not pass".into(), 2), ("no person configured".into(), 1)],
                 left_out: 2,
+                explore: Default::default(),
             },
         ],
         unlisted_issues: 0,

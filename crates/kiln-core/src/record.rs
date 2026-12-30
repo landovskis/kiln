@@ -136,6 +136,73 @@ pub enum RecordKind {
     Task {
         feature: String,
     },
+    /// An exploratory run began on the build of `main` at `sha`.
+    RunStarted {
+        sha: String,
+    },
+    /// What the crawl saw.
+    Crawl,
+    /// The candidate bugs the explore station returned. `stopped` is `Finished` when the station ended on its own, and the limit
+    /// (`TurnLimit` or `TimeLimit`) when it was cut.
+    Explore {
+        stopped: StopReason,
+    },
+    /// Each candidate's replay verdict.
+    Replay,
+    /// Which reproduced bugs are new: `selected` are to be filed and `left_out` were over the limit.
+    Dedupe {
+        selected: u32,
+        left_out: u32,
+    },
+    /// A bug an exploratory run filed: its fingerprint (`v1:<hex>`) and the steps that show it.
+    Bug {
+        fp: String,
+    },
+    /// An exploratory run ended, and why.
+    RunFinished {
+        reason: StopReason,
+    },
+}
+
+/// Why an exploratory run ended. Every one is a normal end: nothing is handed back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Finished,
+    TurnLimit,
+    TimeLimit,
+    BugLimit,
+    CostCap,
+    CrawlFailed,
+    Interrupted,
+}
+
+impl StopReason {
+    /// The words a `run finished` header carries.
+    pub fn phrase(self) -> &'static str {
+        match self {
+            StopReason::Finished => "finished",
+            StopReason::TurnLimit => "turn limit",
+            StopReason::TimeLimit => "time limit",
+            StopReason::BugLimit => "bug limit",
+            StopReason::CostCap => "cost cap",
+            StopReason::CrawlFailed => "crawl failed",
+            StopReason::Interrupted => "interrupted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<StopReason> {
+        [
+            StopReason::Finished,
+            StopReason::TurnLimit,
+            StopReason::TimeLimit,
+            StopReason::BugLimit,
+            StopReason::CostCap,
+            StopReason::CrawlFailed,
+            StopReason::Interrupted,
+        ]
+        .into_iter()
+        .find(|r| r.phrase() == s)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +278,16 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
             RecordKind::Breakdown { tasks }
         }
         "task" => RecordKind::Task { feature: identifier(tail)?.to_string() },
+        "run started" => RecordKind::RunStarted { sha: sha(tail)? },
+        "crawl" => RecordKind::Crawl,
+        "explore" => RecordKind::Explore { stopped: explore_stop(tail)? },
+        "replay" => RecordKind::Replay,
+        "dedupe" => {
+            let (selected, left_out) = tail.strip_prefix("selected ")?.split_once(", left out ")?;
+            RecordKind::Dedupe { selected: number(selected)?, left_out: number(left_out)? }
+        }
+        "bug" => RecordKind::Bug { fp: fingerprint(tail)? },
+        "run finished" => RecordKind::RunFinished { reason: StopReason::parse(tail)? },
         "reminder" => {
             let state = tail.strip_prefix('(')?.strip_suffix(')')?;
             if state.is_empty() {
@@ -274,6 +351,25 @@ fn draft_review(tail: &str) -> Option<(u32, u32, Verdict)> {
     Some((word_number(draft, "draft")?, number(k)?, verdict))
 }
 
+/// The tail of an `explore` header: nothing, or the limit that cut the station.
+fn explore_stop(tail: &str) -> Option<StopReason> {
+    match tail {
+        "" => Some(StopReason::Finished),
+        _ => StopReason::parse(tail).filter(|r| matches!(r, StopReason::TurnLimit | StopReason::TimeLimit)),
+    }
+}
+
+/// `fp: v1:<hex>`, the whole of a `bug` header's tail: a versioned fingerprint of lower-case hex.
+fn fingerprint(tail: &str) -> Option<String> {
+    let fp = tail.strip_prefix("fp: ")?;
+    let (version, hex) = fp.split_once(':')?;
+    let digits = version.strip_prefix('v')?;
+    if number(digits).is_none() || hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    Some(fp.to_string())
+}
+
 /// A line that is one work item identifier alone, such as `CLM-12`.
 fn identifier(line: &str) -> Option<&str> {
     let (team, n) = line.split_once('-')?;
@@ -318,6 +414,58 @@ mod tests {
 
     fn s(x: &str) -> String {
         x.to_string()
+    }
+
+    #[test]
+    fn the_exploratory_run_headers_parse() {
+        assert_eq!(parse("**Factory \u{b7} run started** `abc123`\nlimits"), Some(RecordKind::RunStarted { sha: s("abc123") }));
+        assert_eq!(parse("**Factory \u{b7} crawl**\nobservations"), Some(RecordKind::Crawl));
+        assert_eq!(parse("**Factory \u{b7} explore**\n[]"), Some(RecordKind::Explore { stopped: StopReason::Finished }));
+        assert_eq!(parse("**Factory \u{b7} explore** turn limit\n[]"), Some(RecordKind::Explore { stopped: StopReason::TurnLimit }));
+        assert_eq!(parse("**Factory \u{b7} explore** time limit"), Some(RecordKind::Explore { stopped: StopReason::TimeLimit }));
+        assert_eq!(parse("**Factory \u{b7} dedupe** selected 3, left out 1"), Some(RecordKind::Dedupe { selected: 3, left_out: 1 }));
+        assert_eq!(parse("**Factory \u{b7} replay**\nverdicts"), Some(RecordKind::Replay));
+        assert_eq!(parse("**Factory \u{b7} bug** fp: v1:0a1b2c\nsteps"), Some(RecordKind::Bug { fp: s("v1:0a1b2c") }));
+        for (phrase, reason) in [
+            ("finished", StopReason::Finished),
+            ("turn limit", StopReason::TurnLimit),
+            ("time limit", StopReason::TimeLimit),
+            ("bug limit", StopReason::BugLimit),
+            ("cost cap", StopReason::CostCap),
+            ("crawl failed", StopReason::CrawlFailed),
+            ("interrupted", StopReason::Interrupted),
+        ] {
+            assert_eq!(parse(&format!("**Factory \u{b7} run finished** {phrase}")), Some(RecordKind::RunFinished { reason }), "{phrase}");
+            assert_eq!(reason.phrase(), phrase);
+        }
+    }
+
+    #[test]
+    fn a_malformed_exploratory_header_is_not_a_record() {
+        for body in [
+            "**Factory \u{b7} run started**",
+            "**Factory \u{b7} run started** abc123",
+            "**Factory \u{b7} run started** `xyz`",
+            "**Factory \u{b7} bug**",
+            "**Factory \u{b7} bug** v1:0a1b2c",
+            "**Factory \u{b7} bug** fp: 0a1b2c",
+            "**Factory \u{b7} bug** fp: v1:",
+            "**Factory \u{b7} bug** fp: v:0a",
+            "**Factory \u{b7} bug** fp: v1:ZZ",
+            "**Factory \u{b7} run finished**",
+            "**Factory \u{b7} run finished** done",
+            "**Factory \u{b7} explore** cost cap",
+            "**Factory \u{b7} explore** finished",
+            "**Factory \u{b7} dedupe**",
+            "**Factory \u{b7} dedupe** selected 3",
+            "**Factory \u{b7} dedupe** selected x, left out 1",
+            "**Factory \u{b7} dedupe** selected 3, left out",
+            "**Factory \u{b7} bug** fp: v1:AB",
+            "**Factory \u{b7} bug** fp: vx:0a",
+            "**Factory \u{b7} bug** fp: v1:0a extra",
+        ] {
+            assert_eq!(parse(body), None, "{body}");
+        }
     }
 
     #[test]

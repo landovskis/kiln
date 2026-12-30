@@ -38,6 +38,12 @@ when it finished, 1 when a read or the store failed, 2 when it was refused (conf
   history ever entered `Handed Back` or ever had a wait label (`deployFailed`, `needsReview`, `needsSetup`, `blocked`)
   added; the latter include a batch whose deploy failed and was never finished, which is not Done. A work item never
   Done and never handed back is not read, and neither is a Cancelled one.
+- **Exploratory runs** (the [exploratory loop](loops/explore.md)): a run's work item (the label `linear.labels.exploratoryRun`) is
+  no request and in none of the figures above. For each month the table lists, from the run's trusted records, the runs
+  that finished in it, the candidates their sessions proposed, those the replays showed twice, and the bugs filed; and, of
+  the bugs filed that month, how many were judged **valid** (a person moved the bug out of `Bug review`, and it has not been
+  moved back) and how many **rejected** (Cancelled), which is the noise rate. A bug waiting in `Bug review` is neither. Only
+  bugs related to a run item are counted.
 - **Left out**: a work item that ended in the month but whose history could not be read is counted under "Left out" and
   does not enter any figure; the run exits 1 and names each on stderr.
 - **A degraded run keeps what was stored**: if Linear rate limits the run (HTTP 429 or a `RATELIMITED` answer) it stops, and

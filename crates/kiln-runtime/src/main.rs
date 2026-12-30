@@ -1,6 +1,7 @@
 mod config;
 mod daemon;
 mod deploy;
+mod explore;
 mod feature;
 mod gates;
 mod git;

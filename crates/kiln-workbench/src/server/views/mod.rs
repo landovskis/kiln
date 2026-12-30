@@ -25,6 +25,9 @@ pub(crate) fn waiting_detail(what: Waiting) -> &'static str {
         Waiting::ApprovePlan => "Plan awaiting your approval: move the work item out of Plan Review to approve it",
         Waiting::Answer => "Questions awaiting your answers: comment on the work item, then move it back to Ideating",
         Waiting::ApproveSpec => "Specification awaiting your approval: move the work item to Spec approved, or comment and move it back to Ideating",
+        Waiting::Judge => {
+            "Bug awaiting your judgment: move the work item out of Bug review, to To triage if it is real, or to Cancelled with the reason as a comment"
+        }
     }
 }
 

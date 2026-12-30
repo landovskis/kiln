@@ -206,6 +206,7 @@ mod tests {
             plan_review: None,
             handed_back: None,
             feature: None,
+            bug_review: None,
         }
     }
 

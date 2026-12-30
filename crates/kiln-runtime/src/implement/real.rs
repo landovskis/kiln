@@ -330,6 +330,8 @@ pub(crate) fn agent_name(station: Station) -> &'static str {
         Station::Feature => "feature",
         Station::FeatureReview => "feature-review",
         Station::Breakdown => "breakdown",
+        Station::Explore => "explore",
+        Station::Dedupe => "dedupe",
     }
 }
 
@@ -788,6 +790,8 @@ mod tests {
             Station::Feature,
             Station::FeatureReview,
             Station::Breakdown,
+            Station::Explore,
+            Station::Dedupe,
         ] {
             let name = agent_name(station);
             let text = std::fs::read_to_string(agents.join(format!("{name}.md"))).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -810,6 +814,8 @@ mod tests {
             (Station::Feature, "feature"),
             (Station::FeatureReview, "feature-review"),
             (Station::Breakdown, "breakdown"),
+            (Station::Explore, "explore"),
+            (Station::Dedupe, "dedupe"),
         ] {
             assert_eq!(agent_name(station), name);
         }

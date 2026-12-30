@@ -30,6 +30,7 @@ One folder per feature. New code goes in the folder of the feature that owns it.
 | `implement/` | The implement loop, the import of station commits, evidence. |
 | `ideate/` | The ideate loop. |
 | `feature/` | The feature loop: a request to a specification and its tasks. |
+| `explore/` | The exploratory loop: a daily run, its crawl, exploring session, replay, duplicate check and filing. |
 | `merge/` | The merge loop: preparing, batching, merging, SonarCloud. |
 | `deploy/` | The deploy loop. |
 | `notify/` | Telling and reminding the person. |

@@ -10,6 +10,7 @@ pub enum PlaceName {
     WatchDeploy,
     WaitingForPerson,
     AwaitPlanApproval,
+    BugReview,
     FeatureIdeating,
     FeatureAwaitAnswers,
     FeatureAwaitSpecApproval,
@@ -91,6 +92,8 @@ pub enum Waiting {
     Answer,
     /// A feature's specification, to approve by moving the request to Spec approved.
     ApproveSpec,
+    /// A bug an exploratory run found, to judge by moving it out of Bug review: to To triage when it is real, to Cancelled when not.
+    Judge,
 }
 
 impl PlaceName {
@@ -107,6 +110,7 @@ impl PlaceName {
             ("WatchDeploy", None) => PlaceName::WatchDeploy,
             ("WaitingForPerson", None) => PlaceName::WaitingForPerson,
             ("AwaitPlanApproval", None) => PlaceName::AwaitPlanApproval,
+            ("BugReview", None) => PlaceName::BugReview,
             ("FeatureIdeating", None) => PlaceName::FeatureIdeating,
             ("FeatureAwaitAnswers", None) => PlaceName::FeatureAwaitAnswers,
             ("FeatureAwaitSpecApproval", None) => PlaceName::FeatureAwaitSpecApproval,
@@ -138,6 +142,7 @@ impl PlaceName {
             PlaceName::WatchDeploy => "merged, deploy to watch".to_string(),
             PlaceName::WaitingForPerson => "handed back".to_string(),
             PlaceName::AwaitPlanApproval => "plan awaits approval".to_string(),
+            PlaceName::BugReview => "bug awaits judging".to_string(),
             PlaceName::FeatureIdeating => "request being worked on".to_string(),
             PlaceName::FeatureAwaitAnswers => "questions await answers".to_string(),
             PlaceName::FeatureAwaitSpecApproval => "specification awaits approval".to_string(),
@@ -176,9 +181,11 @@ impl PlaceName {
             | PlaceName::EvidenceAndPr => Column::Build,
             PlaceName::InReview => Column::Merge,
             PlaceName::WatchDeploy => Column::Deploy,
-            PlaceName::WaitingForPerson | PlaceName::AwaitPlanApproval | PlaceName::FeatureAwaitAnswers | PlaceName::FeatureAwaitSpecApproval => {
-                Column::HandedBack
-            }
+            PlaceName::WaitingForPerson
+            | PlaceName::AwaitPlanApproval
+            | PlaceName::BugReview
+            | PlaceName::FeatureAwaitAnswers
+            | PlaceName::FeatureAwaitSpecApproval => Column::HandedBack,
             PlaceName::Closed => Column::Done,
             PlaceName::FeatureIdeating | PlaceName::FeatureBreakdown | PlaceName::FeatureInDelivery | PlaceName::Unplaced | PlaceName::Unknown(_) => {
                 Column::Other
@@ -226,6 +233,7 @@ pub fn waits_for_person(place: &PlaceName, owner: Owner) -> Option<Waiting> {
         (PlaceName::AwaitPlanApproval, _) => Some(Waiting::ApprovePlan),
         (PlaceName::FeatureAwaitAnswers, _) => Some(Waiting::Answer),
         (PlaceName::FeatureAwaitSpecApproval, _) => Some(Waiting::ApproveSpec),
+        (PlaceName::BugReview, _) => Some(Waiting::Judge),
         (PlaceName::InReview, Owner::Merge) => Some(Waiting::Approve),
         _ => None,
     }
@@ -247,6 +255,14 @@ mod tests {
     #[test]
     fn await_plan_approval_round_trips() {
         assert_eq!(PlaceName::parse("AwaitPlanApproval"), PlaceName::AwaitPlanApproval);
+    }
+
+    #[test]
+    fn bug_review_round_trips_with_a_phrase_and_waits_in_the_handed_back_column() {
+        assert_eq!(PlaceName::parse("BugReview"), PlaceName::BugReview);
+        assert_eq!(PlaceName::BugReview.phrase(), "bug awaits judging");
+        assert_eq!(PlaceName::BugReview.column(), Column::HandedBack);
+        assert_eq!(format!("{:?}", Place::BugReview), "BugReview");
     }
 
     #[test]
@@ -371,6 +387,7 @@ mod tests {
             assert_eq!(waits_for_person(&PlaceName::AwaitPlanApproval, o), Some(Waiting::ApprovePlan));
             assert_eq!(waits_for_person(&PlaceName::FeatureAwaitAnswers, o), Some(Waiting::Answer));
             assert_eq!(waits_for_person(&PlaceName::FeatureAwaitSpecApproval, o), Some(Waiting::ApproveSpec));
+            assert_eq!(waits_for_person(&PlaceName::BugReview, o), Some(Waiting::Judge));
             for p in [PlaceName::FeatureIdeating, PlaceName::FeatureBreakdown, PlaceName::FeatureInDelivery] {
                 assert_eq!(waits_for_person(&p, o), None, "Kiln's turn: {p:?}");
             }
@@ -390,6 +407,7 @@ mod tests {
             | Place::WatchDeploy
             | Place::WaitingForPerson
             | Place::AwaitPlanApproval
+            | Place::BugReview
             | Place::FeatureIdeating
             | Place::FeatureAwaitAnswers
             | Place::FeatureAwaitSpecApproval
@@ -414,6 +432,7 @@ mod tests {
             Place::WatchDeploy,
             Place::WaitingForPerson,
             Place::AwaitPlanApproval,
+            Place::BugReview,
             Place::FeatureIdeating,
             Place::FeatureAwaitAnswers,
             Place::FeatureAwaitSpecApproval,

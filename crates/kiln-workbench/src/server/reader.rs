@@ -628,6 +628,7 @@ mod tests {
             hand_backs: 1,
             hand_back_reasons: vec![("tests fail".into(), 1)],
             left_out: 2,
+            explore: Default::default(),
         }
     }
 

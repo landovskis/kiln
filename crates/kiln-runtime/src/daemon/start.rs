@@ -9,7 +9,8 @@ use crate::daemon::units::{Unit, UnitLoop, lock_slug};
 use crate::shared::lock::{self, PassLock};
 
 /// Every loop kind.
-pub const ALL: [LoopKind; 7] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan, LoopKind::Ideate, LoopKind::Feature];
+pub const ALL: [LoopKind; 8] =
+    [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan, LoopKind::Ideate, LoopKind::Feature, LoopKind::Explore];
 
 /// The loops the daemon runs, and the ones it leaves alone with the reason.
 #[derive(Debug, PartialEq, Eq)]
@@ -18,8 +19,8 @@ pub struct Eligibility {
     pub skipped: Vec<(LoopKind, String)>,
 }
 
-/// The loops that may run for `cfg`: the five of the factory, and ideate and feature only when their sections turn them
-/// on. A `[feature]` with problems counts as on, so that its refusal says what they are.
+/// The loops that may run for `cfg`: the five of the factory, and ideate, feature and explore only when their sections turn
+/// them on. A `[feature]` or `[explore]` with problems counts as on, so that its refusal says what they are.
 fn candidates(cfg: &Config) -> Vec<LoopKind> {
     let mut kinds = vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan];
     if cfg.ideate().is_ok_and(|i| i.enabled) {
@@ -27,6 +28,9 @@ fn candidates(cfg: &Config) -> Vec<LoopKind> {
     }
     if cfg.feature().map_or_else(|problems| !problems.is_empty(), |f| f.enabled) {
         kinds.push(LoopKind::Feature);
+    }
+    if cfg.explore().map_or_else(|problems| !problems.is_empty(), |e| e.enabled) {
+        kinds.push(LoopKind::Explore);
     }
     kinds
 }
@@ -103,6 +107,7 @@ fn refusal(kind: LoopKind, cfg: &Config) -> Result<(), String> {
         LoopKind::Implement => crate::implement::cmd::implement_refusal(cfg, false),
         LoopKind::Ideate => crate::loops::ideate::ideate_refusal(cfg, false),
         LoopKind::Feature => crate::loops::feature::feature_refusal(cfg),
+        LoopKind::Explore => crate::loops::explore::explore_refusal(cfg),
     }
 }
 
@@ -277,6 +282,47 @@ mod tests {
         cfg.feature = Err(vec!["feature.max_task is not a setting".into()]);
         let got = eligible_loops(&cfg, false);
         assert!(got.skipped.iter().any(|(k, why)| *k == LoopKind::Feature && why.contains("max_task")), "{got:?}");
+    }
+
+    fn explore_on(enabled: bool) -> Config {
+        let mut cfg = cfg_with(&ALL_ON);
+        cfg.explore = Ok(crate::loops::explore::testkit::settings(enabled));
+        crate::loops::explore::testkit::statuses(&mut cfg);
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        // The session's thirty minutes fit in the station's timeout.
+        if let Ok(runner) = cfg.runner.as_mut() {
+            runner.timeout_seconds = 3600;
+        }
+        cfg
+    }
+
+    #[test]
+    fn the_daemon_runs_the_explore_loop_only_when_enabled() {
+        for dry_run in [false, true] {
+            let off = eligible_loops(&explore_on(false), dry_run);
+            assert!(!off.run.contains(&LoopKind::Explore) && off.skipped.is_empty(), "{off:?}");
+            assert_eq!(eligible_loops(&explore_on(true), dry_run).run.last(), Some(&LoopKind::Explore));
+        }
+        assert_eq!(
+            loop_lock_path(LoopKind::Explore, Path::new("/v/db"), "shop"),
+            loop_lock_path(LoopKind::Ideate, Path::new("/v/db"), "shop").with_file_name("explore-shop.lock")
+        );
+    }
+
+    #[test]
+    fn an_explore_loop_that_is_on_and_cannot_run_is_skipped_with_the_reason() {
+        let mut cfg = explore_on(true);
+        cfg.place.bug_review = None;
+        let got = eligible_loops(&cfg, false);
+        assert!(!got.run.contains(&LoopKind::Explore));
+        assert!(got.skipped.iter().any(|(k, why)| *k == LoopKind::Explore && why.contains("linear.states.bugReview")), "{got:?}");
+        let mut cfg = explore_on(true);
+        cfg.explore = Err(vec!["explore.max_bugz is not a setting".into()]);
+        let got = eligible_loops(&cfg, false);
+        assert!(got.skipped.iter().any(|(k, why)| *k == LoopKind::Explore && why.contains("max_bugz")), "{got:?}");
+        let mut cfg = explore_on(true);
+        cfg.notify = Ok(Default::default());
+        assert!(eligible_loops(&cfg, false).skipped.iter().any(|(k, why)| *k == LoopKind::Explore && why.contains("[notify]")));
     }
 
     #[test]

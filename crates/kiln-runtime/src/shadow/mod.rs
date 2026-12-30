@@ -72,6 +72,8 @@ pub fn shadow_once(
     states.extend(cfg.place.fallback.iter().cloned());
     states.push(cfg.place.working.clone());
     states.push(cfg.place.review.clone());
+    // A bug an exploratory run filed waits there for a person, and the workbench shows it.
+    states.extend(cfg.place.bug_review.iter().cloned());
     // The done state is the first closed state; the others are not read.
     let done_state = cfg.place.closed.first().map_or("", String::as_str);
 
@@ -97,6 +99,8 @@ pub fn shadow_once(
                 continue;
             }
         };
+        // A run's work item is made in the done state to keep a record, not to be delivered: no request, placed or not.
+        let raws: Vec<RawIssue> = raws.into_iter().filter(|raw| !cfg.exploratory_run_label.as_ref().is_some_and(|label| raw.labels.contains(label))).collect();
         unplaced.extend(routes.unplaced(&raws).into_iter().map(|i| i.key.clone()));
         for raw in &raws {
             let Some(project) = routes.route(raw.project_id.as_deref()) else {
@@ -370,6 +374,39 @@ mod tests {
         assert_eq!(report.errors[0].project, "name-p1");
         assert_eq!(report.errors[0].message, "CLM-12: command failed: CLM-12 is not a repository");
         assert_eq!(store.rows().len(), 2);
+    }
+
+    #[test]
+    fn a_bug_in_bug_review_is_read_and_waits_for_a_person() {
+        let mut cfg = config(vec![project("p1", false)]);
+        cfg.place.bug_review = Some("Bug review".into());
+        let mut issues = FakeIssues::default();
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(1, "Bug review", Some("p1"))]));
+        let dir = tempfile::tempdir().unwrap();
+        let report = run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
+        assert!(issues.calls.borrow()[0].contains("Bug review"), "the state is asked for: {:?}", issues.calls.borrow());
+        assert_eq!((report.decisions[0].place, report.decisions[0].owner), (Place::BugReview, Loop::None));
+        // Without the status configured it is not asked for.
+        let plain = config(vec![project("p1", false)]);
+        let none = FakeIssues::default();
+        run(&plain, &none, &FakeOthers::default(), &store_in(&dir));
+        assert!(!none.calls.borrow()[0].contains("Bug review"));
+    }
+
+    #[test]
+    fn a_run_item_is_no_request_the_workbench_places_or_lists() {
+        let mut cfg = config(vec![project("p1", false)]);
+        cfg.exploratory_run_label = Some("exploratoryRun".into());
+        let mut run_item = issue(2, "Done", Some("p1"));
+        run_item.labels = vec!["exploratoryRun".into()];
+        let mut stray = issue(3, "Done", None);
+        stray.labels = vec!["exploratoryRun".into()];
+        let mut issues = FakeIssues::default();
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1")), run_item, stray]));
+        let dir = tempfile::tempdir().unwrap();
+        let report = run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
+        assert_eq!(report.decisions.iter().map(|d| d.key.identifier.as_str()).collect::<Vec<_>>(), ["CLM-1"]);
+        assert!(report.unplaced.is_empty(), "no run item is left for a person to place: {:?}", report.unplaced);
     }
 
     #[test]

@@ -332,6 +332,8 @@ fn validator(station: Station, mode: StationMode) -> Option<Validator> {
         Station::Feature => Some(|v, raw| reply(v, raw, feature::parse_feature)),
         Station::FeatureReview => Some(|v, raw| reply(v, raw, feature::parse_review)),
         Station::Breakdown => Some(|v, raw| reply(v, raw, feature::parse_breakdown)),
+        Station::Explore => Some(|v, raw| reply(v, raw, crate::explore::answers::validate_explore)),
+        Station::Dedupe => Some(|v, raw| reply(v, raw, crate::explore::dedupe::validate_dedupe)),
         Station::Capture => None,
     }
 }
@@ -344,6 +346,8 @@ fn code_schema(station: Station, mode: StationMode) -> Option<&'static str> {
         (Station::Implement, StationMode::Default | StationMode::Red) => Some(code_answers::IMPLEMENT_SCHEMA),
         (Station::ProductOwner, StationMode::Default | StationMode::Red) => Some(OWNER_SCHEMA),
         (Station::TestWriter, StationMode::Red) => Some(code_answers::RED_TEST_WRITER_SCHEMA),
+        (Station::Explore, StationMode::Default | StationMode::Red) => Some(crate::explore::answers::EXPLORE_SCHEMA),
+        (Station::Dedupe, StationMode::Default | StationMode::Red) => Some(crate::explore::dedupe::DEDUPE_SCHEMA),
         (Station::TestWriter, StationMode::Default) => None,
         (
             Station::Triage
@@ -507,6 +511,11 @@ fn run_with(
 
 /// How the reason of a station refused because its work item has spent its token cap begins; `budget_hand_back` knows it by this.
 const BUDGET_REFUSED: &str = "REFUSED budget: ";
+/// Whether a station's failure reason says its work item has spent its token cap (and not that the cap could not be read).
+pub(crate) fn is_budget_refusal(why: &str) -> bool {
+    why.starts_with(BUDGET_REFUSED)
+}
+
 /// The text of the hand-back of a work item whose station was refused for its token cap: the reason `budget` alone on the first
 /// line (`metrics` groups hand-backs by it), then what happened and how a person lifts the cap. `None` for any other failure,
 /// the unreadable count included. `what` names the station, as `ask`'s do.
@@ -545,7 +554,7 @@ fn prepare(sandbox: &dyn Sandbox, cfg: &RunnerConfig, job: &StationJob, started_
     // the app's; no other station is provisioned, and settings without a role are a mistake.
     let role = match (job.station, job.mode) {
         (Station::Implement, _) | (Station::TestWriter, StationMode::Red) => Some(Role::Gate),
-        (Station::ProductOwner, _) => Some(Role::App),
+        (Station::ProductOwner | Station::Explore, _) => Some(Role::App),
         _ => None,
     };
     if job.provision != role || (role.is_none() && job.provisioning.is_some()) {

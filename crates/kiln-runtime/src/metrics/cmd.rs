@@ -10,7 +10,7 @@ use kiln_core::record::{Comment, Record, RecordKind, parse_record};
 use kiln_core::tracker::{SourceError, TeamFactsLister, WorkItemHistory, WorkItemReader};
 use kiln_core::trust::Trust;
 
-use super::rules::{MergeFacts, MetricsCfg, MonthFigures, NO_REASON, WorkItemFacts, hand_backs_of, months};
+use super::rules::{MergeFacts, MetricsCfg, MonthFigures, NO_REASON, RunFacts, WorkItemFacts, hand_backs_of, months};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome};
 use crate::merge::plan::of_newest_merge;
@@ -57,6 +57,10 @@ pub(crate) struct Settings<'a> {
     pub cfg: MetricsCfg,
     /// The bug label; `None` means no work item is a valid bug.
     pub bug_label: Option<&'a str>,
+    /// The label of an exploratory run's work item; `None` means no work item is one.
+    pub run_label: Option<&'a str>,
+    /// The state a bug an exploratory run filed waits in.
+    pub bug_review: Option<&'a str>,
     pub trust: &'a Trust,
 }
 
@@ -116,6 +120,41 @@ fn merge_facts(records: &[Record], trust: &Trust) -> Option<MergeFacts> {
     })
 }
 
+/// What a run's trusted records say of it: when it finished, and what it found.
+fn run_facts(comments: &[Comment], trust: &Trust) -> RunFacts {
+    use crate::explore::verdicts::{Verdict, parse_replay};
+    let mut facts = RunFacts::default();
+    for (comment, record) in comments.iter().filter_map(|c| parse_record(c).map(|r| (c, r))).filter(|(_, r)| trust.counts(r)) {
+        match record.kind {
+            RecordKind::RunFinished { .. } => facts.finished_at = facts.finished_at.map_or(Some(record.created_at), |at| Some(at.min(record.created_at))),
+            RecordKind::Explore { .. } => {
+                let n = crate::explore::text::explored_of_record(&comment.body).map_or(0, |e| e.candidates.len());
+                facts.candidates = facts.candidates.max(u32::try_from(n).unwrap_or(u32::MAX));
+            }
+            RecordKind::Replay => {
+                let n = parse_replay(&comment.body).map_or(0, |entries| entries.iter().filter(|e| e.verdict == Verdict::Reproduced).count());
+                facts.reproduced = facts.reproduced.max(u32::try_from(n).unwrap_or(u32::MAX));
+            }
+            RecordKind::Bug { .. } => facts.filed += 1,
+            _ => {}
+        }
+    }
+    facts
+}
+
+/// Whether a person moved the bug out of `state` (`Bug review`) and it has not been moved back: the last move of its state is to
+/// another one, and it was in `state` before.
+fn left_review(history: &[HistoryEvent], state: &str) -> bool {
+    let moves: Vec<(Option<&str>, &str)> = history
+        .iter()
+        .filter_map(|e| match &e.change {
+            Change::State { from, to } => Some((from.as_deref(), to.as_str())),
+            _ => None,
+        })
+        .collect();
+    moves.last().is_some_and(|(_, to)| *to != state) && moves.iter().any(|(from, _)| *from == Some(state))
+}
+
 fn enters(history: &[HistoryEvent], state: &str) -> bool {
     history.iter().any(|e| matches!(&e.change, Change::State { to, .. } if to == state))
 }
@@ -158,6 +197,37 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
     for fact in listed {
         let id = fact.identifier;
         let mut unreadable = false;
+        // A run's work item is no request: only its records are read, for the runs' own figures.
+        if set.run_label.is_some_and(|label| fact.labels.iter().any(|l| l == label)) {
+            let mut run = RunFacts::default();
+            if !fact.cancelled {
+                out.read += 1;
+                match src.reader.work_item(&id) {
+                    Ok(text) => run = run_facts(&text.comments, set.trust),
+                    Err(e) if rate_limited(&e) => return Err(stop(&id, &e)),
+                    Err(e) => {
+                        out.problems.push(format!("{id}: its comments could not be read, so what the run found is unknown: {e}"));
+                        out.unreadable += 1;
+                    }
+                }
+            }
+            out.items.push(WorkItemFacts {
+                created_at: fact.created_at,
+                done_at: fact.completed_at,
+                cancelled: fact.cancelled,
+                is_bug: false,
+                related_to: fact.related_to,
+                history: None,
+                hand_backs: Vec::new(),
+                merge: None,
+                is_feature: false,
+                requested_at: None,
+                run: Some(run),
+                left_bug_review: false,
+                identifier: id,
+            });
+            continue;
+        }
         let history = if fact.cancelled {
             None
         } else {
@@ -197,6 +267,7 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
             }
         }
         out.unreadable += u32::from(unreadable);
+        let left_bug_review = history.as_deref().zip(set.bug_review).is_some_and(|(h, state)| left_review(h, state));
         out.items.push(WorkItemFacts {
             created_at: fact.created_at,
             done_at: fact.completed_at,
@@ -208,6 +279,8 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
             merge,
             is_feature: requested_at.is_some(),
             requested_at,
+            run: None,
+            left_bug_review,
             identifier: id,
         });
     }
@@ -263,6 +336,20 @@ pub(crate) fn render(rows: &[MonthFigures]) -> String {
     }
     for r in rows.iter().filter(|r| r.features > 0) {
         text.push_str(&format!("Features {}: {} done, lead time median {} (request to Done)\n", r.month, r.features, duration(r.feature_lead_median_s)));
+    }
+    for r in rows.iter().filter(|r| !r.explore.is_empty()) {
+        let e = &r.explore;
+        let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        text.push_str(&format!(
+            "Exploratory runs {}: {}, {}, {} reproduced, {} filed; of the bugs filed: {} valid, {} rejected\n",
+            r.month,
+            plural(e.runs, "run", "runs"),
+            plural(e.candidates, "candidate", "candidates"),
+            e.reproduced,
+            e.filed,
+            e.valid,
+            e.rejected
+        ));
     }
     for r in rows.iter().filter(|r| !r.hand_back_reasons.is_empty()) {
         text.push_str(&format!("Hand-backs {}:\n", r.month));
@@ -327,7 +414,14 @@ pub fn run_metrics(args: &LoopArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     };
     let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
-    let settings = Settings { team: &cfg.linear_team, cfg: figures_cfg(&cfg), bug_label: cfg.bug_label.as_deref(), trust: &trust };
+    let settings = Settings {
+        team: &cfg.linear_team,
+        cfg: figures_cfg(&cfg),
+        bug_label: cfg.bug_label.as_deref(),
+        run_label: cfg.exploratory_run_label.as_deref(),
+        bug_review: cfg.place.bug_review.as_deref(),
+        trust: &trust,
+    };
     let now_s = crate::notify::system_ms() / 1000;
     execute(&Sources { facts: &linear, history: &linear, reader: &linear }, &settings, &mut store, &cfg.repo, now_s, out, err)
 }
@@ -430,6 +524,8 @@ mod tests {
 
     fn settings(trust: &Trust) -> Settings<'_> {
         Settings {
+            run_label: Some("exploratoryRun"),
+            bug_review: Some("Bug review"),
             team: "Cityloom",
             cfg: MetricsCfg {
                 done: "Done".into(),
@@ -442,6 +538,107 @@ mod tests {
             bug_label: Some("Bug"),
             trust,
         }
+    }
+
+    /// The comments of an exploratory run that found three candidates, reproduced two, filed one bug, and finished.
+    fn run_comments() -> Vec<Comment> {
+        use crate::explore::answers::{Candidate, Explored};
+        use crate::explore::driver::Action;
+        use crate::explore::file::run_record;
+        use crate::explore::rules::{Lang, Observation};
+        use crate::explore::verdicts::{ReplayEntry, Verdict, replay_record};
+        let candidate = |title: &str| Candidate {
+            title: title.into(),
+            page: "/maps.html".into(),
+            language: Lang::En,
+            expected: "it draws".into(),
+            actual: "an error".into(),
+            observation: Observation::ConsoleError(title.into()),
+            steps: vec![Action::Console],
+            severity_hint: None,
+        };
+        let explored = Explored { candidates: vec![candidate("a"), candidate("b"), candidate("c")], ..Explored::default() };
+        let fp = |n: u8| format!("v1:{}", format!("{n:02x}").repeat(32));
+        let entry = |index: usize, verdict: Verdict| {
+            let screenshot = (verdict == Verdict::Reproduced).then(|| "https://github.com/o/r/raw/ev/a.png".to_string());
+            ReplayEntry { index, fp: fp(index as u8), verdict, screenshot }
+        };
+        let replays = replay_record(&[entry(0, Verdict::Reproduced), entry(1, Verdict::Reproduced), entry(2, Verdict::NotReproduced)]);
+        let at = |t: i64, body: String| Comment { id: "c".into(), author: "alex".into(), created_at: t, body };
+        vec![
+            at(DEC + H, crate::explore::text::explore_record(&explored, 0)),
+            at(DEC + 2 * H, replays),
+            at(DEC + 3 * H, run_record(&fp(0), "B-1")),
+            at(DEC + 4 * H, crate::explore::text::run_finished(kiln_core::record::StopReason::Finished, Default::default())),
+        ]
+    }
+
+    #[test]
+    fn a_run_item_is_read_for_its_records_never_for_its_history_and_is_no_request() {
+        let memory = Memory {
+            items: vec![fact("R-1", &["exploratoryRun"], Some(DEC)), fact("A-1", &[], Some(DEC + 10 * H))],
+            histories: vec![("A-1", vec![mv(DEC, None, "Todo"), mv(DEC + 10 * H, Some("Todo"), "Done")])],
+            comments: vec![("R-1", run_comments())],
+            ..Memory::default()
+        };
+        let (outcome, out, err, store, _dir) = run(&memory);
+        assert_eq!(outcome, LoopOutcome::Ok { changed: true }, "{err}");
+        let row: MonthFigures =
+            serde_json::from_str(&store.db.query_row("SELECT json FROM metrics_months WHERE month = '2026-12'", [], |r| r.get::<_, String>(0)).unwrap())
+                .unwrap();
+        assert_eq!(row.requests, 1, "only the request");
+        assert_eq!((row.explore.runs, row.explore.candidates, row.explore.reproduced, row.explore.filed), (1, 3, 2, 1));
+        assert!(out.contains("Exploratory runs 2026-12: 1 run, 3 candidates, 2 reproduced, 1 filed"), "{out}");
+    }
+
+    #[test]
+    fn a_bug_moved_out_of_bug_review_and_back_still_waits() {
+        let out = vec![mv(DEC, None, "Bug review"), mv(DEC + H, Some("Bug review"), "To triage")];
+        assert!(left_review(&out, "Bug review"));
+        let back = vec![mv(DEC, None, "Bug review"), mv(DEC + H, Some("Bug review"), "To triage"), mv(DEC + 2 * H, Some("To triage"), "Bug review")];
+        assert!(!left_review(&back, "Bug review"));
+        assert!(!left_review(&[mv(DEC, None, "Bug review")], "Bug review"), "never moved");
+        assert!(left_review(
+            &[mv(DEC, None, "Bug review"), mv(DEC + H, Some("Bug review"), "To triage"), mv(DEC + 2 * H, Some("To triage"), "Done")],
+            "Bug review"
+        ));
+        assert!(!left_review(&[], "Bug review"));
+        assert!(!left_review(&[mv(DEC, None, "To triage"), mv(DEC + H, Some("To triage"), "Done")], "Bug review"), "never in Bug review");
+    }
+
+    #[test]
+    fn a_runs_records_from_a_stranger_count_for_nothing() {
+        let stranger: Vec<Comment> = run_comments().into_iter().map(|c| Comment { author: "eve".into(), ..c }).collect();
+        let memory = Memory { items: vec![fact("R-1", &["exploratoryRun"], Some(DEC))], comments: vec![("R-1", stranger)], ..Memory::default() };
+        let (_, _, _, store, _dir) = run(&memory);
+        let n: i64 = store.db.query_row("SELECT COUNT(*) FROM metrics_months", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "no request and no finished run: no month");
+    }
+
+    #[test]
+    fn a_bug_of_a_run_is_valid_once_its_history_shows_it_left_bug_review_and_rejected_when_cancelled() {
+        let mut cancelled = fact("B-2", &["Bug"], None);
+        cancelled.cancelled = true;
+        cancelled.related_to = v(&["R-1"]);
+        let mut valid = fact("B-1", &["Bug"], None);
+        valid.related_to = v(&["R-1"]);
+        let mut waiting = fact("B-3", &["Bug"], None);
+        waiting.related_to = v(&["R-1"]);
+        let memory = Memory {
+            items: vec![fact("R-1", &["exploratoryRun"], Some(DEC)), valid, cancelled, waiting],
+            histories: vec![
+                ("B-1", vec![mv(DEC, None, "Bug review"), mv(DEC + H, Some("Bug review"), "To triage")]),
+                ("B-3", vec![mv(DEC, None, "Bug review")]),
+            ],
+            comments: vec![("R-1", run_comments())],
+            ..Memory::default()
+        };
+        let (_, out, err, store, _dir) = run(&memory);
+        let row: MonthFigures =
+            serde_json::from_str(&store.db.query_row("SELECT json FROM metrics_months WHERE month = '2026-12'", [], |r| r.get::<_, String>(0)).unwrap())
+                .unwrap();
+        assert_eq!((row.explore.valid, row.explore.rejected), (1, 1), "{err}");
+        assert!(out.contains("of the bugs filed: 1 valid, 1 rejected"), "{out}");
     }
 
     fn run(memory: &Memory) -> (LoopOutcome, String, String, Store, tempfile::TempDir) {
@@ -481,6 +678,7 @@ mod tests {
             hand_backs: 0,
             hand_back_reasons: vec![],
             left_out: 0,
+            explore: Default::default(),
         }
     }
 

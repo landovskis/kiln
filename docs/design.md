@@ -46,7 +46,7 @@ Kiln was built in phases, each one switched on separately:
    Its answers were compared with the skills' own status table. Kiln wrote nothing outside its own database.
 2. **Read-only stations.** Commands (since removed) ran the triage station in a sandbox and compared its
    verdict with the skill's.
-3. **The loops, one at a time.** Deploy, intake, plan, merge, implement, ideate and feature, each behind its own `enabled` switch, each
+3. **The loops, one at a time.** Deploy, intake, plan, merge, implement, ideate, feature and explore, each behind its own `enabled` switch, each
    first run as a dry run and then watched for one pass.
 4. **The daemon and the workbench.** One long-running process with webhooks, and a web view of what Kiln has stored, which writes only which projects are
    paused (`project_pauses`).
@@ -124,7 +124,7 @@ The workspace has four crates:
 | `kiln-api` | The types the workbench's server and page share, and the store's tables, which the coordinator and the workbench both use. |
 | `kiln-workbench` | The `kiln-workbench` command: an HTTP API over Kiln's SQLite file (read-only but for project pauses), and the Leptos front end, compiled to WebAssembly, that it serves. |
 
-`crates/kiln-runtime/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `feature`, `daemon`, `shadow`), with
+`crates/kiln-runtime/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `feature`, `explore`, `daemon`, `shadow`), with
 the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`). A loop's rules, the pure
 decisions only it makes (triage's verdict, the implement loop's next step, the import checks, the merge plan and its
 gates, the deploy's verdict), live in its folder and do no I/O. That is a convention there: the crate does not enforce it.
@@ -206,6 +206,8 @@ labels stay an authority beside the `Handed Back` status, so a hand-back made be
 status is for the board. `docs/diagrams/states.puml` and `tracker-states.puml` mark which is which. Both new statuses are
 optional: without one the feature is off and the line behaves as before.
 
+`Bug review` is a status too, for a bug an exploratory run found: a person's turn, left only by a person (to `To triage` or `Cancelled`). A run's own work item is made in the done state and never read by another loop.
+
 A feature request is the exception: its five states (`Ideating`, `Needs answers`, `Spec review`, `Spec approved` and
 `In delivery`) are all tracker statuses, Kiln's turns too, since a person makes the request in one and moves it between them.
 
@@ -223,13 +225,14 @@ run as passes with named steps, and they move onto the runner one at a time (see
 | Deploy | Waits for each batch's deploy (`[deploy] timeout_minutes`), probes the repository's `site`, posts `deployed` and closes the work items. When the deploy failed it hands them back and files one Urgent fix work item in the intake state, related to the batch and named in a `deploy-fix` record on each; when the fix is Done it closes the batch (`[deploy] file_fix`). |
 | Ideate | A read-only station proposes new work items, which Kiln files in the tracker's proposal state. No other loop reads that state. |
 | Feature | Turns a request a trusted person made in `Ideating` into tasks, one step an item a pass, with three read-only stations (`feature` asks and writes, `feature-review` reviews, `breakdown` splits): copies the request, asks its questions (`Needs answers`), writes the PRD and the specification and has each reviewed, waits in `Spec review` for a person's move to `Spec approved`, breaks the specification into tasks, has the breakdown reviewed and files them in the intake state (`In delivery`), and closes the request when every task is closed. Round limits, and three failed steps in a row, hand it back; the record names the status that releases it. It sends the reminders of its own two waits. |
+| Explore | Once a day, one step a pass, each step a record on the run's own work item (`Exploratory run <date>`, in the done state), so a killed pass repeats nothing: a crawl of the app in English and fr-CA in the app sandbox; the read-only `explore` station, which drives the running app through a fixed vocabulary of browser actions and proposes candidate bugs as exact lists of actions; a replay of each in a fresh sandbox, twice, with no model, whose picture is the one filed; a fingerprint of page, language and observation against every `bug` item of the team in any state, and the read-only `dedupe` station against the rest; then at most `max_bugs` bugs filed in `Bug review`, related to the run, each with a `bug` record, and the person told once on the run item. After `max_failed_runs` failures in a row it pauses until a trusted person comments `resume`. Hand-backs do not apply: a run is no deliverable. |
 
 Two commands run beside the daemon, by hand:
 
 | Command | What it does |
 | --- | --- |
 | `kiln-runtime notify once` | Reminds the person a work item has waited for in `Plan Review`, `In Review` or `Handed Back`. Also a feature request in `Needs answers` or `Spec review`. The plan loop's sweep does the same, and the feature loop does it for those two. |
-| `kiln-runtime metrics` | Read-only: lead time, human wait, change failure and hand-backs per month from the tracker's history, stored in `metrics_months` for the workbench's overview card. No loop, lock or switch. |
+| `kiln-runtime metrics` | Read-only: lead time, human wait, change failure and hand-backs per month from the tracker's history, and the exploratory runs' counts and how their bugs were judged, stored in `metrics_months` for the workbench's overview card. No loop, lock or switch. |
 
 The tracker's states (ready, triage, backlog, review, done, proposal, the optional `planReview` and `handedBack`, and the five of a feature request) are named
 in the served repository's factory settings, not in Kiln. The `[budget]` cap is read before every station starts: a work item at

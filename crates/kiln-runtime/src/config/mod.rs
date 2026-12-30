@@ -94,6 +94,8 @@ pub struct Config {
     pub deploy_failed_label: String,
     /// `linear.labels.bug`: the label of a bug, which `metrics` counts as a failed change; `None` when not configured.
     pub bug_label: Option<String>,
+    /// `linear.labels.exploratoryRun`: the label of an exploratory run's work item; `None` when not configured.
+    pub exploratory_run_label: Option<String>,
     pub projects: Vec<ProjectConfig>,
     /// The `[[products]]`: their teams' projects are added to `projects` by `team_projects::resolve`, not by `load`.
     pub products: Vec<ProductConfig>,
@@ -117,6 +119,8 @@ pub struct Config {
     pub ideate: Result<IdeateConfig, Vec<String>>,
     /// The optional `[feature]` section, held the same way as `intake`: only the feature loop asks for it.
     pub feature: Result<FeatureConfig, Vec<String>>,
+    /// The optional `[explore]` section, held the same way as `intake`: only the exploratory loop asks for it.
+    pub explore: Result<ExploreConfig, Vec<String>>,
     /// The optional `[notify]` section, held the same way as `merge`: only the loops that notify ask for it.
     pub notify: Result<crate::notify::config::NotifyConfig, Vec<String>>,
     /// The optional `[merge]` section, held the same way as `intake`: only the merge loop asks for it.
@@ -238,6 +242,11 @@ impl Config {
     /// The `[feature]` settings, or one problem per bad key.
     pub fn feature(&self) -> Result<&FeatureConfig, &[String]> {
         self.feature.as_ref().map_err(Vec::as_slice)
+    }
+
+    /// The `[explore]` settings, or one problem per bad key.
+    pub fn explore(&self) -> Result<&ExploreConfig, &[String]> {
+        self.explore.as_ref().map_err(Vec::as_slice)
     }
 
     /// The `[merge]` settings, or one problem per bad key.
@@ -424,6 +433,30 @@ pub struct FeatureConfig {
     pub max_record_chars: usize,
 }
 
+/// The exploratory loop's settings (`[explore]` in Kiln's TOML). While it is enabled `linear.states.bugReview` and the labels
+/// `linear.labels.exploratoryRun` and `linear.labels.bug` must be set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExploreConfig {
+    /// Whether the exploratory loop runs. Absent means off.
+    pub enabled: bool,
+    /// A run is due when no run item was created in this many hours. Default 24.
+    pub interval_hours: u32,
+    /// The most turns the explore station may take. Default 60.
+    pub max_turns: u32,
+    /// The most wall-clock minutes the explore station may take. Default 30.
+    pub max_minutes: u32,
+    /// The most minutes the crawl may take. Default 10.
+    pub crawl_minutes: u32,
+    /// The most candidate bugs one run takes from the station. Default 10.
+    pub max_candidates: u32,
+    /// The most bugs one run files. Default 5.
+    pub max_bugs: u32,
+    /// Runs that fail in a row before the loop pauses itself. Default 3.
+    pub max_failed_runs: u32,
+    /// The most known bug items one run reads; over it nothing starts. Default 300.
+    pub known_items_max: u32,
+}
+
 /// How a station's Claude run is built and bounded (`[runner]` in Kiln's TOML).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerConfig {
@@ -486,7 +519,7 @@ impl RunnerConfig {
     }
 }
 
-const STATIONS: [Station; 15] = [
+const STATIONS: [Station; 17] = [
     Station::Triage,
     Station::Planner,
     Station::TestWriter,
@@ -502,6 +535,8 @@ const STATIONS: [Station; 15] = [
     Station::Feature,
     Station::FeatureReview,
     Station::Breakdown,
+    Station::Explore,
+    Station::Dedupe,
 ];
 
 /// The name a station goes by in `[runner.stations.<name>]`.
@@ -522,6 +557,8 @@ pub fn station_key(station: Station) -> &'static str {
         Station::Feature => "feature",
         Station::FeatureReview => "feature_review",
         Station::Breakdown => "breakdown",
+        Station::Explore => "explore",
+        Station::Dedupe => "dedupe",
     }
 }
 
@@ -614,6 +651,7 @@ struct RawToml {
     plan: Option<toml::Value>,
     ideate: Option<toml::Value>,
     feature: Option<toml::Value>,
+    explore: Option<toml::Value>,
     notify: Option<toml::Value>,
     merge: Option<toml::Value>,
     implement: Option<toml::Value>,
@@ -1159,6 +1197,85 @@ fn parse_feature(section: Option<&toml::Value>, missing_states: &[&str], same_st
     if problems.is_empty() { Ok(FeatureConfig { enabled, question_rounds, review_rounds, max_per_pass, max_tasks, max_record_chars }) } else { Err(problems) }
 }
 
+const DEFAULT_EXPLORE_INTERVAL_HOURS: u32 = 24;
+const DEFAULT_EXPLORE_MAX_TURNS: u32 = 60;
+const DEFAULT_EXPLORE_MAX_MINUTES: u32 = 30;
+const DEFAULT_EXPLORE_CRAWL_MINUTES: u32 = 10;
+const DEFAULT_EXPLORE_MAX_CANDIDATES: u32 = 10;
+const DEFAULT_EXPLORE_MAX_BUGS: u32 = 5;
+const DEFAULT_EXPLORE_MAX_FAILED_RUNS: u32 = 3;
+const DEFAULT_EXPLORE_KNOWN_ITEMS_MAX: u32 = 300;
+
+/// One line for each of `bug_review` and the other statuses that has the same name: a bug waiting for judging would be taken for
+/// the other's.
+fn explore_same_statuses(place: &PlaceConfig) -> Vec<String> {
+    let Some(bug_review) = &place.bug_review else { return Vec::new() };
+    let mut others: Vec<(String, &String)> = vec![("linear.states.working".into(), &place.working), ("linear.states.review".into(), &place.review)];
+    others.extend(place.plan_review.as_ref().map(|s| ("linear.states.planReview".to_string(), s)));
+    others.extend(place.handed_back.as_ref().map(|s| ("linear.states.handedBack".to_string(), s)));
+    if let Some(f) = &place.feature {
+        for (key, state) in FEATURE_STATE_KEYS.iter().zip([&f.ideating, &f.needs_answers, &f.spec_review, &f.spec_approved, &f.in_delivery]) {
+            others.push((format!("linear.states.{key}"), state));
+        }
+    }
+    others.push(("linear.intake".into(), &place.intake));
+    others.extend(place.fallback.iter().map(|s| ("linear.fallback".to_string(), s)));
+    others.extend(place.closed.iter().map(|s| ("a closed state".to_string(), s)));
+    others
+        .into_iter()
+        .filter(|(_, state)| *state == bug_review)
+        .map(|(key, _)| format!("linear.states.bugReview and {key} are both {bug_review:?}: [explore] is enabled and needs them to be different"))
+        .collect()
+}
+
+/// Reads `[explore]`: every key is optional, one problem per bad key, whatever the others hold. While it is enabled each of
+/// `missing` (the status and the two labels it needs) is a problem too, and so is each line of `same_states`.
+fn parse_explore(section: Option<&toml::Value>, missing: &[&str], same_states: Vec<String>) -> Result<ExploreConfig, Vec<String>> {
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(vec!["explore must be a table".to_string()]),
+    };
+    let mut enabled = false;
+    if let Some(value) = table.get("enabled") {
+        match value {
+            toml::Value::Boolean(b) => enabled = *b,
+            _ => problems.push("explore.enabled must be true or false".to_string()),
+        }
+    }
+    let mut whole = |key: &str, default: u32| match table.get(key) {
+        None => default,
+        Some(toml::Value::Integer(n)) if *n > 0 && u32::try_from(*n).is_ok() => *n as u32,
+        Some(_) => {
+            problems.push(format!("explore.{key} must be a whole number above 0"));
+            default
+        }
+    };
+    let interval_hours = whole("interval_hours", DEFAULT_EXPLORE_INTERVAL_HOURS);
+    let max_turns = whole("max_turns", DEFAULT_EXPLORE_MAX_TURNS);
+    let max_minutes = whole("max_minutes", DEFAULT_EXPLORE_MAX_MINUTES);
+    let crawl_minutes = whole("crawl_minutes", DEFAULT_EXPLORE_CRAWL_MINUTES);
+    let max_candidates = whole("max_candidates", DEFAULT_EXPLORE_MAX_CANDIDATES);
+    let max_bugs = whole("max_bugs", DEFAULT_EXPLORE_MAX_BUGS);
+    let max_failed_runs = whole("max_failed_runs", DEFAULT_EXPLORE_MAX_FAILED_RUNS);
+    let known_items_max = whole("known_items_max", DEFAULT_EXPLORE_KNOWN_ITEMS_MAX);
+    let known = ["enabled", "interval_hours", "max_turns", "max_minutes", "crawl_minutes", "max_candidates", "max_bugs", "max_failed_runs", "known_items_max"];
+    let mut unknown: Vec<&String> = table.keys().filter(|k| !known.contains(&k.as_str())).collect();
+    unknown.sort();
+    problems.extend(unknown.into_iter().map(|k| format!("explore.{k} is not a setting")));
+    if enabled {
+        problems.extend(missing.iter().map(|key| format!("{key} is missing: [explore] is enabled and needs it")));
+        problems.extend(same_states);
+    }
+    if problems.is_empty() {
+        Ok(ExploreConfig { enabled, interval_hours, max_turns, max_minutes, crawl_minutes, max_candidates, max_bugs, max_failed_runs, known_items_max })
+    } else {
+        Err(problems)
+    }
+}
+
 /// The merge test run's default patience, in minutes.
 const DEFAULT_TEST_TIMEOUT_MINUTES: u32 = 180;
 
@@ -1608,7 +1725,9 @@ fn parse_sandbox(
     mounted: &[(&str, PathBuf)],
 ) -> Result<Option<SandboxConfig>, Vec<String>> {
     let table = match section {
-        None if required => return Err(vec!["[sandbox] is missing: it is required while [implement], [intake], [ideate] or [feature] is enabled".to_string()]),
+        None if required => {
+            return Err(vec!["[sandbox] is missing: it is required while [implement], [intake], [ideate], [feature] or [explore] is enabled".to_string()]);
+        }
         None => return Ok(None),
         Some(toml::Value::Table(t)) => t,
         Some(_) => return Err(vec!["sandbox must be a table".to_string()]),
@@ -1816,6 +1935,8 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let plan_review = optional_text(f, "linear.states.planReview", &mut problems);
     let handed_back = optional_text(f, "linear.states.handedBack", &mut problems);
     let (feature_place, missing_feature_states) = feature_states(f, &mut problems);
+    let bug_review = optional_text(f, "linear.states.bugReview", &mut problems);
+    let exploratory_run_label = optional_text(f, "linear.labels.exploratoryRun", &mut problems);
     let done_state = done.clone();
     let mut closed = vec![done];
     for extra in [CANCELED, "Duplicate"] {
@@ -1851,7 +1972,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         implement_keys.push("linear.fallback must name the triage state first".to_string());
     }
     let states = StateNames { working: working.clone(), review: review.clone(), triage, done: done_state.clone() };
-    let place = PlaceConfig { intake, fallback, working, review, closed, wait_labels, plan_review, handed_back, feature: feature_place };
+    let place = PlaceConfig { intake, fallback, working, review, closed, wait_labels, plan_review, handed_back, feature: feature_place, bug_review };
 
     let mut allowed_authors = Vec::new();
     let mut db_path = PathBuf::new();
@@ -1866,6 +1987,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut plan_section = Err(Vec::new());
     let mut ideate_section = Err(Vec::new());
     let mut feature_section = Err(Vec::new());
+    let mut explore_section = Err(Vec::new());
     let mut notify_section = Err(Vec::new());
     let mut merge_section = Err(Vec::new());
     let mut implement_section = Err(Vec::new());
@@ -1892,6 +2014,16 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         plan_section = parse_plan(raw.plan.as_ref());
         ideate_section = parse_ideate(raw.ideate.as_ref(), f);
         feature_section = parse_feature(raw.feature.as_ref(), &missing_feature_states, same_statuses(&place));
+        let missing_explore: Vec<&str> = [
+            ("linear.states.bugReview", place.bug_review.is_some()),
+            ("linear.labels.exploratoryRun", exploratory_run_label.is_some()),
+            ("linear.labels.bug", bug_label.is_some()),
+        ]
+        .into_iter()
+        .filter(|(_, set)| !set)
+        .map(|(key, _)| key)
+        .collect();
+        explore_section = parse_explore(raw.explore.as_ref(), &missing_explore, explore_same_statuses(&place));
         notify_section = crate::notify::config::parse_notify(raw.notify.as_ref());
         merge_section = parse_merge(raw.merge.as_ref(), root);
         implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
@@ -1908,7 +2040,8 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         let needed = implement_section.as_ref().is_ok_and(|i| i.enabled)
             || intake_section.as_ref().is_ok_and(|i| i.enabled)
             || ideate_section.as_ref().is_ok_and(|i| i.enabled)
-            || feature_section.as_ref().is_ok_and(|f| f.enabled);
+            || feature_section.as_ref().is_ok_and(|f| f.enabled)
+            || explore_section.as_ref().is_ok_and(|e| e.enabled);
         // The folders a station's or a gate's sandbox mounts, read-only but readable by what runs there.
         let mut mounted = vec![("the main checkout", root.to_path_buf()), ("the worktrees", worktrees_dir(root, BESIDE_MAIN))];
         if !worktrees.is_empty() {
@@ -2018,6 +2151,8 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         plan: plan_section,
         ideate: ideate_section,
         feature: feature_section,
+        explore: explore_section,
+        exploratory_run_label,
         notify: notify_section,
         merge: merge_section,
         rounds_red,
@@ -3623,16 +3758,20 @@ mod tests {
     #[test]
     fn the_feature_stations_take_overrides_under_their_own_names() {
         let runner = runner_with(
-            "[runner.stations.feature]\nmodel = \"claude-opus-5\"\n[runner.stations.feature_review]\nmemory = \"8g\"\n[runner.stations.breakdown]\ntimeout_seconds = 900\n",
+            "[runner.stations.feature]\nmodel = \"claude-opus-5\"\n[runner.stations.feature_review]\nmemory = \"8g\"\n[runner.stations.breakdown]\ntimeout_seconds = 900\n[runner.stations.explore]\ntimeout_seconds = 2400\nmodel = \"claude-opus-5\"\n",
         )
         .expect("runner");
         assert_eq!(runner.for_station(Station::Feature).model, "claude-opus-5");
         assert_eq!(runner.for_station(Station::FeatureReview).memory, "8g");
         assert_eq!(runner.for_station(Station::Breakdown).timeout_seconds, 900);
+        assert_eq!((runner.for_station(Station::Explore).timeout_seconds, runner.for_station(Station::Explore).model.as_str()), (2400, "claude-opus-5"));
         // The others, and the stations' own keys, are untouched.
         assert_eq!(runner.for_station(Station::Feature).memory, "4g");
         assert_eq!(runner.for_station(Station::Ideate), runner);
-        assert_eq!([Station::Feature, Station::FeatureReview, Station::Breakdown].map(station_key), ["feature", "feature_review", "breakdown"]);
+        assert_eq!(
+            [Station::Feature, Station::FeatureReview, Station::Breakdown, Station::Explore, Station::Dedupe].map(station_key),
+            ["feature", "feature_review", "breakdown", "explore", "dedupe"]
+        );
         // Every station has its own key.
         let keys: std::collections::BTreeSet<_> = STATIONS.iter().map(|s| station_key(*s)).collect();
         assert_eq!(keys.len(), STATIONS.len());
@@ -3980,6 +4119,110 @@ mod tests {
         let problems = cfg.sandbox().unwrap_err();
         assert!(problems.len() == 1 && problems[0].starts_with("[sandbox] is missing") && problems[0].contains("[feature]"), "{problems:?}");
         assert_eq!(feature_cfg(Some("enabled = false\n"), true).expect("loads").sandbox().map_err(<[String]>::to_vec), Ok(None));
+    }
+
+    const EXPLORE_KEYS: &str = "\"done\": \"Done\", \"bugReview\": \"Bug review\"";
+
+    fn explore_cfg(explore: Option<&str>, keys: bool) -> Result<Config, Vec<String>> {
+        let (dir, token) = setup();
+        if keys {
+            let json = FIXTURE
+                .replace("\"done\": \"Done\"", EXPLORE_KEYS)
+                .replace("\"blocked\": \"blocked\"", "\"blocked\": \"blocked\", \"bug\": \"Bug\", \"exploratoryRun\": \"Exploratory run\"");
+            fs::write(factory_of(dir.path()).join("config.json"), json).unwrap();
+        }
+        let body = match explore {
+            Some(keys) => format!("{}\n[explore]\n{keys}", good_toml(&token)),
+            None => good_toml(&token),
+        };
+        load(dir.path(), &toml_for(dir.path(), &body))
+    }
+
+    #[test]
+    fn explore_settings_default_and_refuse_unknown_keys() {
+        let cfg = explore_cfg(None, false).expect("loads");
+        let expected = crate::loops::explore::testkit::settings(false);
+        assert_eq!(cfg.explore(), Ok(&expected));
+        assert_eq!(explore_cfg(Some(""), false).unwrap().explore(), Ok(&expected));
+        assert_eq!(cfg.place.bug_review, None);
+        assert_eq!(cfg.exploratory_run_label, None);
+
+        let cfg = explore_cfg(
+            Some("enabled = true\ninterval_hours = 12\nmax_turns = 5\nmax_minutes = 6\ncrawl_minutes = 7\nmax_candidates = 8\nmax_bugs = 2\nmax_failed_runs = 4\nknown_items_max = 50\n"),
+            true,
+        )
+        .expect("loads");
+        assert_eq!(
+            cfg.explore(),
+            Ok(&ExploreConfig {
+                enabled: true,
+                interval_hours: 12,
+                max_turns: 5,
+                max_minutes: 6,
+                crawl_minutes: 7,
+                max_candidates: 8,
+                max_bugs: 2,
+                max_failed_runs: 4,
+                known_items_max: 50
+            })
+        );
+        assert_eq!(cfg.place.bug_review.as_deref(), Some("Bug review"));
+        assert_eq!(cfg.exploratory_run_label.as_deref(), Some("Exploratory run"));
+
+        let cfg = explore_cfg(Some("enabled = \"yes\"\nmax_bugs = \"5\"\nmax_bugz = 5\n"), false).unwrap();
+        assert_eq!(
+            cfg.explore().unwrap_err(),
+            ["explore.enabled must be true or false", "explore.max_bugs must be a whole number above 0", "explore.max_bugz is not a setting"]
+        );
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("explore = 3\n{}", good_toml(&token)));
+        assert_eq!(load(dir.path(), &toml).unwrap().explore().unwrap_err(), ["explore must be a table"]);
+    }
+
+    #[test]
+    fn a_zero_or_negative_explore_limit_is_refused() {
+        for key in ["interval_hours", "max_turns", "max_minutes", "crawl_minutes", "max_candidates", "max_bugs", "max_failed_runs", "known_items_max"] {
+            for value in ["0", "-1"] {
+                let cfg = explore_cfg(Some(&format!("{key} = {value}\n")), false).unwrap();
+                assert_eq!(cfg.explore().unwrap_err(), [format!("explore.{key} must be a whole number above 0")], "{key} = {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_status_and_labels_are_required_when_explore_is_enabled() {
+        let cfg = explore_cfg(Some("enabled = true\n"), false).unwrap();
+        let problems = cfg.explore().unwrap_err();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        for key in ["linear.states.bugReview", "linear.labels.exploratoryRun", "linear.labels.bug"] {
+            assert!(problems.iter().any(|p| p.contains(key)), "{key}: {problems:?}");
+        }
+        // Off, the missing keys are nobody's problem.
+        assert!(explore_cfg(Some("enabled = false\n"), false).unwrap().explore().is_ok());
+        assert!(explore_cfg(Some("enabled = true\n"), true).unwrap().explore().is_ok_and(|e| e.enabled));
+    }
+
+    #[test]
+    fn bug_review_must_differ_from_every_other_status_when_explore_is_enabled() {
+        for (from, other) in [("\"working\": \"In Progress\"", "linear.states.working"), ("\"review\": \"In Review\"", "linear.states.review")] {
+            let (dir, token) = setup();
+            let name = from.split(": ").nth(1).unwrap();
+            let json = FIXTURE
+                .replace("\"done\": \"Done\"", &format!("\"done\": \"Done\", \"bugReview\": {name}"))
+                .replace("\"blocked\": \"blocked\"", "\"blocked\": \"blocked\", \"bug\": \"Bug\", \"exploratoryRun\": \"Run\"");
+            fs::write(factory_of(dir.path()).join("config.json"), json).unwrap();
+            let toml = toml_for(dir.path(), &format!("{}\n[explore]\nenabled = true\n", good_toml(&token)));
+            let problems = load(dir.path(), &toml).unwrap().explore().unwrap_err().to_vec();
+            assert!(problems.iter().any(|p| p.contains("linear.states.bugReview") && p.contains(other)), "{other}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn the_sandbox_is_required_while_the_explore_loop_is_enabled() {
+        let cfg = explore_cfg(Some("enabled = true\n"), true).expect("loads");
+        let problems = cfg.sandbox().unwrap_err();
+        assert!(problems.len() == 1 && problems[0].starts_with("[sandbox] is missing") && problems[0].contains("[explore]"), "{problems:?}");
+        assert_eq!(explore_cfg(Some("enabled = false\n"), true).expect("loads").sandbox().map_err(<[String]>::to_vec), Ok(None));
     }
 
     /// A workspace with repositories `O/App` and `o/site`, their clones' folders, and `runner` as the `[runner]` body.

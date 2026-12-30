@@ -13,6 +13,8 @@ pub enum Gate {
     Answers,
     /// A feature's specification waiting for approval (`Spec review`).
     Spec,
+    /// A bug an exploratory run found, waiting for a person to judge it (`Bug review`). Told once per run, on the run's work item.
+    Bug,
 }
 
 impl Gate {
@@ -62,8 +64,8 @@ impl NotifyConfig {
             Gate::Plan => &self.plan,
             Gate::Pull => &self.pull,
             Gate::HandBack => &self.handback,
-            // The requester's: the owner stands in when they cannot be told.
-            Gate::Answers | Gate::Spec => &None,
+            // The requesters' (the owner stands in when they cannot be told) and the owner's alone: no key of their own yet.
+            Gate::Answers | Gate::Spec | Gate::Bug => &None,
         };
         own.as_deref().or(self.owner.as_deref())
     }
@@ -164,6 +166,14 @@ mod tests {
         assert_eq!(c.person_for(Gate::Answers), Some("o@example.com"));
         assert_eq!(c.person_for(Gate::Spec), Some("o@example.com"));
         assert_eq!(parse_notify(None).unwrap().person_for(Gate::Answers), None);
+    }
+
+    #[test]
+    fn a_bug_is_the_owners_to_judge_and_no_requesters() {
+        let c = parse("[notify]\nowner = \"o@example.com\"\nplan = \"p@example.com\"\n").unwrap();
+        assert_eq!(c.person_for(Gate::Bug), Some("o@example.com"));
+        assert!(!Gate::Bug.is_the_requesters());
+        assert_eq!(parse_notify(None).unwrap().person_for(Gate::Bug), None);
     }
 
     #[test]

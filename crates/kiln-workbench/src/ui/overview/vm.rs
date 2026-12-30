@@ -162,6 +162,7 @@ impl OverviewVm {
                         Waiting::ApprovePlan => "Approve plan",
                         Waiting::Answer => "Answer",
                         Waiting::ApproveSpec => "Approve specification",
+                        Waiting::Judge => "Judge",
                     },
                     detail: row.detail.clone(),
                     approve_note: (row.what == Waiting::Approve).then_some(APPROVE_ON_GITHUB),
@@ -195,6 +196,13 @@ mod tests {
         assert_eq!(untitled.title, "CLM-901");
         assert_eq!((untitled.kind, untitled.approve_note), ("Approve", Some("Approve on GitHub")));
         assert_eq!(vm.waiting[2].title, HOSTILE);
+    }
+
+    #[test]
+    fn a_bug_to_judge_is_a_waiting_row_of_its_own_kind() {
+        let mut overview = sample::overview();
+        overview.waiting[0].what = Waiting::Judge;
+        assert_eq!(OverviewVm::from_api(&overview).waiting[0].kind, "Judge");
     }
 
     #[test]

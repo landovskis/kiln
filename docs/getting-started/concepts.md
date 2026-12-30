@@ -30,6 +30,7 @@ A flow is a pipeline of **phases**, and each phase has a **loop**. One pass of a
 | [Deploy](../guide/loops/deploy.md) | Waits for the deploy, probes the site, closes the work items. |
 | [Ideate](../guide/loops/ideate.md) | Proposes new work items into a state no other loop reads. |
 | [Feature](../guide/loops/feature.md) | Turns a person's request into questions, a PRD, a specification to approve, and tasks for the other loops. |
+| [Explore](../guide/loops/explore.md) | Tries a build of `main` the way a user would, and files the bugs it can show twice in `Bug review` for a person to judge. |
 
 ## Stations, gates and guards
 
@@ -52,6 +53,8 @@ A **station** is one agent's job, such as the planner or the reviewer. It runs a
 | Feature (questions, PRD, specification) | `feature` |
 | Feature review | `feature_review` |
 | Breakdown into tasks | `breakdown` |
+| Exploratory testing | `explore` |
+| Duplicate bug check | `dedupe` |
 
 A loop is an ordered list of **tasks**. A task is done when its **gates** pass. A gate is never a model: it reads facts (a
 record, a pull request's state, a branch) or runs a fixed program such as `gate.py green`. A task run by a station also

@@ -17,6 +17,7 @@ pub const APPROVE_WAIT: &str = "Waiting for you: approve the PR on GitHub";
 pub const APPROVE_PLAN_WAIT: &str = "Waiting for you: approve the plan by moving the work item out of Plan Review";
 pub const ANSWER_WAIT: &str = "Waiting for you: answer the questions in comments, then move the work item back to Ideating";
 pub const APPROVE_SPEC_WAIT: &str = "Waiting for you: approve the specification by moving the work item to Spec approved";
+pub const JUDGE_WAIT: &str = "Waiting for you: judge the bug by moving the work item to To triage, or to Cancelled with the reason in a comment";
 
 /// What the Pipeline screen shows for its feed's current state.
 #[derive(Debug, Clone, PartialEq)]
@@ -156,6 +157,7 @@ impl CardVm {
             (Some(Waiting::ApprovePlan), _) => Some(APPROVE_PLAN_WAIT.to_string()),
             (Some(Waiting::Answer), _) => Some(ANSWER_WAIT.to_string()),
             (Some(Waiting::ApproveSpec), _) => Some(APPROVE_SPEC_WAIT.to_string()),
+            (Some(Waiting::Judge), _) => Some(JUDGE_WAIT.to_string()),
             (None, Some(what)) => Some(format!("Waiting for you: {what}")),
             (None, None) => None,
         };
@@ -211,6 +213,12 @@ mod tests {
         assert_eq!(waits(PlaceName::FeatureAwaitAnswers).as_deref(), Some(ANSWER_WAIT));
         assert_eq!(waits(PlaceName::FeatureAwaitSpecApproval).as_deref(), Some(APPROVE_SPEC_WAIT));
         assert_eq!(waits(PlaceName::FeatureInDelivery), None);
+    }
+
+    #[test]
+    fn a_bug_in_bug_review_says_it_waits_to_be_judged() {
+        let card = crate::ui::pipeline::sample::card("CLM-952", Some("A bug"), PlaceName::BugReview, kiln_api::Owner::None);
+        assert_eq!(CardVm::from_api(&card).waits.as_deref(), Some(JUDGE_WAIT));
     }
 
     #[test]

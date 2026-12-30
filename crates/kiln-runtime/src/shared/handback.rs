@@ -81,6 +81,7 @@ mod tests {
             plan_review: None,
             handed_back: handed_back.map(str::to_string),
             feature: None,
+            bug_review: None,
         }
     }
 

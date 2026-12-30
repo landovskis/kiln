@@ -139,6 +139,33 @@ pub struct MetricsRow {
     pub hand_back_reasons: Vec<(String, u32)>,
     /// Work items that ended in the month and were not counted because their history could not be read.
     pub left_out: u32,
+    /// What the exploratory runs of the month found. Older JSON without it reads as none.
+    #[serde(default)]
+    pub explore: ExploreFigures,
+}
+
+/// One month of the exploratory runs' figures: the runs that finished in it, and the bugs they filed in it, judged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExploreFigures {
+    /// Runs that finished in the month.
+    pub runs: u32,
+    /// What those runs' sessions proposed.
+    pub candidates: u32,
+    /// What the replays showed twice.
+    pub reproduced: u32,
+    /// What was filed in `Bug review`.
+    pub filed: u32,
+    /// Of the bugs filed in the month: moved out of `Bug review` by a person (to `To triage` or beyond).
+    pub valid: u32,
+    /// Of the bugs filed in the month: cancelled.
+    pub rejected: u32,
+}
+
+impl ExploreFigures {
+    /// Whether no run finished and no bug was filed in the month.
+    pub fn is_empty(&self) -> bool {
+        *self == ExploreFigures::default()
+    }
 }
 
 /// A row that points somewhere.

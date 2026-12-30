@@ -26,6 +26,7 @@ fn deadline(kind: LoopKind, d: &Deadlines) -> u64 {
         LoopKind::Implement => d.implement,
         LoopKind::Ideate => d.ideate,
         LoopKind::Feature => d.feature,
+        LoopKind::Explore => d.explore,
     }
 }
 
@@ -78,7 +79,7 @@ mod tests {
     use super::*;
     use crate::daemon::worker::new_slots;
 
-    const D: Deadlines = Deadlines { deploy: 10, merge: 20, intake: 30, plan: 35, implement: 40, ideate: 50, feature: 60 };
+    const D: Deadlines = Deadlines { deploy: 10, merge: 20, intake: 30, plan: 35, implement: 40, ideate: 50, feature: 60, explore: 70 };
 
     /// The one unit of the tests that need no other.
     const UNIT: &str = "alpha";
@@ -106,6 +107,12 @@ mod tests {
             late(LoopKind::Deploy),
             "no overflow"
         );
+    }
+
+    #[test]
+    fn the_explore_loop_has_a_deadline_of_its_own() {
+        assert_eq!(overdue(&[running(LoopKind::Explore, 100)], 170_000, &D), None);
+        assert_eq!(overdue(&[running(LoopKind::Explore, 100)], 171_000, &D), late(LoopKind::Explore));
     }
 
     #[test]
