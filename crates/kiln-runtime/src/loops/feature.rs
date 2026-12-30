@@ -41,7 +41,7 @@ pub fn run_feature_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &
         &RealShell { interrupted: sandbox::interrupted },
         err,
         &|a| crate::linear::team_projects::load_resolved(&a.root, &a.config),
-        &mut |_, cfg, err| match feature_pass_once(&cfg, LINEAR_URL, mode == Mode::DryRun, out, err) {
+        &mut |_, cfg, err| match feature_pass_once(&cfg, LINEAR_URL, mode, out, err) {
             Ok(outcome) => outcome,
             Err(message) => LoopOutcome::Refused(message),
         },
@@ -98,7 +98,8 @@ fn render_report(report: &FeatureReport, dry_run: bool) -> (String, bool) {
 }
 
 /// One pass for one product's configuration. `Err` is a refusal.
-fn feature_pass_once(cfg: &Config, linear_url: &str, dry_run: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<LoopOutcome, String> {
+fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> Result<LoopOutcome, String> {
+    let dry_run = mode == Mode::DryRun;
     feature_refusal(cfg)?;
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
@@ -148,8 +149,13 @@ fn feature_pass_once(cfg: &Config, linear_url: &str, dry_run: bool, out: &mut dy
     let report = feature_once(&env);
     let (text, ok) = render_report(&report, dry_run);
     let _ = write!(out, "{text}");
+    Ok(outcome(&report, dry_run, ok))
+}
+
+/// How a pass ended. Only a live one that took a step changed something.
+fn outcome(report: &FeatureReport, dry_run: bool, ok: bool) -> LoopOutcome {
     let changed = !dry_run && !report.lines.is_empty();
-    Ok(if ok { LoopOutcome::Ok { changed } } else { LoopOutcome::Errors { changed } })
+    if ok { LoopOutcome::Ok { changed } } else { LoopOutcome::Errors { changed } }
 }
 
 /// A configuration with a feature loop, for the tests of what starts it.
@@ -236,9 +242,9 @@ mod tests {
         (url, asked)
     }
 
-    fn run(cfg: &Config, url: &str, dry_run: bool) -> (Result<LoopOutcome, String>, String) {
+    fn run(cfg: &Config, url: &str, mode: Mode) -> (Result<LoopOutcome, String>, String) {
         let mut out = Vec::new();
-        let ended = feature_pass_once(cfg, url, dry_run, &mut out, &mut Vec::new());
+        let ended = feature_pass_once(cfg, url, mode, &mut out, &mut Vec::new());
         (ended, String::from_utf8(out).unwrap())
     }
 
@@ -246,8 +252,8 @@ mod tests {
     fn the_feature_loop_is_skipped_when_not_enabled() {
         let dir = tempfile::tempdir().unwrap();
         let (url, asked) = linear();
-        for dry_run in [false, true] {
-            let why = run(&cfg(dir.path(), false), &url, dry_run).0.unwrap_err();
+        for mode in [Mode::Live, Mode::DryRun] {
+            let why = run(&cfg(dir.path(), false), &url, mode).0.unwrap_err();
             assert!(why.starts_with("the pass is refused: ") && why.contains("[feature] enabled is not true"), "{why}");
         }
         assert!(asked.lock().unwrap().is_empty(), "nothing is read");
@@ -258,7 +264,7 @@ mod tests {
     fn a_dry_run_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let (url, asked) = linear();
-        let (ended, out) = run(&cfg(dir.path(), true), &url, true);
+        let (ended, out) = run(&cfg(dir.path(), true), &url, Mode::DryRun);
         assert_eq!(ended, Ok(LoopOutcome::Ok { changed: false }), "{out}");
         assert!(out.starts_with("Feature dry run: ") && out.contains("CLM-1: would "), "{out}");
         assert!(asked.lock().unwrap().iter().all(|q| !q.contains("mutation")), "{asked:?}");
@@ -272,13 +278,13 @@ mod tests {
         let (url, asked) = linear();
         assert_eq!(feature_lock_path(&cfg.db_path), dir.path().join("state/feature.lock"));
         let held = crate::begin_live_pass_with(&feature_lock_path(&cfg.db_path), &cfg.db_path, &mut Vec::new()).unwrap().unwrap();
-        let (ended, out) = run(&cfg, &url, false);
+        let (ended, out) = run(&cfg, &url, Mode::Live);
         assert_eq!(ended, Ok(LoopOutcome::LockBusy));
         assert!(out.contains("another pass is running"), "{out}");
         assert!(asked.lock().unwrap().is_empty());
         // Once it is over a pass goes on: here to the runner, which this configuration has not.
         drop(held);
-        assert!(run(&cfg, &url, false).0.is_err());
+        assert!(run(&cfg, &url, Mode::Live).0.is_err());
     }
 
     #[test]
@@ -291,7 +297,7 @@ mod tests {
         assert!(client.looks_in("Next up") && client.looks_in("Triage"));
         assert_eq!(client.own_user_id().unwrap(), "u-kiln");
         // The pass itself, with a client that did not look there, or no identity, would be refused.
-        let (ended, out) = run(&cfg, &url, true);
+        let (ended, out) = run(&cfg, &url, Mode::DryRun);
         assert_eq!(ended, Ok(LoopOutcome::Ok { changed: false }), "{out}");
         assert!(asked.lock().unwrap().iter().any(|q| q.contains("viewer")));
     }
@@ -301,8 +307,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = cfg(dir.path(), true);
         cfg.place.feature.as_mut().unwrap().spec_review = "Review the spec".into();
-        let why = run(&cfg, &linear().0, true).0.unwrap_err();
+        let why = run(&cfg, &linear().0, Mode::DryRun).0.unwrap_err();
         assert!(why.contains("Review the spec") && why.contains("linear.states.specReview"), "{why}");
+    }
+
+    #[test]
+    fn only_a_live_pass_that_took_a_step_changed_something() {
+        let idle = FeatureReport::default();
+        let stepped = FeatureReport { lines: vec!["CLM-1: a step".into()], ..Default::default() };
+        assert_eq!(outcome(&stepped, false, true), LoopOutcome::Ok { changed: true });
+        assert_eq!(outcome(&stepped, false, false), LoopOutcome::Errors { changed: true });
+        assert_eq!(outcome(&stepped, true, true), LoopOutcome::Ok { changed: false });
+        assert_eq!(outcome(&idle, false, true), LoopOutcome::Ok { changed: false });
     }
 
     #[test]

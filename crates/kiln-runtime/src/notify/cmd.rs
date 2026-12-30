@@ -184,5 +184,7 @@ mod tests {
         env.writer.set_state("CLM-1", "Handed Back").unwrap();
         assert!(tracker.calls.borrow().is_empty(), "{:?}", tracker.calls.borrow());
         assert_eq!(*silent.would.borrow(), ["CLM-1: Waiting."]);
+        // Who would be told is still asked of the tracker, and this one gives no email.
+        assert!(env.notifier.email_of("u-ada").is_err());
     }
 }
