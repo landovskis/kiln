@@ -46,7 +46,7 @@ function parseAction(line) {
   return result;
 }
 
-// Why the session stops now, or null: the time limit first, as in `session::stop_reason`.
+// Why the session stops now, or null: the time limit first, since it also cuts a stuck action short.
 function stopReason(turns, elapsedSecs, maxTurns, maxMinutes) {
   if (elapsedSecs >= maxMinutes * 60) return 'time limit';
   if (turns >= maxTurns) return 'turn limit';

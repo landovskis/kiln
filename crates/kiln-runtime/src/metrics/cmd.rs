@@ -603,6 +603,7 @@ mod tests {
             "Bug review"
         ));
         assert!(!left_review(&[], "Bug review"));
+        assert!(!left_review(&[mv(DEC, None, "To triage"), mv(DEC + H, Some("To triage"), "Done")], "Bug review"), "never in Bug review");
     }
 
     #[test]
