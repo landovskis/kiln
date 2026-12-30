@@ -81,26 +81,25 @@ pub fn next_step(records: &[RecordKind], cfg: &ExploreConfig, elapsed_minutes: u
     if !has(|k| matches!(k, RecordKind::RunStarted { .. })) {
         return RunStep::Start;
     }
-    if elapsed_minutes > u64::from(cfg.crawl_minutes) + u64::from(cfg.max_minutes) + INTERRUPT_MARGIN_MINUTES {
-        return RunStep::Finish(StopReason::Interrupted);
-    }
+    let overdue = elapsed_minutes > u64::from(cfg.crawl_minutes) + u64::from(cfg.max_minutes) + INTERRUPT_MARGIN_MINUTES;
+    let interrupted = RunStep::Finish(StopReason::Interrupted);
     if !has(|k| matches!(k, RecordKind::Crawl)) {
-        return RunStep::NeedCrawl;
+        return if overdue { interrupted } else { RunStep::NeedCrawl };
     }
     let Some(stopped) = records.iter().find_map(|k| if let RecordKind::Explore { stopped } = k { Some(*stopped) } else { None }) else {
-        return RunStep::NeedExplore;
+        return if overdue { interrupted } else { RunStep::NeedExplore };
     };
     if !has(|k| matches!(k, RecordKind::Replay)) {
-        return RunStep::NeedReplay;
+        return if overdue { interrupted } else { RunStep::NeedReplay };
     }
     let Some((selected, left_out)) =
         records.iter().find_map(|k| if let RecordKind::Dedupe { selected, left_out } = k { Some((*selected, *left_out)) } else { None })
     else {
-        return RunStep::NeedDedupe;
+        return if overdue { interrupted } else { RunStep::NeedDedupe };
     };
     let filed = records.iter().filter(|k| matches!(k, RecordKind::Bug { .. })).count();
     if filed < selected as usize {
-        return RunStep::File;
+        return if overdue { interrupted } else { RunStep::File };
     }
     RunStep::Finish(match (stopped, left_out) {
         (StopReason::TurnLimit | StopReason::TimeLimit, _) => stopped,
@@ -188,7 +187,7 @@ pub fn reason_of(comments: &[Comment], allowed: &[String]) -> Option<String> {
 
 /// Whether a rejection says the behaviour is wanted or will stay: a reworded report of it is a duplicate of that decision.
 pub fn is_decision(reason: &str) -> bool {
-    let lower = reason.to_lowercase();
+    let lower = reason.to_lowercase().replace('\u{2019}', "'");
     ["by design", "won't fix", "wont fix", "will not fix", "working as intended"].iter().any(|p| lower.contains(p))
 }
 
@@ -302,6 +301,16 @@ mod tests {
     }
 
     #[test]
+    fn a_run_whose_bugs_are_all_filed_finishes_normally_however_old_it_is() {
+        let c = cfg();
+        let records = [started(), RecordKind::Crawl, explored(StopReason::Finished), RecordKind::Replay, RecordKind::Dedupe { selected: 1, left_out: 0 }];
+        assert_eq!(next_step(&records, &c, 9999), RunStep::Finish(StopReason::Interrupted), "a bug still to file is cut short");
+        let mut done = records.to_vec();
+        done.push(bug(1));
+        assert_eq!(next_step(&done, &c, 9999), RunStep::Finish(StopReason::Finished));
+    }
+
+    #[test]
     fn a_pinned_fingerprint_fails_when_the_normalisation_changes() {
         let fp = fingerprint("/maps.html", Lang::FrCa, &Observation::ConsoleError("TypeError: x is undefined".into()));
         assert_eq!(fp, "v1:eaf514aeb4702b9f0136c63f5d67f263a86f2a148c1c82b3b14b5b0a2ea3970f");
@@ -385,6 +394,7 @@ mod tests {
         for reason in ["By design", "this is WON'T FIX", "wont fix, sorry", "we will not fix this", "Working as intended."] {
             assert!(is_decision(reason), "{reason}");
         }
+        assert!(is_decision("won\u{2019}t fix"), "a typographic apostrophe");
         for reason in ["", "not reproducible", "duplicate of CLM-3", "design mistakes happen"] {
             assert!(!is_decision(reason), "{reason}");
         }
@@ -412,6 +422,7 @@ mod tests {
         assert_eq!(reason_of(&[comment("u-ada", "   ")], &allowed), None);
         assert_eq!(reason_of(&[comment("u-ada", "**Factory \u{b7} bug** fp: v1:aa")], &allowed), None, "Kiln's own records are not reasons");
         assert_eq!(reason_of(&[comment("u-ada", "x")], &[]), None);
+        assert_eq!(reason_of(&[comment("u-ada", "same"), comment("u-ada", "same")], &allowed).as_deref(), Some("same"), "a repeated comment counts once");
     }
 
     #[test]
