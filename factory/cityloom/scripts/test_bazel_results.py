@@ -230,6 +230,17 @@ def test_a_summary_that_is_not_passed_never_reads_as_passed(tmp_path: Path, stat
     assert unit(tmp_path, "pass", edit=changed("testSummary", overallStatus=status)).status == expected
 
 
+def test_a_target_that_timed_out_says_so_and_no_other_failure_does(tmp_path: Path) -> None:
+    assert unit(tmp_path, "pass", edit=changed("testSummary", overallStatus="TIMEOUT")).timed_out is True
+    assert unit(tmp_path, "pass", edit=changed("testSummary", overallStatus="FAILED")).timed_out is False
+    assert unit(tmp_path, "pass").timed_out is False
+
+
+def test_a_flaky_target_says_so(tmp_path: Path) -> None:
+    assert unit(tmp_path, "pass", edit=changed("testSummary", overallStatus="FLAKY")).flaky is True
+    assert unit(tmp_path, "pass", edit=changed("testSummary", overallStatus="FAILED")).flaky is False
+
+
 def test_a_passed_summary_over_a_result_that_did_not_pass_is_failed(tmp_path: Path) -> None:
     assert unit(tmp_path, "pass", edit=changed("testResult", status="FAILED")).status == "failed"
 

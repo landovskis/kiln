@@ -15,8 +15,8 @@ A **product** is a team in the tracker and the repositories it ships from. The f
 
 ## Flows, phases and loops
 
-A work item's **flow** is chosen by its triage: `code` (a change to the product's code), `docs` or `tests` (which is
-[off](../guide/loops/intake.md#the-tests-flow-is-off)).
+A work item's **flow** is chosen by its triage: `code` (a change to the product's code), `docs` or `tests` (see
+[the `tests` flow](../guide/loops/intake.md#the-tests-flow)).
 
 A flow is a pipeline of **phases**, and each phase has a **loop**. One pass of a loop works every work item in its phase.
 

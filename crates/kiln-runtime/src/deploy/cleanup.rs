@@ -11,7 +11,7 @@ use crate::sandbox::db::WorkItemDatabases;
 use crate::shared::source::{SourceError, with_retries};
 
 /// Removes the issue's worktree (`<worktrees>/<lowercase identifier>`) and its
-/// local branch, never forcing either: a dirty or locked worktree is an error
+/// local branch (and the ref that kept its proved head), never forcing either: a dirty or locked worktree is an error
 /// for the caller. An absent worktree or branch is not an error. No remote
 /// branch is touched. Once the worktree is gone, the work item's databases and
 /// role are dropped through `databases`, when given.
@@ -55,6 +55,9 @@ fn remove_worktree_with(
         let args = ["branch".to_string(), "-D".into(), "--".into(), branch.to_string()];
         with_retries(pause, || run(&args))?;
     }
+    // The head its tests were proved at, kept while a rebase could still need it. No ref there is not an error to git.
+    let args = ["update-ref".to_string(), "-d".into(), crate::git::host::proved_ref(identifier)];
+    with_retries(pause, || run(&args))?;
     Ok(())
 }
 
@@ -129,6 +132,18 @@ mod tests {
 
     fn branches(main: &Path) -> String {
         git(main, &["branch", "--list", "--format=%(refname:short)", "factory/*"])
+    }
+
+    #[test]
+    fn the_proved_head_s_ref_goes_with_the_branch_and_another_issue_s_stays() {
+        let (_tmp, main, worktrees) = setup();
+        for issue in ["clm-12", "clm-13"] {
+            git(&main, &["update-ref", &format!("refs/kiln/proved/{issue}"), "HEAD"]);
+        }
+        remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12", None).unwrap();
+        assert_eq!(git(&main, &["for-each-ref", "--format=%(refname)", "refs/kiln"]), "refs/kiln/proved/clm-13");
+        // Again, with nothing left to remove.
+        remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12", None).unwrap();
     }
 
     #[test]
@@ -252,7 +267,7 @@ mod tests {
         )
         .unwrap();
         let words: Vec<&str> = seen.iter().map(|a| a[0].as_str()).collect();
-        assert_eq!(words, ["worktree", "worktree", "for-each-ref", "branch"]);
+        assert_eq!(words, ["worktree", "worktree", "for-each-ref", "branch", "update-ref"]);
         assert!(seen.iter().flatten().all(|a| a != "--force" && a != "-f"));
         assert_eq!(seen[3], ["branch", "-D", "--", "factory/clm-12"]);
     }

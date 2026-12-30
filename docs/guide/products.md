@@ -31,6 +31,8 @@ site = "https://site.example.com"
   product's repositories (matched in any case). A missing or foreign one goes back to the planner once, then the issue is handed
   back. A single-repository product needs no line, and an older plan with no line belongs to the primary. The implement, merge
   and deploy loops run once per repository, and each takes only the issues whose plan names it.
+  A tests-flow plan for a secondary repository is handed back at once (its faults check cannot run in the primary's tree
+  yet), with the text "tests-flow plans for a secondary repository are not supported yet".
 - An issue whose newest counting plan names a repository the product no longer lists is skipped by every repository's loops,
   with one `<issue>: skipped, its plan names a repository that is not one of the product's` line on stderr per pass. To
   recover, have an allowed author post a new plan comment: the header line `**Factory · plan**`, a blank line, then

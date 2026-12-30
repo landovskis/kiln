@@ -49,10 +49,6 @@ pub const GUARDED: &[&str] = &[
 pub const SITE_CONFIGURATION: &[&str] =
     &["website/docusaurus.config.ts", "website/package.json", "website/package-lock.json", "website/tsconfig.json", "website/src/**"];
 
-/// What the tests flow may change besides test files. `gate.py` has no such list while the flow is off.
-pub const TESTS_FLOW_FILES: &[&str] =
-    &["scripts/ci/features.json", "scripts/ci/spec-map.json", "tests/e2e/tiers.json", "crates/cityloom_shared/src/shared/contrast.rs"];
-
 /// The paths of the first rule of `scripts/ci/spec-map.json`, the one marked `docs`: documentation as CI counts it.
 pub const DOCUMENTATION: &[&str] = &["website/**", "docs/**", "**/*.md", "LICENSE*"];
 
@@ -302,8 +298,12 @@ fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> boo
             }
         }
         Mode::Tests => {
-            if TESTS_FLOW_FILES.contains(&path) {
-                deleted.then_some("a file the tests flow may change but not delete")
+            // `gate.py`'s `TESTS_FLOW_FILES` is empty: nothing that is no test is let through here either.
+            if path.starts_with("tests/e2e/") {
+                Some("browser tests, which the tests flow cannot prove yet")
+            } else if is_build_file(path) {
+                // Before the test files: a build file in a tests folder is no test.
+                Some("a build file, which the tests flow may not add, change or delete")
             } else if is_check(path) {
                 Some("a check or the factory's own file, which the tests flow may not change")
             } else if path.starts_with("website/") || is_documentation(path) {
@@ -448,22 +448,36 @@ mod tests {
         assert_eq!(check(Mode::Tests, &[modified("crates/x/src/tests.rs")]), Ok(()));
     }
     #[test]
-    fn the_tests_flow_accepts_a_spec() {
-        assert_eq!(check(Mode::Tests, &[added("tests/e2e/tests/a.spec.ts")]), Ok(()));
+    fn the_tests_flow_refuses_a_spec_and_its_fixtures_as_the_gate_does() {
+        for path in ["tests/e2e/tests/a.spec.ts", "tests/e2e/fixtures/a.json"] {
+            assert!(refused(Mode::Tests, &[added(path)])[0].contains("browser tests"), "{path}");
+        }
     }
     #[test]
     fn the_tests_flow_accepts_an_ordinary_file_because_the_gate_judges_its_content() {
         assert_eq!(check(Mode::Tests, &[modified("crates/x/src/lib.rs")]), Ok(()));
     }
     #[test]
-    fn the_tests_flow_accepts_the_files_the_gate_lets_it_change_besides_tests() {
-        assert_eq!(check(Mode::Tests, &[modified("scripts/ci/features.json")]), Ok(()));
+    fn the_tests_flow_refuses_the_feature_list_and_the_contrast_measures_as_the_gate_does() {
+        // The four paths the flow could change under Cargo; `gate.py`'s own list is pinned empty by test_gate.py.
+        for path in ["scripts/ci/features.json", "scripts/ci/spec-map.json", "tests/e2e/tiers.json", "crates/cityloom_shared/src/shared/contrast.rs"] {
+            assert_eq!(refused(Mode::Tests, &[modified(path)]).len(), 1, "{path}");
+        }
     }
     #[test]
     fn the_tests_flow_refuses_guarded_paths() {
         for path in [".github/workflows/x.yml", "scripts/x.py", ".claude/x", "crates/cityloom_editor/src/i18n_guard.rs"] {
             assert_eq!(refused(Mode::Tests, &[modified(path)]).len(), 1, "{path}");
         }
+    }
+    #[test]
+    fn the_tests_flow_refuses_a_build_file_by_any_case_wherever_it_is() {
+        for path in ["crates/x/tests/build.bazel", "crates/x/tests/BUILD.bazel", "crates/x/tests/fixtures/Build", "crates/x/BUILD.bazel"] {
+            for change in [added(path), modified(path), entry("100644", "000000", 'D', path)] {
+                assert!(!refused(Mode::Tests, &[change]).is_empty(), "{path}");
+            }
+        }
+        assert_eq!(check(Mode::Tests, &[added("crates/x/tests/build.rs.txt")]), Ok(()));
     }
     #[test]
     fn the_tests_flow_refuses_documentation() {
@@ -759,7 +773,6 @@ mod tests {
             let gone = entry("100644", "000000", 'D', path);
             assert_eq!(refused(Mode::Tests, &[gone]).len(), 1, "{path}");
         }
-        assert_eq!(check(Mode::Tests, &[modified("tests/e2e/tiers.json")]), Ok(()));
     }
     #[test]
     fn deleting_a_guarded_file_is_refused_in_the_code_and_docs_flows() {

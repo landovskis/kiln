@@ -9,8 +9,9 @@ use kiln_core::station::Reply;
 use kiln_core::task::Stop;
 use std::path::Path;
 
-use crate::intake::intake_text::{self, TESTS_FLOW_OFF, handed_back, parse_feasible, triage_feasible};
-use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
+use crate::implement::pass::WASTED_RUNS;
+use crate::intake::intake_text::{self, handed_back, parse_feasible, triage_feasible};
+use crate::intake::plan_check::{Reply as PlanReply, check_plan, parse_reply};
 use crate::intake::plan_repo::{plan_repo, plan_repo_for};
 use crate::intake::queue_rules::QueueConfig;
 use crate::intake::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
@@ -38,6 +39,9 @@ use kiln_core::faults::{FaultsCheck, FaultsOutcome};
 
 pub(crate) const STOP_LOGIN: &str = "Claude login failed";
 pub(crate) const STOP_LIMIT: &str = "Claude limit reached";
+/// The faults checks of an issue's plan that could not run, one after the other; at `WASTED_RUNS` the issue is handed back, as each
+/// costs a run of the planner and every pass would start another.
+const FAULTS_UNAVAILABLE: &str = "plan-faults";
 
 /// The triage's three texts, kept for the planner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +67,8 @@ pub struct IntakeEnv<'a> {
     pub writer: &'a dyn IssueWriter,
     pub stations: &'a dyn Stations,
     pub faults: &'a dyn FaultsCheck,
+    /// Where the times the faults check could not run are counted; `None` in a dry run, which plans nothing.
+    pub rounds: Option<&'a Store>,
     /// Whether the person asked the pass to stop (Ctrl-C, SIGTERM); asked between issues, never inside one.
     pub interrupted: &'a dyn Fn() -> bool,
     pub secrets: &'a [String],
@@ -135,7 +141,6 @@ pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
     let (label, question) = match &verdict {
         None => (&env.cfg.needs_review_label, NO_VERDICT),
         Some(r) => match r.verdict {
-            Verdict::Feasible if r.flow == Flow::Tests => (&env.cfg.needs_review_label, TESTS_FLOW_OFF),
             Verdict::Feasible => return record_feasible(env, taken, r),
             Verdict::NeedsReview => (&env.cfg.needs_review_label, r.question.as_deref().unwrap_or(NO_VERDICT)),
             Verdict::NeedsSetup => (&env.cfg.needs_setup_label, r.question.as_deref().unwrap_or(NO_VERDICT)),
@@ -268,7 +273,14 @@ enum Checked {
     Stop(String),
 }
 
-fn check_reply(env: &IntakeEnv, flow: Flow, reply: &str) -> Checked {
+/// The faults check gave an answer, or a person was asked: the count starts again. Left too high, it only hands back sooner.
+fn forget_unavailable(env: &IntakeEnv, identifier: &str) {
+    if let Some(rounds) = env.rounds {
+        let _ = rounds.reset_round(identifier, FAULTS_UNAVAILABLE);
+    }
+}
+
+fn check_reply(env: &IntakeEnv, identifier: &str, flow: Flow, reply: &str) -> Checked {
     let plan = match parse_reply(reply) {
         Err(problem) => return Checked::Problems(vec![problem]),
         Ok(PlanReply::Question(question)) => {
@@ -303,7 +315,11 @@ fn check_reply(env: &IntakeEnv, flow: Flow, reply: &str) -> Checked {
                 text: "tests-flow plans for a secondary repository are not supported yet".to_string(),
             };
         }
-        match env.faults.check(&plan, has_browser_test(&plan)) {
+        let outcome = env.faults.check(&plan);
+        if !matches!(outcome, FaultsOutcome::Unavailable(_)) {
+            forget_unavailable(env, identifier);
+        }
+        match outcome {
             FaultsOutcome::Passed => {}
             FaultsOutcome::Failed(report) => return Checked::Problems(vec![report]),
             FaultsOutcome::NeedsSetup(command) => {
@@ -336,13 +352,6 @@ pub fn plan_issue(env: &IntakeEnv, identifier: &str, flow: Flow, texts: &TriageT
     if newest_counting(env, &issue, |k| matches!(k, RecordKind::Plan)).is_some() {
         return PlanEnd::AlreadyPlanned;
     }
-    // An issue marked before the flow was switched off. The checks of its plan in `check_reply` stay, unreached.
-    if flow == Flow::Tests {
-        return match write_hand_back(env, identifier, "plan", &env.cfg.needs_review_label, TESTS_FLOW_OFF, false) {
-            Ok(text) => PlanEnd::HandedBack(text),
-            Err(reason) => PlanEnd::Failed(reason),
-        };
-    }
     let mut returned_with: Option<String> = None;
     for attempt in 0..2 {
         let hand = |label: &str, text: &str| match write_hand_back(env, identifier, "plan", label, text, false) {
@@ -361,10 +370,27 @@ pub fn plan_issue(env: &IntakeEnv, identifier: &str, flow: Flow, texts: &TriageT
             Reply::Stop(stop) => return PlanEnd::Stop(stop),
             Reply::Done(reply) => redact(&reply, env.secrets),
         };
-        match check_reply(env, flow, &reply) {
+        match check_reply(env, identifier, flow, &reply) {
             Checked::Passed(plan) => return post_plan(env, identifier, &plan),
             Checked::Hand { label, text } => return hand(&label, &text),
-            Checked::Stop(reason) => return PlanEnd::Failed(reason),
+            Checked::Stop(reason) => {
+                // A check that Kiln itself stopped says nothing of the check.
+                let Some(rounds) = env.rounds.filter(|_| !(env.interrupted)()) else {
+                    return PlanEnd::Failed(reason);
+                };
+                let times = match rounds.bump_round(identifier, FAULTS_UNAVAILABLE) {
+                    Ok(times) => times,
+                    Err(e) => return PlanEnd::Failed(format!("{reason}; and the {FAULTS_UNAVAILABLE} counter cannot be written: {e}")),
+                };
+                if times < WASTED_RUNS {
+                    return PlanEnd::Failed(reason);
+                }
+                let end = hand(&env.cfg.needs_review_label, &format!("The plan's faults could not be checked, {times} times in a row. The last: {reason}"));
+                if matches!(end, PlanEnd::HandedBack(_)) {
+                    forget_unavailable(env, identifier);
+                }
+                return end;
+            }
             Checked::Problems(problems) if attempt == 0 => returned_with = Some(problem_list(&problems)),
             Checked::Problems(problems) => {
                 return hand(&env.cfg.needs_review_label, &format!("The plan failed its checks twice:\n{}", problem_list(&problems)));
@@ -1204,11 +1230,11 @@ mod tests {
         }
     }
 
-    /// The faults check is the tests flow's alone, which is off: no test may reach it.
+    /// The faults check is the tests flow's alone: a test of another flow, or of triage, must not reach it.
     struct NoFaults;
 
     impl FaultsCheck for NoFaults {
-        fn check(&self, _: &str, _: bool) -> FaultsOutcome {
+        fn check(&self, _: &str) -> FaultsOutcome {
             panic!("the faults check was called")
         }
     }
@@ -1266,6 +1292,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets,
             dry_run,
@@ -1395,17 +1422,17 @@ mod tests {
         assert_eq!(got.end, TriageEnd::HandedBack("Install the tool".into()));
     }
 
-    const OFF: &str = "the tests flow is off";
-
     #[test]
-    fn a_tests_only_issue_is_returned_for_review() {
-        let got = run(vec![Reply::Done(Some(feasible(Flow::Tests)))]);
-        let TriageEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
-        assert!(why.contains(OFF), "{why}");
-        assert_eq!(
-            got.writes,
-            ["unlabel CLM-7 S-feasible".to_string(), "label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("triage", why))]
-        );
+    fn a_tests_only_issue_is_planned_and_not_handed_back() {
+        let r = feasible(Flow::Tests);
+        let got = run(vec![Reply::Done(Some(r.clone()))]);
+        assert!(matches!(got.end, TriageEnd::Feasible { flow: Flow::Tests, .. }), "{:?}", got.end);
+        let record = intake_text::triage_feasible(Flow::Tests, "Todo", &r);
+        assert_eq!(got.writes, ["label CLM-7 S-feasible".to_string(), format!("comment CLM-7 {record}"), "state CLM-7 In Progress".to_string()]);
+        // The plan loop takes it from its record: the planner is asked and its plan is posted.
+        let got = plan_run(issue(vec![comment(TRUSTED, &record)]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::Passed]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(TESTS))]);
     }
 
     #[test]
@@ -1730,6 +1757,7 @@ mod tests {
     use crate::shared::source::{BranchPrs, PrSource};
 
     const CODE: &str = "## Change\nOne thing.\n\n## Where\nsrc/a.rs\n\n## Slice dependencies\nNone\n\n## Tests\n- model: a.rs, a_test\n\n## Strings\nNone\n\n## Release\npatch, a fix\n\n## Out of scope\nNothing\n";
+    const TESTS: &str = "## Change\nA test.\n\n## Where\ntests/a.rs\n\n## Tests\n- model: a.rs, a_test\n\n## Faults\n```json\n{ \"rust\": [{ \"file\": \"crates/x/src/a.rs\", \"functions\": [\"total\"] }] }\n```\n\n## Release\npatch\n\n## Out of scope\nNothing\n";
 
     fn texts() -> TriageTexts {
         TriageTexts { how_to_build: "build it".into(), how_to_test: "test it".into(), how_to_exercise: "exercise it".into() }
@@ -1764,19 +1792,38 @@ mod tests {
         }
     }
 
+    struct FakeFaults {
+        answers: RefCell<VecDeque<FaultsOutcome>>,
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl FakeFaults {
+        fn answering(answers: Vec<FaultsOutcome>) -> FakeFaults {
+            FakeFaults { answers: RefCell::new(answers.into()), calls: RefCell::default() }
+        }
+    }
+
+    impl FaultsCheck for FakeFaults {
+        fn check(&self, plan: &str) -> FaultsOutcome {
+            self.calls.borrow_mut().push(plan.to_string());
+            self.answers.borrow_mut().pop_front().expect("an unscripted faults call")
+        }
+    }
+
     struct Planned {
         end: PlanEnd,
         writes: Vec<String>,
         planner_calls: Vec<Option<String>>,
+        faults_calls: usize,
         notify_failures: Vec<String>,
     }
 
-    fn plan_run(issue: IssueText, flow: Flow, plans: Vec<Reply<String>>) -> Planned {
-        plan_run_seq(vec![issue], flow, plans)
+    fn plan_run(issue: IssueText, flow: Flow, plans: Vec<Reply<String>>, faults: Vec<FaultsOutcome>) -> Planned {
+        plan_run_seq(vec![issue], flow, plans, faults)
     }
 
-    fn plan_run_seq(issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>) -> Planned {
-        plan_run_in(config(vec![]), issues, flow, plans)
+    fn plan_run_seq(issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>, faults: Vec<FaultsOutcome>) -> Planned {
+        plan_run_in(config(vec![]), issues, flow, plans, faults)
     }
 
     /// A config whose clone's repository (`o/r`) belongs to a product of the given repositories.
@@ -1788,16 +1835,24 @@ mod tests {
         cfg
     }
 
-    fn plan_run_in(cfg: Config, issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>) -> Planned {
-        plan_run_failing(cfg, issues, flow, plans, None)
+    fn plan_run_in(cfg: Config, issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>, faults: Vec<FaultsOutcome>) -> Planned {
+        plan_run_failing(cfg, issues, flow, plans, faults, None)
     }
 
     /// `plan_run_in` with the write numbered `fail_at` (from 0) failing, and every later one.
-    fn plan_run_failing(cfg: Config, issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>, fail_at: Option<usize>) -> Planned {
+    fn plan_run_failing(
+        cfg: Config,
+        issues: Vec<IssueText>,
+        flow: Flow,
+        plans: Vec<Reply<String>>,
+        faults: Vec<FaultsOutcome>,
+        fail_at: Option<usize>,
+    ) -> Planned {
         let trust = Trust::new([TRUSTED.to_string()]);
         let reader = SeqReader::new(vec![issues]);
         let writer = FakeWriter { fail_at, ..FakeWriter::default() };
         let stations = FakeStations::planning(plans);
+        let gate = FakeFaults::answering(faults);
         let notify = crate::notify::testkit::env(&cfg, &trust, &writer);
         let env = IntakeEnv {
             notify: notify.as_ref(),
@@ -1806,7 +1861,8 @@ mod tests {
             issues: &reader,
             writer: &writer,
             stations: &stations,
-            faults: &NoFaults,
+            faults: &gate,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: false,
@@ -1814,8 +1870,9 @@ mod tests {
         let end = plan_issue(&env, "CLM-7", flow, &texts());
         let writes = writer.calls.borrow().clone();
         let planner_calls = stations.plan_calls.borrow().clone();
+        let faults_calls = gate.calls.borrow().len();
         let notify_failures = crate::notify::take_failures(notify.as_ref());
-        Planned { end, writes, planner_calls, notify_failures }
+        Planned { end, writes, planner_calls, faults_calls, notify_failures }
     }
 
     fn plan_comment(author: &str, created_at: i64) -> Comment {
@@ -1824,10 +1881,12 @@ mod tests {
 
     #[test]
     fn a_valid_plan_is_checked_and_posted_with_the_exact_record_text() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok(CODE)]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok(CODE)], vec![]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
         assert_eq!(got.planner_calls, [None]);
+        // The code flow has no `## Faults`: the gate is not run.
+        assert_eq!(got.faults_calls, 0);
     }
 
     /// A configuration in which plans posted from `from` on wait in Plan Review for the owner, who is told.
@@ -1841,7 +1900,7 @@ mod tests {
 
     #[test]
     fn a_posted_plan_moves_the_item_to_plan_review_when_required() {
-        let got = plan_run_in(approval_config(0), vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)]);
+        let got = plan_run_in(approval_config(0), vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)], vec![]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.writes.len(), 4, "{:?}", got.writes);
         assert_eq!(got.writes[0], format!("comment CLM-7 {}", intake_text::plan(CODE)));
@@ -1852,13 +1911,13 @@ mod tests {
 
     #[test]
     fn before_the_switch_the_writes_are_unchanged() {
-        let got = plan_run_in(approval_config(i64::MAX), vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)]);
+        let got = plan_run_in(approval_config(i64::MAX), vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)], vec![]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
         // No Plan Review state configured: the same, whatever the switch.
         let mut cfg = approval_config(0);
         cfg.place.plan_review = None;
-        let got = plan_run_in(cfg, vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)]);
+        let got = plan_run_in(cfg, vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)], vec![]);
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
     }
 
@@ -1866,33 +1925,40 @@ mod tests {
     fn a_pass_killed_after_the_plan_leaves_the_move_to_the_implement_gate() {
         // The comment is written, the move to Plan Review fails: the failure is reported, nobody is told, and the plan stays posted
         // for the implement loop, which holds a new plan in the same way before it builds.
-        let got = plan_run_failing(approval_config(0), vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)], Some(1));
+        let got = plan_run_failing(approval_config(0), vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)], vec![], Some(1));
         let PlanEnd::Failed(why) = &got.end else { panic!("{:?}", got.end) };
         assert!(why.contains("could not be moved to Plan Review"), "{why}");
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
         assert!(got.notify_failures.is_empty(), "{:?}", got.notify_failures);
         // The next pass finds the plan and plans nothing again.
-        let again = plan_run_in(approval_config(0), vec![issue(vec![plan_comment(TRUSTED, 5)])], Flow::Code, vec![]);
+        let again = plan_run_in(approval_config(0), vec![issue(vec![plan_comment(TRUSTED, 5)])], Flow::Code, vec![], vec![]);
         assert_eq!(again.end, PlanEnd::AlreadyPlanned);
         assert!(again.writes.is_empty(), "{:?}", again.writes);
     }
 
     #[test]
-    fn plan_refuses_a_tests_issue() {
-        // No planner and no faults check: neither is scripted, so a call to either panics.
-        let got = plan_run(issue(vec![]), Flow::Tests, vec![]);
-        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
-        assert!(why.contains(OFF), "{why}");
-        assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", why))]);
-        // Asked again with the comment there: it is not posted twice.
-        let asked = Comment { created_at: 5, ..comment(TRUSTED, &handed_back("plan", why)) };
-        let got = plan_run(issue_with_labels(&["S-needs-review"], vec![asked]), Flow::Tests, vec![]);
-        assert!(got.writes.is_empty(), "{:?}", got.writes);
+    fn the_tests_flow_runs_the_faults_gate_and_a_pass_is_posted() {
+        let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::Passed]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.faults_calls, 1);
+    }
+
+    #[test]
+    fn a_tests_plan_the_proof_cannot_cover_is_handed_back_without_the_faults_gate() {
+        let browser = TESTS.replace("- model: a.rs, a_test", "- browser: tests/e2e/tests/a.spec.ts, draws (ui)");
+        let markup = TESTS.replace("\"rust\"", "\"markup\"");
+        for plan in [&browser, &markup] {
+            let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(plan), plan_ok(plan)], vec![]);
+            let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
+            assert!(why.contains("the tests flow cannot prove browser tests or markup and style faults yet: a person has to take this issue"), "{why}");
+            assert_eq!(got.faults_calls, 0);
+            assert_eq!(got.writes[0], "label CLM-7 S-needs-review");
+        }
     }
 
     #[test]
     fn a_question_hands_the_issue_back_and_posts_no_plan() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("QUESTION: Which page?\nmore")]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("QUESTION: Which page?\nmore")], vec![]);
         assert_eq!(got.end, PlanEnd::HandedBack("Which page?".into()));
         assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", "Which page?"))]);
         assert_eq!(got.planner_calls.len(), 1);
@@ -1900,7 +1966,7 @@ mod tests {
 
     #[test]
     fn a_failing_plan_returns_to_the_planner_once_with_the_problems_then_hands_back() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("## Change\nonly\n"), plan_ok("## Change\nstill only\n")]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("## Change\nonly\n"), plan_ok("## Change\nstill only\n")], vec![]);
         assert_eq!(got.planner_calls.len(), 2);
         assert_eq!(got.planner_calls[0], None);
         let returned = got.planner_calls[1].as_deref().expect("the second call carries the problems");
@@ -1912,7 +1978,7 @@ mod tests {
     }
 
     fn multi(plans: Vec<Reply<String>>) -> Planned {
-        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], Flow::Code, plans)
+        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], Flow::Code, plans, vec![])
     }
 
     #[test]
@@ -1944,38 +2010,138 @@ mod tests {
         assert!(got.writes.iter().all(|w| !w.contains("**Factory \u{b7} plan**")), "{:?}", got.writes);
     }
 
-    fn multi_in(flow: Flow, plan: &str) -> Planned {
-        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], flow, vec![plan_ok(plan)])
+    fn multi_in(flow: Flow, plan: &str, faults: Vec<FaultsOutcome>) -> Planned {
+        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], flow, vec![plan_ok(plan)], faults)
+    }
+
+    #[test]
+    fn a_tests_flow_plan_for_a_secondary_repo_is_handed_back_without_the_faults_gate() {
+        let plan = format!("Repo: o/site\n{TESTS}");
+        let got = multi_in(Flow::Tests, &plan, vec![]);
+        let text = "tests-flow plans for a secondary repository are not supported yet";
+        assert_eq!(got.end, PlanEnd::HandedBack(text.into()));
+        assert_eq!(got.faults_calls, 0);
+        assert_eq!(got.planner_calls.len(), 1, "retrying cannot help");
+        assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", text))]);
+    }
+
+    #[test]
+    fn a_tests_flow_plan_for_the_primary_still_runs_the_faults_gate() {
+        let plan = format!("Repo: O/R\n{TESTS}");
+        let got = multi_in(Flow::Tests, &plan, vec![FaultsOutcome::Passed]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.faults_calls, 1);
     }
 
     #[test]
     fn code_and_docs_flow_plans_for_a_secondary_repo_are_unaffected() {
         const DOCS: &str = "## Change\nA page.\n\n## Where\n- website/docs/a.md and website/i18n/fr-CA/docusaurus-plugin-content-docs/current/a.md\n\n## Facts\n- It is so: src/a.rs\n\n## Translation\nNothing new\n\n## Out of scope\nNothing\n";
         for (flow, body) in [(Flow::Code, CODE), (Flow::Docs, DOCS)] {
-            let got = multi_in(flow, &format!("Repo: o/site\n{body}"));
+            let got = multi_in(flow, &format!("Repo: o/site\n{body}"), vec![]);
             assert_eq!(got.end, PlanEnd::Posted, "{flow:?}");
+            assert_eq!(got.faults_calls, 0);
         }
     }
 
     #[test]
     fn a_single_repo_product_ignores_the_repo_line() {
         let plan = format!("Repo: x/y\n{CODE}");
-        let got = plan_run_in(product_config(&["o/r"]), vec![issue(vec![])], Flow::Code, vec![plan_ok(&plan)]);
+        let got = plan_run_in(product_config(&["o/r"]), vec![issue(vec![])], Flow::Code, vec![plan_ok(&plan)], vec![]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.planner_calls.len(), 1);
     }
 
     #[test]
     fn a_failing_first_plan_and_a_good_second_one_is_posted() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), plan_ok(CODE)]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), plan_ok(CODE)], vec![]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.planner_calls.len(), 2);
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
     }
 
     #[test]
+    fn a_faults_failure_uses_the_same_single_return() {
+        // Headings fail first, then the faults gate fails on the return: handed back, the planner asked twice.
+        let got = plan_run(
+            issue(vec![]),
+            Flow::Tests,
+            vec![plan_ok("## Change\nonly\n"), plan_ok(TESTS)],
+            vec![FaultsOutcome::Failed("FAIL: nothing is faulted".into())],
+        );
+        assert_eq!(got.planner_calls.len(), 2);
+        assert_eq!(got.faults_calls, 1);
+        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
+        assert!(why.contains("FAIL: nothing is faulted"), "{why}");
+        // And a faults failure on the first plan is the one return.
+        let got =
+            plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS), plan_ok(TESTS)], vec![FaultsOutcome::Failed("FAIL: one".into()), FaultsOutcome::Passed]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert!(got.planner_calls[1].as_deref().unwrap().contains("FAIL: one"));
+    }
+
+    #[test]
+    fn a_missing_cargo_mutants_hands_back_with_needs_setup_and_the_command_and_does_not_return() {
+        let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::NeedsSetup("cargo install cargo-mutants --locked".into())]);
+        assert_eq!(got.planner_calls.len(), 1);
+        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
+        assert!(why.contains("cargo install cargo-mutants --locked"), "{why}");
+        assert_eq!(got.writes[0], "label CLM-7 S-needs-setup");
+        assert!(got.writes[1].contains("cargo install cargo-mutants --locked"));
+        assert_eq!(got.writes.len(), 2);
+    }
+
+    #[test]
+    fn an_unavailable_gate_writes_nothing_and_is_reported() {
+        let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::Unavailable("the faults gate timed out".into())]);
+        assert_eq!(got.end, PlanEnd::Failed("the faults gate timed out".into()));
+        assert!(got.writes.is_empty());
+        assert_eq!(got.planner_calls.len(), 1);
+    }
+
+    #[test]
+    fn a_faults_check_that_never_can_run_goes_to_a_person_at_the_third_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let (cfg, trust) = (config(vec![]), Trust::new([TRUSTED.to_string()]));
+        let plan = |answer: FaultsOutcome, stopping: bool| {
+            let (reader, writer) = (SeqReader::new(vec![vec![issue(vec![])]]), FakeWriter::default());
+            let (stations, gate) = (FakeStations::planning(vec![plan_ok(TESTS)]), FakeFaults::answering(vec![answer]));
+            let env = IntakeEnv {
+                notify: None,
+                cfg: &cfg,
+                trust: &trust,
+                issues: &reader,
+                writer: &writer,
+                stations: &stations,
+                faults: &gate,
+                rounds: Some(&store),
+                interrupted: &|| stopping,
+                secrets: &[],
+                dry_run: false,
+            };
+            let end = plan_issue(&env, "CLM-7", Flow::Tests, &texts());
+            (end, writer.calls.borrow().clone())
+        };
+        let down = || FaultsOutcome::Unavailable("the faults gate could not be run".into());
+        let failed = PlanEnd::Failed("the faults gate could not be run".into());
+        assert_eq!(plan(down(), false), (failed.clone(), vec![]));
+        // Kiln's own stop is not the check's fault, and is not counted.
+        assert_eq!(plan(down(), true), (failed.clone(), vec![]));
+        assert_eq!(plan(down(), false), (failed.clone(), vec![]));
+        let (end, writes) = plan(down(), false);
+        let PlanEnd::HandedBack(why) = &end else { panic!("{end:?}") };
+        assert!(why.contains("3 times") && why.contains("could not be run"), "{why}");
+        assert_eq!((writes.len(), writes[0].as_str()), (2, "label CLM-7 S-needs-review"));
+        // The count starts again after a person's turn, and after a plan is posted.
+        assert_eq!(plan(down(), false).0, failed);
+        assert_eq!(plan(FaultsOutcome::Passed, false).0, PlanEnd::Posted);
+        assert_eq!(plan(down(), false).0, failed);
+        assert_eq!(plan(down(), false).0, failed);
+    }
+
+    #[test]
     fn a_planner_over_its_budget_hands_the_issue_back_with_the_reason_budget() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("REFUSED budget: CLM-7 has spent 1200 tokens, and its cap is 1000".into())]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("REFUSED budget: CLM-7 has spent 1200 tokens, and its cap is 1000".into())], vec![]);
         let PlanEnd::HandedBack(text) = &got.end else { panic!("{:?}", got.end) };
         assert!(text.starts_with("budget\n\n") && text.contains("1200 tokens"), "{text}");
         assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", text))]);
@@ -1984,21 +2150,22 @@ mod tests {
             issue(vec![]),
             Flow::Code,
             vec![plan_ok("nope"), Reply::Failed("REFUSED budget: CLM-7 has spent 1200 tokens, and its cap is 1000".into())],
+            vec![],
         );
         assert!(matches!(got.end, PlanEnd::HandedBack(_)), "{:?}", got.end);
         // An unreadable count is an ordinary failure.
-        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("REFUSED budget unreadable: x".into())]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("REFUSED budget unreadable: x".into())], vec![]);
         assert_eq!(got.end, PlanEnd::Failed("REFUSED budget unreadable: x".into()));
         assert!(got.writes.is_empty());
     }
 
     #[test]
     fn a_planner_run_failure_writes_nothing() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("the Claude usage limit was reached".into())]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("the Claude usage limit was reached".into())], vec![]);
         assert_eq!(got.end, PlanEnd::Failed("the Claude usage limit was reached".into()));
         assert!(got.writes.is_empty());
         // Also on the return.
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), Reply::Failed("boom".into())]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), Reply::Failed("boom".into())], vec![]);
         assert_eq!(got.end, PlanEnd::Failed("boom".into()));
         assert!(got.writes.is_empty());
     }
@@ -2006,14 +2173,14 @@ mod tests {
     #[test]
     fn a_plan_already_posted_by_a_counting_author_is_not_posted_again() {
         // The plan appears while the planner runs: the second read has it.
-        let got = plan_run_seq(vec![issue(vec![]), issue(vec![plan_comment(TRUSTED, 5)])], Flow::Code, vec![plan_ok(CODE)]);
+        let got = plan_run_seq(vec![issue(vec![]), issue(vec![plan_comment(TRUSTED, 5)])], Flow::Code, vec![plan_ok(CODE)], vec![]);
         assert_eq!(got.end, PlanEnd::AlreadyPlanned);
         assert!(got.writes.is_empty(), "{:?}", got.writes);
     }
 
     #[test]
     fn an_issue_that_is_already_planned_does_not_run_the_planner() {
-        let got = plan_run(issue(vec![plan_comment(TRUSTED, 5)]), Flow::Code, vec![]);
+        let got = plan_run(issue(vec![plan_comment(TRUSTED, 5)]), Flow::Code, vec![], vec![]);
         assert_eq!(got.end, PlanEnd::AlreadyPlanned);
         assert!(got.planner_calls.is_empty() && got.writes.is_empty());
     }
@@ -2078,7 +2245,7 @@ mod tests {
 
     #[test]
     fn a_plan_comment_from_an_author_that_does_not_count_is_planned_over() {
-        let got = plan_run(issue(vec![plan_comment("stranger", 5)]), Flow::Code, vec![plan_ok(CODE)]);
+        let got = plan_run(issue(vec![plan_comment("stranger", 5)]), Flow::Code, vec![plan_ok(CODE)], vec![]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.writes.len(), 1);
     }
@@ -2101,6 +2268,7 @@ mod tests {
                 writer: &writer,
                 stations: &stations,
                 faults: &NoFaults,
+                rounds: None,
                 interrupted: &|| false,
                 secrets: &secrets,
                 dry_run: false,
@@ -2118,7 +2286,7 @@ mod tests {
     }
 
     fn ask_again(issue: IssueText) -> Planned {
-        plan_run(issue, Flow::Code, vec![plan_ok("QUESTION: Which page?")])
+        plan_run(issue, Flow::Code, vec![plan_ok("QUESTION: Which page?")], vec![])
     }
 
     #[test]
@@ -2151,32 +2319,45 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_in_the_problems_is_redacted_in_the_hand_back() {
+    fn a_secret_in_a_faults_report_a_setup_command_or_the_problems_is_redacted_in_the_hand_back() {
         let secret = "hunter2-the-secret".to_string();
         let cfg = config(vec![]);
         let trust = Trust::new([TRUSTED.to_string()]);
         let leaky = format!("{CODE}\n## {secret}\nx\n");
-        let reader = SeqReader::one(issue(vec![]));
-        let writer = FakeWriter::default();
-        let stations = FakeStations::planning(vec![plan_ok(&leaky), plan_ok(&leaky)]);
-        let secrets = [secret.clone()];
-        let env = IntakeEnv {
-            notify: None,
-            cfg: &cfg,
-            trust: &trust,
-            issues: &reader,
-            writer: &writer,
-            stations: &stations,
-            faults: &NoFaults,
-            interrupted: &|| false,
-            secrets: &secrets,
-            dry_run: false,
-        };
-        let end = plan_issue(&env, "CLM-7", Flow::Code, &texts());
-        let PlanEnd::HandedBack(text) = &end else { panic!("{end:?}") };
-        assert!(!text.contains(&secret) && text.contains("[redacted]"), "{text}");
-        let writes = writer.calls.borrow().clone();
-        assert!(writes.len() == 2 && writes.iter().all(|w| !w.contains(&secret)), "{writes:?}");
+        let cases: Vec<(Flow, Vec<Reply<String>>, Vec<FaultsOutcome>)> = vec![
+            (
+                Flow::Tests,
+                vec![plan_ok(TESTS), plan_ok(TESTS)],
+                vec![FaultsOutcome::Failed(format!("FAIL {secret}")), FaultsOutcome::Failed(format!("FAIL {secret}"))],
+            ),
+            (Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::NeedsSetup(format!("cargo install --token {secret}"))]),
+            (Flow::Code, vec![plan_ok(&leaky), plan_ok(&leaky)], vec![]),
+        ];
+        for (flow, plans, faults) in cases {
+            let reader = SeqReader::one(issue(vec![]));
+            let writer = FakeWriter::default();
+            let stations = FakeStations::planning(plans);
+            let gate = FakeFaults::answering(faults);
+            let secrets = [secret.clone()];
+            let env = IntakeEnv {
+                notify: None,
+                cfg: &cfg,
+                trust: &trust,
+                issues: &reader,
+                writer: &writer,
+                stations: &stations,
+                faults: &gate,
+                rounds: None,
+                interrupted: &|| false,
+                secrets: &secrets,
+                dry_run: false,
+            };
+            let end = plan_issue(&env, "CLM-7", flow, &texts());
+            let PlanEnd::HandedBack(text) = &end else { panic!("{end:?}") };
+            assert!(!text.contains(&secret) && text.contains("[redacted]"), "{text}");
+            let writes = writer.calls.borrow().clone();
+            assert!(writes.len() == 2 && writes.iter().all(|w| !w.contains(&secret)), "{writes:?}");
+        }
     }
 
     // The pass.
@@ -2300,6 +2481,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run,
@@ -2351,6 +2533,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: opts.dry_run,
@@ -2797,6 +2980,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: false,
@@ -2823,6 +3007,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run,
@@ -2973,6 +3158,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &stop,
             secrets: &[],
             dry_run: false,
@@ -3173,6 +3359,7 @@ mod tests {
             writer: &writer,
             stations: &out,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: false,
@@ -3193,6 +3380,7 @@ mod tests {
             writer: &writer,
             stations: &stations,
             faults: &NoFaults,
+            rounds: None,
             interrupted: &|| false,
             secrets: &[],
             dry_run: false,

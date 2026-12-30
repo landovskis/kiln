@@ -220,6 +220,8 @@ struct World {
     /// What the planner was given to replace the faults.
     replan_seen: RefCell<Vec<String>>,
     plan_checked: RefCell<Vec<String>>,
+    /// The proofs kept reachable: the issue, the head and how many writes had been made by then.
+    proved_kept: RefCell<Vec<(String, String, usize)>>,
     /// What the red test-writer was asked: the problems it was sent back with, and the brief's head and port.
     red_asked: RefCell<Vec<(Option<String>, String, u16)>>,
     /// What the implementer was asked: the problems it was sent back with, the red commit and the red gate's report it was given.
@@ -319,6 +321,7 @@ impl World {
             handed: RefCell::default(),
             replan_seen: RefCell::default(),
             plan_checked: RefCell::default(),
+            proved_kept: RefCell::default(),
             red_asked: RefCell::default(),
             implement_asked: RefCell::default(),
             green_reds: RefCell::default(),
@@ -704,7 +707,7 @@ impl AcceptGates for World {
 }
 
 impl kiln_core::faults::FaultsCheck for World {
-    fn check(&self, plan: &str, _browser: bool) -> FaultsOutcome {
+    fn check(&self, plan: &str) -> FaultsOutcome {
         self.call("faults_check");
         self.plan_checked.borrow_mut().push(plan.to_string());
         self.s.borrow_mut().faults.pop_front().unwrap_or(FaultsOutcome::Passed)
@@ -750,6 +753,11 @@ impl WorkGit for World {
         let s = self.s.borrow();
         assert_eq!((s.wt.as_deref(), ctx.red_key), (Some(expect_head), None));
         if s.import_refused { Err(ImportRefusal(vec!["a symlink".into()])) } else { Ok(vec![sha(70), sha(71)]) }
+    }
+
+    fn keep_proved(&self, _: &Path, issue: &str, sha: &str) -> Result<(), String> {
+        self.proved_kept.borrow_mut().push((issue.to_string(), sha.to_string(), self.writes.borrow().len()));
+        Ok(())
     }
 
     fn changed_files(&self, _: &Path) -> Result<Vec<String>, String> {
@@ -946,8 +954,8 @@ impl Gates for World {
 impl Capturer for World {
     fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
         self.call("capture");
-        // The code flow's capture runs in the app sandbox, which makes its own database: it is given none.
-        assert_eq!(req.database_url, if req.flow == Flow::Code { "" } else { "postgres://issue7" });
+        // Only the docs flow's capture runs on the host: the app sandbox makes its own database, and the tests flow runs nothing.
+        assert_eq!(req.database_url, if req.flow == Flow::Docs { "postgres://issue7" } else { "" });
         assert!(req.gate_report.contains("PASS "));
         self.capture_seen.borrow_mut().push((req.flow, req.database_url.to_string(), req.gate_report.to_string()));
         if let Some(canned) = self.s.borrow_mut().captures.pop_front() {
@@ -1939,19 +1947,17 @@ mod code_pass;
 mod flow;
 
 #[test]
-fn implement_refuses_a_tests_issue() {
+fn implement_runs_the_tests_flow_for_a_tests_issue() {
     let rig = Rig::with_flow("Flow: tests");
     let dry = rig.run_with(ImplementOpts { dry_run: true, ..ImplementOpts::default() });
-    assert!(dry.lines.iter().any(|l| l.contains("would hand it back (the tests flow is off")), "{dry:?}");
+    assert_eq!(dry.lines, ["CLM-7: would make the workspace"]);
     let report = rig.run();
-    assert!(report.errors.is_empty(), "{report:?}");
-    assert_eq!(report.handed_back, 1, "{report:?}");
-    // No station, no workspace, no gate.
-    assert!(rig.w.calls.borrow().iter().all(|c| c == "sweep"), "{:?}", rig.w.calls.borrow());
-    rig.run();
-    let comments = rig.w.s.borrow().comments.iter().filter(|c| c.body.contains("the tests flow is off")).count();
-    assert_eq!(comments, 1, "{:?}", rig.w.written());
+    assert!(report.errors.is_empty() && report.handed_back == 0, "{report:?}");
+    assert_eq!(rig.w.called("test_writer"), 1);
+    assert_eq!(rig.w.tests_reqs.borrow().len(), 1, "the tests gate ran");
+    assert!(rig.w.written().iter().any(|w| w.starts_with("comment **Factory \u{b7} tests**")), "{:?}", rig.w.written());
 }
+
 mod prepare;
 mod review_move;
 mod routing;

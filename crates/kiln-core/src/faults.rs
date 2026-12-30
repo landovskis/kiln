@@ -11,5 +11,5 @@ pub enum FaultsOutcome {
 }
 
 pub trait FaultsCheck {
-    fn check(&self, plan: &str, browser: bool) -> FaultsOutcome;
+    fn check(&self, plan: &str) -> FaultsOutcome;
 }

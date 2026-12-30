@@ -1,11 +1,14 @@
 //! Evidence capture in code (no model): the gate report as text, the built site's changed pages as full-page screenshots,
-//! non-site files as text, and each new test's own output, written into a new numbered scratch folder OUTSIDE every
+//! non-site files as text, written into a new numbered scratch folder OUTSIDE every
 //! worktree, scanned for secrets, and handed on as numbered steps `{n, caption, file}` to the evidence-check station.
 //!
 //! `plan_capture` is pure (paths and names in, a list of captures out; everything that is not a known shape is a
 //! `Capture::Gap`, never a guess). `run_capture` runs the list. Every command is an argv (never a shell line) with
 //! `workspace::host_env` as its whole environment. The docs server is a background process of its own session
 //! (`bgstep`'s wrapper and its verified `stop`): a drop guard stops it whatever happens after it started.
+//!
+//! What runs here runs on the host, so it is the docs flow's alone: its branch holds no code. The code flow's captures are the
+//! app sandbox's, and the tests flow's evidence is the gate's report and nothing else (`evidence_app`).
 //!
 //! The secret scan is a bytes scan of every file the folder ends up holding. It is deliberately over-eager: a page
 //! that documents `postgres://user:pass@host` or `Authorization: Bearer <20+ characters>` is a gap, and a person
@@ -26,15 +29,13 @@ use kiln_core::record::Flow;
 use crate::gates::cmd::GateCmd;
 use crate::implement::workspace::{host_env, issue_number, lies_inside};
 use crate::shared::bgstep::{self, Spawner};
-use crate::shared::shell::{Cmd, CmdOut, Shell};
+use crate::shared::shell::{Cmd, Shell};
 use crate::store::Step as Lease;
 
 /// How many `evidence-<k>` folders one issue may have before the numbering gives up.
 const MAX_FOLDERS: u32 = 999;
 /// The most a captured text file keeps of one stream, and the most a worktree file read as evidence may be.
 const MAX_TEXT: usize = 1 << 20;
-/// How many screenshots of a browser test's trace are kept.
-const MAX_TRACE_SHOTS: usize = 6;
 /// The site's address below the host (`baseUrl` of the website's configuration).
 const BASE: &str = "cityloom";
 
@@ -70,21 +71,6 @@ pub(crate) fn spec(program: &str, args: &[&str], cwd: &str) -> Spec {
     Spec { program: program.to_string(), args: args.iter().map(|a| a.to_string()).collect(), cwd: cwd.to_string(), env: Vec::new() }
 }
 
-/// A new test, as the gate's report names it: the caller reads these from the report. A browser test's spec is the file
-/// name under `tests/e2e/tests/`; the report does not carry its line yet, so the capturer builds none (only `Rust`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NewTest {
-    Rust {
-        name: String,
-    },
-    #[allow(dead_code)]
-    // the gate's report names a browser test without its line, so the capturer cannot build one yet
-    Browser {
-        spec: String,
-        line: u32,
-    },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextSource {
     /// The gate's full report, given in the request.
@@ -114,18 +100,6 @@ pub enum Capture {
         file: String,
         url: String,
         out: PathBuf,
-        spec: Spec,
-    },
-    /// A command whose output is the evidence (`bazel test <label> --test_arg=<path> --test_arg=--exact`); it must exit 0.
-    Run {
-        caption: String,
-        file: String,
-        spec: Spec,
-    },
-    /// A browser test with its trace: its output is a step, and so are the screenshots the trace holds.
-    Browser {
-        caption: String,
-        file: String,
         spec: Spec,
     },
 }
@@ -297,10 +271,10 @@ pub struct Plan {
 }
 
 /// The captures for one issue at its head. `changed` are the paths the branch changes and that exist at the head (the pass
-/// passes no deleted path: one is a gap here); `facts` come from `read_page_facts`; `new_tests` come from the gate's report.
+/// passes no deleted path: one is a gap here); `facts` come from `read_page_facts`.
 /// `scratch_dir` is the evidence folder (from `new_evidence_dir`), where the files go. Names that would reach a URL or a command
-/// are checked first; what does not fit a known shape is a `Capture::Gap`; a plan with nothing but the gate report is a gap.
-pub fn plan_capture(flow: Flow, changed: &[String], facts: &Facts, new_tests: &[NewTest], port: u16, scratch_dir: &Path) -> Plan {
+/// are checked first; what does not fit a known shape is a `Capture::Gap`; a docs plan with nothing but the gate report is a gap.
+pub fn plan_capture(flow: Flow, changed: &[String], facts: &Facts, port: u16, scratch_dir: &Path) -> Plan {
     let mut gaps: Vec<Capture> = changed
         .iter()
         .filter_map(|path| match facts.get(path) {
@@ -313,7 +287,14 @@ pub fn plan_capture(flow: Flow, changed: &[String], facts: &Facts, new_tests: &[
         // The running app, in the app sandbox (`evidence_app`).
         Flow::Code => return crate::implement::evidence_app::plan_code(changed, port, scratch_dir),
         Flow::Docs => ("the pages changed, nothing else, the site built", plan_docs(changed, facts, port, scratch_dir)),
-        Flow::Tests => ("each new test, the faults it caught and those no new test caught", plan_tests(changed, new_tests, port)),
+        // The gate ran each new test alone, in its sandbox, and its report says so for every one of them.
+        Flow::Tests => {
+            let caption = "The gate's full report for the head: each new test, the faults it caught and those no new test caught.".to_string();
+            return Plan {
+                captures: vec![Capture::Text { caption, file: file_name(1, "gate-report", "txt"), source: TextSource::GateReport }],
+                skipped: Vec::new(),
+            };
+        }
     };
     let skipped_note = if plan.skipped.is_empty() { String::new() } else { format!(" Not shown, as not evidence-bearing: {}.", plan.skipped.join(", ")) };
     let caption = format!("The gate's full report for the head: {what}.{skipped_note}");
@@ -369,52 +350,6 @@ fn plan_docs(changed: &[String], facts: &Facts, port: u16, dir: &Path) -> Plan {
     caps.extend(gaps);
     caps.remove(0);
     Plan { captures: caps, skipped }
-}
-
-/// The label and the path of a test as the gate names it, `<label>::<path>` (`//crates/x:unit::model::tests::merges`), when both are
-/// plain enough to reach a command line: a target of this repository, and a Rust path.
-fn split_test_id(name: &str) -> Option<(&str, &str)> {
-    let (label, path) = name.split_once("::")?;
-    let (package, target) = label.strip_prefix("//")?.split_once(':')?;
-    let rust = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    let known = (package.is_empty() || package.split('/').all(plain_segment)) && plain_segment(target) && !target.starts_with('-');
-    (known && path.split("::").all(rust)).then_some((label, path))
-}
-
-fn plan_tests(changed: &[String], new_tests: &[NewTest], port: u16) -> Plan {
-    let mut caps = Vec::new();
-    for test in new_tests {
-        match test {
-            NewTest::Rust { name } => {
-                let Some((label, path)) = split_test_id(name) else {
-                    caps.push(Capture::Gap(format!("the new test name {name:?} is not `<label>::<path>`, so it is not run")));
-                    continue;
-                };
-                let file = file_name(caps.len() + 2, name, "txt");
-                // `--test_output=all`: Bazel prints a passing test's log, the evidence, only when asked.
-                let args = ["test", label, &format!("--test_arg={path}"), "--test_arg=--exact", "--test_output=all"];
-                let caption = format!("`bazel {}` at the head: its output", args.join(" "));
-                caps.push(Capture::Run { caption, file, spec: spec("bazel", &args, "") });
-            }
-            NewTest::Browser { spec: spec_file, line } => {
-                let in_changed = changed.iter().any(|c| c == &format!("tests/e2e/tests/{spec_file}"));
-                if !plain_path(spec_file) || !spec_file.ends_with(".spec.ts") || *line == 0 || !in_changed {
-                    caps.push(Capture::Gap(format!("the new browser test {spec_file:?} line {line} is not a spec file this branch changed, so it is not run")));
-                    continue;
-                }
-                let file = file_name(caps.len() + 2, &format!("{spec_file}-{line}"), "txt");
-                let target = format!("tests/{spec_file}:{line}");
-                let mut run = spec("npx", &["playwright", "test", &target, "--trace", "on"], "tests/e2e");
-                run.env.push(("E2E_PORT".to_string(), port.to_string()));
-                caps.push(Capture::Browser {
-                    caption: format!("`npx playwright test {target}` at the head: its output, then screenshots from its trace"),
-                    file,
-                    spec: run,
-                });
-            }
-        }
-    }
-    Plan { captures: caps, skipped: Vec::new() }
 }
 
 // -------------------------------------------------------------------------------------------------------- the folder
@@ -666,16 +601,6 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Gap> {
     file.write_all(bytes).map_err(|e| Gap(format!("{} cannot be written: {e}", path.display())))
 }
 
-fn cap_text(text: &str) -> String {
-    text.chars().take(MAX_TEXT).collect()
-}
-
-fn transcript(spec: &Spec, out: &CmdOut) -> String {
-    let status = out.status.map_or("none (timed out or not run)".to_string(), |s| s.to_string());
-    let err = if out.stderr.is_empty() { String::new() } else { format!("\n[stderr]\n{}", cap_text(&out.stderr)) };
-    format!("$ {} {}\nexit status: {status}\n\n{}{err}", spec.program, spec.args.join(" "), cap_text(&out.stdout))
-}
-
 /// A regular, non-link file of the worktree, read through a handle opened without following a final link, whose parents
 /// (canonicalised) stay inside the worktree. At most `limit` bytes: more is an error, or, with `cut`, just the first `limit`.
 fn read_inside(worktree: &Path, rel: &str, limit: usize, cut: bool) -> Result<Vec<u8>, Gap> {
@@ -760,38 +685,6 @@ fn start_server(env: &Env, req: &Request, spec: &Spec, root: &str, work: &Path) 
     Err(Gap(format!("the docs server did not answer at {root} in time")))
 }
 
-/// The trace's screenshots of a browser test, copied into the evidence folder as steps.
-fn trace_steps(env: &Env, req: &Request, work: &Path, index: usize, label: &str, steps: &mut Vec<Step>) -> Result<(), Gap> {
-    let Some(zip) = std::fs::read_dir(work.join(format!("pw-{index}"))).ok().and_then(|dirs| {
-        let mut zips: Vec<PathBuf> = dirs.flatten().map(|d| d.path().join("trace.zip")).filter(|p| p.is_file()).collect();
-        zips.sort();
-        zips.into_iter().next()
-    }) else {
-        return Ok(());
-    };
-    let shots = work.join(format!("trace-{index}"));
-    std::fs::DirBuilder::new().mode(0o700).create(&shots).map_err(|e| Gap(format!("{} cannot be made: {e}", shots.display())))?;
-    let mut unzip = Cmd::new("unzip", &["-j", "-q", "-o"], env.timing.step);
-    unzip.args.extend([zip.to_string_lossy().into_owned(), "resources/*".to_string(), "-d".to_string(), shots.to_string_lossy().into_owned()]);
-    unzip.env_only = Some(host_env(env.parent_env.iter().cloned(), &[]));
-    let out = env.shell.run(&unzip);
-    // 11: the trace holds no screenshots.
-    if !matches!(out.status, Some(0) | Some(11)) {
-        return Err(Gap(format!("the trace of {label} could not be unzipped (status {:?})", out.status)));
-    }
-    let mut images: Vec<PathBuf> = std::fs::read_dir(&shots).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-    images.retain(|p| p.extension().is_some_and(|e| e == "jpeg" || e == "png") && p.symlink_metadata().is_ok_and(|m| m.is_file()));
-    images.sort();
-    let total = images.len().min(MAX_TRACE_SHOTS);
-    for (j, image) in images.iter().take(MAX_TRACE_SHOTS).enumerate() {
-        let n = steps.len() as u32 + 1;
-        let file = format!("{n:02}-trace-{index}-{}.{}", j + 1, image.extension().and_then(|e| e.to_str()).unwrap_or("jpeg"));
-        write_new(&req.dir.join(&file), &std::fs::read(image).map_err(|e| Gap(format!("a trace screenshot cannot be read: {e}")))?)?;
-        steps.push(Step { n, caption: format!("Screenshot {} of {total} taken by the browser while {label} ran", j + 1), file });
-    }
-    Ok(())
-}
-
 /// Runs the captures into `req.dir`. Refuses first (nothing started) when the plan holds a gap or was made for another folder.
 /// The docs server, if the plan has one, is stopped on every way out. On EVERY way out (success, a failed step, a gap) the
 /// work folder is deleted and every file of the evidence folder is scanned (`scan` and the exact token values); a hit deletes
@@ -823,7 +716,7 @@ fn capture_all(env: &Env, req: &Request, caps: &[Capture], work: &Path) -> Resul
     let work = work.to_path_buf();
     let mut server: Option<Server> = None;
     let mut steps: Vec<Step> = Vec::new();
-    for (index, cap) in caps.iter().enumerate() {
+    for cap in caps {
         let next = steps.len() as u32 + 1;
         let step = |caption: &str, file: &str| Step { n: next, caption: caption.to_string(), file: file.to_string() };
         match cap {
@@ -856,25 +749,6 @@ fn capture_all(env: &Env, req: &Request, caps: &[Capture], work: &Path) -> Resul
                     return Err(Gap(format!("the screenshot of {url} failed (status {:?})", run.status)));
                 }
                 steps.push(step(caption, file));
-            }
-            Capture::Run { caption, file, spec } => {
-                let out = env.shell.run(&command(env, req, spec, env.timing.step));
-                write_new(&req.dir.join(file), transcript(spec, &out).as_bytes())?;
-                if out.status != Some(0) {
-                    return Err(Gap(format!("`{} {}` did not pass (status {:?})", spec.program, spec.args.join(" "), out.status)));
-                }
-                steps.push(step(caption, file));
-            }
-            Capture::Browser { caption, file, spec } => {
-                let mut spec = spec.clone();
-                spec.args.extend(["--output".to_string(), work.join(format!("pw-{index}")).to_string_lossy().into_owned()]);
-                let out = env.shell.run(&command(env, req, &spec, env.timing.step));
-                write_new(&req.dir.join(file), transcript(&spec, &out).as_bytes())?;
-                if out.status != Some(0) {
-                    return Err(Gap(format!("the browser test `{}` did not pass (status {:?})", spec.args.get(2).map_or("?", String::as_str), out.status)));
-                }
-                steps.push(step(caption, file));
-                trace_steps(env, req, &work, index, file, &mut steps)?;
             }
         }
     }
@@ -915,13 +789,14 @@ pub(crate) fn sweep(dir: &Path, secrets: &[String]) -> Result<(), Gap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::shell::CmdOut;
     use std::cell::{Cell, RefCell};
     use std::fs::File;
 
     /// `plan_capture` with every changed path existing and no front matter.
-    fn plan_of(flow: Flow, changed: &[String], tests: &[NewTest], dir: &Path) -> Vec<Capture> {
+    fn plan_of(flow: Flow, changed: &[String], dir: &Path) -> Vec<Capture> {
         let facts: Facts = changed.iter().map(|p| (p.clone(), Ok(FrontMatter::default()))).collect();
-        plan_capture(flow, changed, &facts, tests, 20007, dir).captures
+        plan_capture(flow, changed, &facts, 20007, dir).captures
     }
 
     fn changed(paths: &[&str]) -> Vec<String> {
@@ -1064,7 +939,7 @@ mod tests {
         assert!(facts["website/docs/gone.md"].is_err());
         assert_eq!(facts["website/logo.png"], Ok(FrontMatter::default()));
         // The plan turns each failure into a gap at plan time.
-        let plan = plan_capture(Flow::Docs, &paths, &facts, &[], 20007, &dir());
+        let plan = plan_capture(Flow::Docs, &paths, &facts, 20007, &dir());
         assert_eq!(plan.captures.iter().filter(|c| matches!(c, Capture::Gap(_))).count(), 3, "{plan:?}");
     }
 
@@ -1078,7 +953,7 @@ mod tests {
             "website/docs/a\nb.md",
             "website/docs/.hidden.md",
         ];
-        let caps = plan_of(Flow::Docs, &changed(&hostile), &[], &dir());
+        let caps = plan_of(Flow::Docs, &changed(&hostile), &dir());
         assert!(caps.iter().all(|c| !matches!(c, Capture::Screenshot { .. } | Capture::Server { .. } | Capture::Build(_))), "{caps:?}");
         assert_eq!(caps.iter().filter(|c| matches!(c, Capture::Gap(_))).count(), hostile.len());
         // A hostile slug or id from the front matter is no address either.
@@ -1087,14 +962,10 @@ mod tests {
         }
         // Outside the site: a path with `..`, an absolute path or odd bytes is no text path either.
         for bad in ["../secret.md", "/etc/passwd", "a/../b.md", "a b.md", "-rf.md"] {
-            let caps = plan_of(Flow::Docs, &changed(&[bad]), &[], &dir());
+            let caps = plan_of(Flow::Docs, &changed(&[bad]), &dir());
             assert!(caps.iter().any(|c| matches!(c, Capture::Gap(_))), "{bad}");
             assert!(!caps.iter().any(|c| matches!(c, Capture::Text { source: TextSource::WorktreeFile(_), .. })), "{bad}");
         }
-        let tests =
-            [NewTest::Rust { name: "a; rm -rf /".into() }, NewTest::Rust { name: "--help".into() }, NewTest::Browser { spec: "../x.spec.ts".into(), line: 3 }];
-        let caps = plan_of(Flow::Tests, &changed(&["tests/e2e/tests/../x.spec.ts"]), &tests, &dir());
-        assert_eq!(caps.iter().filter(|c| matches!(c, Capture::Gap(_))).count(), 3, "{caps:?}");
     }
 
     // ---- the plans
@@ -1106,7 +977,7 @@ mod tests {
         let facts = read_page_facts(&root, &paths[..3]);
         let mut facts = facts;
         facts.insert("CLAUDE.md".into(), Ok(FrontMatter::default()));
-        let plan = plan_capture(Flow::Docs, &paths, &facts, &[], 20007, &dir());
+        let plan = plan_capture(Flow::Docs, &paths, &facts, 20007, &dir());
         let caps = plan.captures;
         assert!(plan.skipped.is_empty());
         assert!(matches!(&caps[0], Capture::Text { source: TextSource::GateReport, .. }));
@@ -1137,7 +1008,7 @@ mod tests {
 
     #[test]
     fn a_docs_branch_with_only_text_files_builds_and_serves_nothing() {
-        let caps = plan_of(Flow::Docs, &changed(&["CLAUDE.md"]), &[], &dir());
+        let caps = plan_of(Flow::Docs, &changed(&["CLAUDE.md"]), &dir());
         assert_eq!(caps.len(), 2);
         assert!(caps.iter().all(|c| matches!(c, Capture::Text { .. })));
     }
@@ -1146,7 +1017,7 @@ mod tests {
     fn assets_are_skipped_and_named_in_the_gate_report_caption_not_a_gap() {
         let paths = changed(&["website/docs/img/a.png", "website/sidebars.ts", "CLAUDE.md"]);
         let facts: Facts = paths.iter().map(|p| (p.clone(), Ok(FrontMatter::default()))).collect();
-        let plan = plan_capture(Flow::Docs, &paths, &facts, &[], 20007, &dir());
+        let plan = plan_capture(Flow::Docs, &paths, &facts, 20007, &dir());
         assert_eq!(plan.skipped, ["website/docs/img/a.png", "website/sidebars.ts"]);
         assert!(!plan.captures.iter().any(|c| matches!(c, Capture::Gap(_))), "{plan:?}");
         let Capture::Text { caption, .. } = &plan.captures[0] else { panic!("{plan:?}") };
@@ -1157,11 +1028,8 @@ mod tests {
     fn a_plan_with_nothing_left_after_skipping_is_a_gap() {
         let paths = changed(&["website/docs/img/a.png", "website/docs/testing/_category_.json"]);
         let facts: Facts = paths.iter().map(|p| (p.clone(), Ok(FrontMatter::default()))).collect();
-        let plan = plan_capture(Flow::Docs, &paths, &facts, &[], 20007, &dir());
+        let plan = plan_capture(Flow::Docs, &paths, &facts, 20007, &dir());
         assert_eq!(plan.skipped.len(), 2);
-        assert!(plan.captures.iter().any(|c| matches!(c, Capture::Gap(why) if why.contains("nothing to capture"))), "{plan:?}");
-        // The tests flow with no new test is the same.
-        let plan = plan_capture(Flow::Tests, &[], &BTreeMap::new(), &[], 20007, &dir());
         assert!(plan.captures.iter().any(|c| matches!(c, Capture::Gap(why) if why.contains("nothing to capture"))), "{plan:?}");
     }
 
@@ -1170,54 +1038,19 @@ mod tests {
         let paths = changed(&["CLAUDE.md", "docs/gone.md"]);
         let mut facts: Facts = BTreeMap::new();
         facts.insert("CLAUDE.md".into(), Ok(FrontMatter::default()));
-        let plan = plan_capture(Flow::Docs, &paths, &facts, &[], 20007, &dir());
+        let plan = plan_capture(Flow::Docs, &paths, &facts, 20007, &dir());
         assert!(plan.captures.iter().any(|c| matches!(c, Capture::Gap(why) if why.contains("docs/gone.md"))), "{plan:?}");
     }
 
     #[test]
-    fn the_tests_plan_has_the_report_and_each_new_tests_own_run() {
-        let tests = [NewTest::Rust { name: "//crates/x:unit::a::b".into() }, NewTest::Browser { spec: "street.spec.ts".into(), line: 12 }];
-        let caps = plan_of(Flow::Tests, &changed(&["tests/e2e/tests/street.spec.ts"]), &tests, &dir());
-        assert_eq!(caps.len(), 3);
-        let Capture::Run { spec: rust, .. } = &caps[1] else { panic!("{caps:?}") };
-        assert_eq!(rust.program, "bazel");
-        assert_eq!(rust.args, ["test", "//crates/x:unit", "--test_arg=a::b", "--test_arg=--exact", "--test_output=all"]);
-        let Capture::Browser { spec: browser, .. } = &caps[2] else { panic!("{caps:?}") };
-        assert_eq!(browser.args, ["playwright", "test", "tests/street.spec.ts:12", "--trace", "on"]);
-        assert_eq!((browser.cwd.as_str(), browser.env.clone()), ("tests/e2e", vec![("E2E_PORT".to_string(), "20007".to_string())]));
-    }
-
-    #[test]
-    fn a_test_name_that_is_not_a_label_and_a_path_is_a_gap() {
-        let names = [
-            "a::b",
-            "//crates/x:unit",
-            "//crates/x:unit::",
-            "//crates/x::a",
-            "//crates/x:unit::a::",
-            "//crates/../x:unit::a",
-            "//:-x::a",
-            "//crates/x:unit::--nocapture",
-            "//crates/x:unit::a b",
-            "@crates//:serde::a",
-        ];
-        for name in names {
-            let caps = plan_of(Flow::Tests, &[], &[NewTest::Rust { name: name.into() }], &dir());
-            assert!(matches!(&caps[1..], [Capture::Gap(why)] if why.contains(name)), "{name}: {caps:?}");
+    fn the_tests_plan_is_the_gate_report_and_nothing_that_runs() {
+        // Whatever changed: a spec, a file with no facts, a hostile name.
+        for paths in [changed(&[]), changed(&["crates/x/src/lib.rs"]), changed(&["tests/e2e/tests/../x.spec.ts"])] {
+            let caps = plan_capture(Flow::Tests, &paths, &BTreeMap::new(), 20007, &dir()).captures;
+            assert!(matches!(caps.as_slice(), [Capture::Text { source: TextSource::GateReport, .. }]), "{caps:?}");
         }
-        for name in ["//crates/streets/cityloom_streetsmodel:unit::a", "//crates/x:it-e2e::m::t_1"] {
-            let caps = plan_of(Flow::Tests, &[], &[NewTest::Rust { name: name.into() }], &dir());
-            assert!(matches!(&caps[1..], [Capture::Run { .. }]), "{name}: {caps:?}");
-        }
-    }
-
-    #[test]
-    fn a_browser_test_the_branch_did_not_change_is_a_gap() {
-        let tests = [NewTest::Browser { spec: "street.spec.ts".into(), line: 12 }];
-        let caps = plan_of(Flow::Tests, &changed(&["tests/e2e/tests/other.spec.ts"]), &tests, &dir());
-        assert!(matches!(&caps[1], Capture::Gap(_)));
         // The code flow's plan is `evidence_app`'s: with no page changed it holds the gate report alone.
-        assert!(matches!(plan_of(Flow::Code, &[], &[], &dir()).as_slice(), [Capture::Text { .. }]));
+        assert!(matches!(plan_of(Flow::Code, &[], &dir()).as_slice(), [Capture::Text { .. }]));
     }
 
     // ---- the folder
@@ -1333,14 +1166,12 @@ mod tests {
         calls: RefCell<Vec<Cmd>>,
         fail_screenshot: Cell<bool>,
         screenshot_bytes: RefCell<Vec<u8>>,
-        test_status: Cell<Option<i32>>,
     }
 
     impl FakeShell {
         fn new() -> FakeShell {
             let fake = FakeShell::default();
             *fake.screenshot_bytes.borrow_mut() = b"\x89PNG\r\n\x1a\nfake image".to_vec();
-            fake.test_status.set(Some(0));
             fake
         }
     }
@@ -1356,9 +1187,6 @@ mod tests {
                 ("npx", Some("playwright"), Some("screenshot")) => {
                     std::fs::write(cmd.args.last().unwrap(), &*self.screenshot_bytes.borrow()).unwrap();
                     ok("")
-                }
-                ("bazel", ..) | ("npx", Some("playwright"), Some("test")) => {
-                    CmdOut { stdout: "test ... ok".into(), stderr: String::new(), status: self.test_status.get() }
                 }
                 _ => ok(""),
             }
@@ -1416,7 +1244,7 @@ mod tests {
     }
 
     fn docs_plan(run: &Run) -> Vec<Capture> {
-        plan_of(Flow::Docs, &changed(&["website/docs/intro.md", "CLAUDE.md"]), &[], &run.dir)
+        plan_of(Flow::Docs, &changed(&["website/docs/intro.md", "CLAUDE.md"]), &run.dir)
     }
 
     #[test]
@@ -1597,7 +1425,7 @@ mod tests {
         let run = run_dir();
         let (shell, spawner, answers) = (FakeShell::new(), FakeSpawner::default(), free_then_up());
         let env = Env { shell: &shell, spawner: &spawner, answers: &answers, parent_env: parent(), secrets: vec![], timing: timing() };
-        let plan = plan_of(Flow::Docs, &changed(&["CLAUDE.md"]), &[], &run.dir);
+        let plan = plan_of(Flow::Docs, &changed(&["CLAUDE.md"]), &run.dir);
         let steps = run_capture(&env, &request(&run, "r"), &plan).unwrap();
         assert_eq!(std::fs::read_to_string(run.dir.join(&steps[1].file)).unwrap(), "# Notes at the head\n");
         assert!(steps[1].caption.contains("CLAUDE.md") && spawner.spawned.borrow().is_empty());
@@ -1605,37 +1433,11 @@ mod tests {
         std::os::unix::fs::symlink("/etc/hosts", run.wt.join("LINK.md")).unwrap();
         let run2 = run_dir();
         std::os::unix::fs::symlink("/etc/hosts", run2.wt.join("LINK.md")).unwrap();
-        let plan = plan_of(Flow::Docs, &changed(&["LINK.md"]), &[], &run2.dir);
+        let plan = plan_of(Flow::Docs, &changed(&["LINK.md"]), &run2.dir);
         assert!(run_capture(&env, &request(&run2, "r"), &plan).unwrap_err().0.contains("cannot be opened"));
         let run3 = run_dir();
-        let plan = plan_of(Flow::Docs, &changed(&["GONE.md"]), &[], &run3.dir);
+        let plan = plan_of(Flow::Docs, &changed(&["GONE.md"]), &run3.dir);
         assert!(run_capture(&env, &request(&run3, "r"), &plan).unwrap_err().0.contains("not at the head"));
-    }
-
-    #[test]
-    fn a_tests_run_keeps_each_tests_output_and_a_failing_test_is_a_gap() {
-        let run = run_dir();
-        let (shell, spawner, answers) = (FakeShell::new(), FakeSpawner::default(), free_then_up());
-        let env = Env { shell: &shell, spawner: &spawner, answers: &answers, parent_env: parent(), secrets: vec![], timing: timing() };
-        let tests = [NewTest::Rust { name: "//crates/x:unit::a::it_works".into() }, NewTest::Browser { spec: "street.spec.ts".into(), line: 9 }];
-        let plan = plan_of(Flow::Tests, &changed(&["tests/e2e/tests/street.spec.ts"]), &tests, &run.dir);
-        let mut req = request(&run, "full tests report");
-        req.database_url = Some("postgres://issue7");
-        let steps = run_capture(&env, &req, &plan).unwrap();
-        assert_eq!(steps.len(), 3);
-        let text = std::fs::read_to_string(run.dir.join(&steps[1].file)).unwrap();
-        assert!(text.starts_with("$ bazel test //crates/x:unit --test_arg=a::it_works --test_arg=--exact --test_output=all\nexit status: 0"), "{text}");
-        let calls = shell.calls.borrow();
-        let browser = calls.iter().find(|c| c.program == "npx").unwrap();
-        let env_of = |c: &Cmd, n: &str| c.env_only.as_ref().unwrap().iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
-        assert_eq!(env_of(browser, "E2E_PORT").as_deref(), Some("20007"));
-        assert_eq!(env_of(browser, "DATABASE_URL").as_deref(), Some("postgres://issue7"));
-        assert!(browser.args.iter().any(|a| a == "--output"));
-        drop(calls);
-        shell.test_status.set(Some(101));
-        let run = run_dir();
-        let plan = plan_of(Flow::Tests, &[], &tests[..1], &run.dir);
-        assert!(run_capture(&env, &request(&run, "r"), &plan).unwrap_err().0.contains("did not pass"));
     }
 
     #[test]
@@ -1662,23 +1464,6 @@ mod tests {
         assert!(gap.0.contains("screenshot") && gap.0.contains("01-gate-report.txt") && gap.0.contains("a GitHub token"), "{gap}");
         assert!(!gap.0.contains(&ghs));
         assert!(!run.dir.join("01-gate-report.txt").exists());
-    }
-
-    #[test]
-    fn a_failing_tests_transcript_with_a_token_is_deleted() {
-        let run = run_dir();
-        struct Leaky;
-        impl Shell for Leaky {
-            fn run(&self, _cmd: &Cmd) -> CmdOut {
-                CmdOut { stdout: String::new(), stderr: format!("panicked: key {}{}", "lin_api_", "Ab1".repeat(10)), status: Some(101) }
-            }
-        }
-        let (spawner, answers) = (FakeSpawner::default(), free_then_up());
-        let env = Env { shell: &Leaky, spawner: &spawner, answers: &answers, parent_env: parent(), secrets: vec![], timing: timing() };
-        let tests = [NewTest::Rust { name: "//crates/x:unit::a::it_works".into() }];
-        let gap = run_capture(&env, &request(&run, "r"), &plan_of(Flow::Tests, &[], &tests, &run.dir)).unwrap_err();
-        assert!(gap.0.contains("did not pass") && gap.0.contains("a Linear key"), "{gap}");
-        assert_eq!(std::fs::read_dir(&run.dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("a--it-works")).count(), 0);
     }
 
     #[test]

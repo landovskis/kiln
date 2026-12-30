@@ -34,7 +34,7 @@ use crate::git::github::{GhRunner, GitHub, ShellGh};
 use crate::git::host::GitHost;
 use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement::evidence::{self, Timing};
-use crate::implement::evidence_app::{AppCapturer, RoutedCapturer, SandboxRunner};
+use crate::implement::evidence_app::{AppCapturer, ReportCapturer, RoutedCapturer, SandboxRunner};
 use crate::implement::gh::AppGh;
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::pass::to_review::{PrReading, ReviewReads};
@@ -506,7 +506,9 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
         timeout: Duration::from_secs(u64::from(sandbox_cfg.app_timeout_min) * 60),
         secrets: live.secrets.to_vec(),
     };
-    let capture = RoutedCapturer { host: &host_capture, app: &app_capture };
+    // The tests flow's is the gate's report: its branch holds code, so nothing of it runs here either.
+    let report_capture = ReportCapturer { gate: &gate, secrets: live.secrets.to_vec() };
+    let capture = RoutedCapturer { host: &host_capture, app: &app_capture, report: &report_capture };
     let publisher = Pub { git: main_git(), shell, token: &token, repo: &cfg.repo, base: &cfg.github_base, evidence_branch: &cfg.evidence_branch };
     let pubr = HostPub { publisher: &publisher };
     let app = AppGh { shell, token: &token, repo: &cfg.repo, evidence_branch: &cfg.evidence_branch, main: main_git() };
@@ -631,6 +633,9 @@ impl WorkGit for Idle {
     fn keep_disputed(&self, _: &Path, _: &[u8], _: &str, _: &ImportCtx, _: &str) -> Result<Vec<String>, ImportRefusal> {
         Err(ImportRefusal(vec![IDLE.to_string()]))
     }
+    fn keep_proved(&self, _: &Path, _: &str, _: &str) -> Result<(), String> {
+        idle()
+    }
     fn changed_files(&self, _: &Path) -> Result<Vec<String>, String> {
         idle()
     }
@@ -725,7 +730,7 @@ impl ReviewReads for Idle {
 }
 
 impl FaultsCheck for Idle {
-    fn check(&self, _: &str, _: bool) -> FaultsOutcome {
+    fn check(&self, _: &str) -> FaultsOutcome {
         FaultsOutcome::Unavailable(IDLE.to_string())
     }
 }

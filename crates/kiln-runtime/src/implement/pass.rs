@@ -45,7 +45,6 @@ use crate::gates::cmd_accept::AcceptGates;
 use crate::git::write::{Found, PrError, PrRef, PrWrite, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
-use crate::intake::intake_text::TESTS_FLOW_OFF;
 use crate::intake::plan_approval::{self, Approval};
 use crate::intake::queue::OpenPrs;
 use crate::linear::projects::{Projects, Scope};
@@ -84,7 +83,7 @@ pub const GREEN_GUARDED: &str = "green-guarded";
 /// The runs of an issue's station that were `Reply::Wasted`, one after the other (the stations `ask` runs). An answer ends the row; at
 /// `WASTED_RUNS` the issue is handed back, as each run costs what a good one does and every pass would start another.
 const STATION_WASTED: &str = "station-wasted";
-const WASTED_RUNS: u32 = 3;
+pub(crate) const WASTED_RUNS: u32 = 3;
 /// Every counter a person's "continue" resets (the merge station's included).
 const COUNTERS: [&str; 13] =
     [GREEN, EVIDENCE, SITE_SETUP, NO_VERDICT, NOCATCH, RED, ACCEPT, GREEN_GUARDED, STATION_WASTED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
@@ -182,6 +181,9 @@ pub trait WorkGit {
     fn import(&self, dir: &Path, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal>;
     /// Keeps the commits of an implementer that disputed a test at the ref `name`, off the branch, after the checks of a green import.
     fn keep_disputed(&self, dir: &Path, bundle: &[u8], expect_head: &str, ctx: &ImportCtx, name: &str) -> Result<Vec<String>, ImportRefusal>;
+    /// Keeps `sha`, a head the tests gate proved, reachable by a ref of the issue's own (`refs/kiln/proved/<issue>`). A rebase leaves
+    /// that head on no branch, and a gate sandbox's clone has only what a ref reaches: without it `--proved` names no commit there.
+    fn keep_proved(&self, dir: &Path, issue: &str, sha: &str) -> Result<(), String>;
     /// The paths the branch changes against `origin/<base>` that exist at the head: a deleted path is not in it.
     fn changed_files(&self, dir: &Path) -> Result<Vec<String>, String>;
     /// The last commit of the branch (after `origin/<base>`) whose message has the line `Factory-Red: <key>`: the red commit as it is
@@ -527,17 +529,7 @@ fn dry_line(env: &ImplementEnv, raw: &RawIssue) -> Result<Option<String>, String
     let (facts, _) = read_facts(env, raw)?;
     let id = &raw.key.identifier;
     let flow = issue_flow(&facts, env.trust);
-    Ok(next_step(&facts, &env.cfg.place, env.trust).map(|step| format!("{id}: would {}", describe(allowed(step, flow), flow))))
-}
-
-/// The step the pass takes: the `tests` flow is off, so whatever its issue would do next is a hand-back instead. The
-/// flow's own steps stay, unreached.
-fn allowed(step: Step, flow: Flow) -> Step {
-    match step {
-        Step::Skip(_) | Step::HandBack(_) => step,
-        _ if flow == Flow::Tests => Step::HandBack(TESTS_FLOW_OFF),
-        _ => step,
-    }
+    Ok(next_step(&facts, &env.cfg.place, env.trust).map(|step| format!("{id}: would {}", describe(step, flow))))
 }
 
 fn describe(step: Step, flow: Flow) -> String {
@@ -599,7 +591,7 @@ fn work_issue(env: &ImplementEnv, raw: &RawIssue) -> (End, Vec<String>) {
             } else {
                 step
             };
-        match act(env, raw, &facts, &text, allowed(step, flow), flow, &hooked) {
+        match act(env, raw, &facts, &text, step, flow, &hooked) {
             Next::Again(what) => actions.push(what),
             Next::Moved(what) => {
                 actions.push(what);
@@ -705,6 +697,11 @@ fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &Issu
         return failed("the worktree has no head");
     };
     let plan = plan_body(facts, text, env.trust).ok_or_else(|| End::Failed("the plan record's comment cannot be found".to_string()))?;
+    // The tests flow plans an issue again once it is built (`tests_flow::replan`), and that plan is a new one: it needs a person's
+    // approval before anything runs under it, as the first did before the worktree was made.
+    if flow == Flow::Tests {
+        plan_gate(env, id, facts)?;
+    }
     let cx = Ctx { id, raw, facts, text, plan, ws, head, work, flow };
     // A finished gate that nobody needs any more frees its heavy slot. The gate step and Prepare keep theirs: the first collects
     // its own, and Prepare may be driving one (the merge station's project checks of a fix, or the recheck after a rebase) that
@@ -740,8 +737,8 @@ fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &Issu
 /// whose plan waits is moved to Plan Review (and the person told) and ends the pass waiting; one whose history cannot be
 /// read, or whose approval cannot be asked for, builds nothing and fails with the reason.
 ///
-/// This guards the creation of the worktree only (`CreateWorkspace`). A flow that plans an issue again after it was built
-/// must check the approval again at `BuildFromPlan`.
+/// It runs at the creation of the worktree (`CreateWorkspace`) and, for the tests flow, which plans an issue again after it
+/// was built, at every later step: the newest plan is the one that has to be approved.
 fn plan_gate(env: &ImplementEnv, id: &str, facts: &IssueFacts) -> Result<(), End> {
     let plan_cfg = env.cfg.plan.as_ref().map_err(|problems| End::Failed(format!("the [plan] section has problems: {}", problems.join("; "))))?;
     let Some(record) = latest_plan(facts, env.trust) else {
@@ -982,8 +979,14 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
     match verdict {
         GateVerdict::Pass => {
             // The tests record holds the FULL report; the gate's own output is the brief one.
-            let report =
-                if tests { env.gates.full_report(&req).map_err(|e| End::Failed(format!("the tests gate's full report cannot be read: {e}")))? } else { report };
+            let report = if tests {
+                match env.gates.full_report(&req) {
+                    Ok(full) => full,
+                    Err(why) => return tests_flow::no_full_report(env, cx, &why),
+                }
+            } else {
+                report
+            };
             pass_gate(env, cx, &report)
         }
         GateVerdict::Fail(out) => {
@@ -1015,12 +1018,20 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
                     &format!("The {name} gate was refused and needs a tool installed. Install it with: {command}\n{why}"),
                 );
             }
-            if why.contains(if tests { "just setup" } else { "just setup-docs" }) && bump(env, id, SITE_SETUP)? == 1 {
+            // The docs flow's only: the setup of the other flows (`just setup`, a `bazel run`) would build the branch on the host.
+            if !tests && why.contains("just setup-docs") && bump(env, id, SITE_SETUP)? == 1 {
                 env.git.owe_setup(&cx.work, &cx.ws.dir).map_err(|e| End::Failed(format!("the setup cannot be owed: {e}")))?;
                 env.git.ensure_workspace(&cx.work, (env.now)()).map_err(|e| End::Failed(format!("the site could not be set up again: {e:?}")))?;
                 return Ok(Next::Again("the site was set up again".to_string()));
             }
-            handed(env, id, &env.cfg.needs_review_label, None, &format!("The {name} gate was refused:\n{why}"))
+            // The gate says how to install cargo-mutants on a host; this gate's is the image's.
+            let image = if tests && why.contains("cargo-mutants") {
+                "\nThis gate runs in the sandbox image, which must hold cargo-mutants itself: the command below installs it on the host and does not mend \
+                 the gate. Build the image again with crates/kiln-runtime/sandbox/build-image.sh, make sure [runner] image names the new one, then comment `continue`."
+            } else {
+                ""
+            };
+            handed(env, id, &env.cfg.needs_review_label, None, &format!("The {name} gate was refused.{image}\n{why}"))
         }
         GateVerdict::NoVerdict => {
             env.gates.release(id, name);
@@ -1065,11 +1076,14 @@ fn pass_gate(env: &ImplementEnv, cx: &Ctx, report: &str) -> Result<Next, End> {
             }
         }
         interrupted(env)?;
-        let report = redact(report, env.secrets);
         let body = if cx.flow == Flow::Tests {
-            tests_flow::record(env, cx, &report)?
+            // Before the record: a rebase may follow it, and leaves this head on no branch. Without the ref the proof is only made again.
+            if let Err(why) = env.git.keep_proved(&cx.ws.dir, id, &cx.head) {
+                eprintln!("kiln: the proved head of {id} could not be kept, so a rebase will have its tests proved again: {why}");
+            }
+            tests_flow::record(env, cx, report)?
         } else {
-            implement_text::docs_record(&cx.head, &report, "").map_err(End::Failed)?
+            implement_text::docs_record(&cx.head, &redact(report, env.secrets), "").map_err(End::Failed)?
         };
         env.writer.post_comment(id, &body).map_err(|e| End::Failed(format!("{id}: the {} record could not be posted: {e}", cx.gate_name())))?;
     }
@@ -1151,7 +1165,11 @@ fn gate_report(cx: &Ctx) -> Option<String> {
         _ => false,
     };
     let record = cx.facts.records.iter().filter(at_head).max_by_key(|r| (r.created_at, r.comment_id.clone()))?;
-    let body = &cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body;
+    fenced(&cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body)
+}
+
+/// The report a `docs` or `tests` record holds between its fences.
+fn fenced(body: &str) -> Option<String> {
     let mut lines = body.lines().skip(1).skip_while(|l| l.trim().is_empty());
     let fence = lines.next()?.trim().to_string();
     if !fence.starts_with("```") {
@@ -1280,11 +1298,11 @@ fn capture_and_check(env: &ImplementEnv, cx: &Ctx, path: &Path) -> Result<Result
     let id = cx.id;
     let report = report_of(env, cx).ok_or_else(|| End::Failed(format!("the {} record at the head holds no report to show", cx.gate_name())))?;
     let changed = env.git.changed_files(&cx.ws.dir).map_err(|e| End::Failed(format!("the changed files cannot be read: {e}")))?;
-    // The code flow's capture runs in the app sandbox, which makes its own database: the host's is never asked for.
-    let database_url = if cx.flow == Flow::Code {
-        String::new()
-    } else {
+    // Only the docs flow's capture runs on the host. The app sandbox makes its own database, and the tests flow's capture runs nothing.
+    let database_url = if cx.flow == Flow::Docs {
         env.gates.database_url(id, cx.ws.port).map_err(|e| End::Failed(format!("the issue's database cannot be had: {e}")))?
+    } else {
+        String::new()
     };
     interrupted(env)?;
     let req = CaptureReq {

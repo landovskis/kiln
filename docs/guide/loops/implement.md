@@ -1,13 +1,13 @@
 # Running the implement loop
 
-The implement loop covers **all three flows** (docs, tests, which is [off](intake.md#the-tests-flow-is-off), and code; the `factory-implement`
+The implement loop covers **all three flows** (docs, [tests](intake.md#the-tests-flow) and code; the `factory-implement`
 skill's job, with its stations' runbooks as code): it places every planned issue, and moves each on by as many stations as
 it can, side by side, from the worktree through the writer or test-writer, the gate, review, evidence and the PR to
 `linear.states.review`, posting the skill's records in the skill's shapes.
 The model stations (`planner`, `test_writer`, `writer`, `reviewer`, `evidence_check`
 and the `merge` station) run as `claude -p` in 2b's sandbox; their commits come back as a git bundle through the import
 checks. The docs gate (`gate.py docs`, `just db`, Docusaurus, Playwright), pushes and PRs run on the host; branch code (the
-code flow's red and green gates, evidence capture and product owner) runs only in
+code flow's red and green gates, evidence capture and product owner, and the tests gate) runs only in
 sandboxes (below). With `"implement": "kiln"` the skill skips all three flows.
 
 ## The code flow
@@ -85,7 +85,7 @@ deploy loops read them unchanged.
   CI's rules there; the gates and the factory scripts themselves are in `factory_dir`); a linked worktree is refused. Before
   work it checks the host, in this order: the GitHub App's key yields a token, `gh auth status` succeeds as the person
   (without `GH_TOKEN`), `just`, `npm`, `npx` and `python3` answer `--version`, `docker info` succeeds (a running daemon),
-  and `lsof` is on `PATH`; the first failure refuses the pass. The `tests` flow is [off](intake.md#the-tests-flow-is-off).
+  and `lsof` is on `PATH`; the first failure refuses the pass. The tests flow's cargo-mutants is not checked here: the plan's check and the gate look for it.
 - `allowed_authors` must include **your own Linear user id** (and the Linear key's own user). The loop hands an issue back to
   a person by a comment and a label, and only a comment from a listed author counts: without your id, your `continue`
   after a hand-back is ignored and the issue stays handed back.

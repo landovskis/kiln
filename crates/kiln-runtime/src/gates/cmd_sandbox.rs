@@ -164,12 +164,18 @@ impl SandboxGates<'_> {
     /// The plan's faults go to a file under the issue's scratch folder (never the logs, never the worktree), which the runner reads on the host.
     fn begin_tests(&self, req: &TestsReq, restart: bool) -> GateState {
         let g = req.gate;
-        let (faults_file, _) = match self.gate.tests_files(g.issue, g.dir, g.head) {
+        let (faults_file, report) = match self.gate.tests_files(g.issue, g.dir, g.head) {
             Ok(files) => files,
             Err(e) => {
                 return GateState::Error(format!("the tests gate's files cannot be made ready: {e:?}"));
             }
         };
+        // An earlier run at this head (under another plan) may have left its report: it is never read as this run's.
+        if let Err(e) = std::fs::remove_file(&report)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return GateState::Error(format!("the earlier full report {} cannot be removed: {e}", report.display()));
+        }
         if let Err(e) = write_private(&faults_file, req.faults) {
             return GateState::Error(format!("the plan's faults cannot be written for the gate: {e}"));
         }
@@ -473,6 +479,26 @@ mod tests {
             assert!(lease.heavy);
             assert_eq!(lease.expires_at - lease.started_at, i64::try_from(lease_for(job.timeout).as_secs()).unwrap(), "{step}");
         }
+    }
+
+    #[test]
+    fn a_tests_gate_that_starts_leaves_no_full_report_of_an_earlier_run_at_the_same_head() {
+        let rig = rig();
+        let spawner = Recorder::default();
+        let gates = rig.sandbox_gates(&spawner, 9);
+        let req = rig.request(HEAD, 100);
+        let (_, report) = rig.gate.tests_files("CLM-7", &rig.wt, HEAD).unwrap();
+        std::fs::write(&report, "PASS tests gate, of another plan").unwrap();
+        assert!(gates.full_report(&req).is_ok());
+        assert_eq!(gates.tests(&tests_req(&req)), GateState::Running);
+        assert!(gates.full_report(&req).is_err() && !report.exists());
+        // One that cannot be removed starts nothing.
+        let rig = self::rig();
+        let (_, report) = rig.gate.tests_files("CLM-7", &rig.wt, HEAD).unwrap();
+        std::fs::create_dir(&report).unwrap();
+        let spawner = Recorder::default();
+        assert!(matches!(rig.sandbox_gates(&spawner, 9).tests(&tests_req(&rig.request(HEAD, 100))), GateState::Error(_)));
+        assert!(spawner.argvs().is_empty());
     }
 
     #[test]

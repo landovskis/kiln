@@ -12,6 +12,10 @@ the branch (ci.py).
                                                                  the product owner's verdict of HEAD carries its proof
     gate.py resolved --main <main> --repo <worktree> --base <new base> --old <head before the rebase>
                                                                  a conflict's resolution at HEAD kept both sides
+    gate.py faults --main <main> --repo <checkout> --faults <file> [--folder <scratch>]
+                                                                 a plan's faults name code that yields faults
+    gate.py tests  --main <main> --repo <worktree> --base <rev> --faults <file> [--take-faults] [--proved <sha>] [--brief] [--report <file>]
+                                                                 the tests flow's head changes only tests, and they pass
 
 The red gate passes a red commit when its new tests compile and every one of them fails, and every test that was there
 before still passes, none newly ignored. A new test that already passes proves nothing and is refused, as is a red commit
@@ -53,8 +57,92 @@ and each criterion's screenshot and script are files of the judgment's scratch f
 rules). It wants the worktree clean, so that what was judged is HEAD, and the scratch folder a directory apart from it:
 neither in the worktree nor around it.
 
-An issue that asks only for tests of working code (the tests flow) has no gate: its proof put faults into the code with
-cargo-mutants, which needs a Cargo manifest, so the flow is off until it can prove tests under Bazel.
+The tests gate is the tests flow's, for an issue that asks only for tests of code that already works: there is no red
+commit. Rule 1: the branch changes only tests: test files (`is_test_file`), the `#[cfg(test)]` items of other Rust files, and
+files only a `#[cfg(test)] mod` declares; no file that decides what a check runs (`TESTS_FLOW_CHECKS`: the guarded
+files, `RESOLVED_CHECKS`, every `BUILD.bazel` and `.bzl` file, `MODULE.bazel`, `.bazelrc`, `third_party/`), no
+documentation, and no browser test (`tests/e2e/`: the flow cannot prove those yet); `TESTS_FLOW_FILES` is empty, so a file
+that is none of those is refused. Rule 2: every Rust test of the base is in the head with the same text, attributes
+included; so is every other item of the test code the base has (the helpers of a `#[cfg(test)]` module, split item by item
+with `rust_text.item_end`, and the whole of a test file such as `tests.rs` or `tests/support/mod.rs`: `test_code`), as
+written and in the module it was in, so that a copy elsewhere does not stand for it; no file of a test folder that is not
+Rust (golden files, fixtures) is changed or removed. What may be added, in a file or a module the head adds as in
+one that exists (a new file is all added code): new tests, new modules of them, and `use` of one explicit path (no glob,
+no `as`, no braces); so nothing a test can leave behind or bring in: no helper function, `const`, `static`, `impl`, `trait`,
+macro, `extern` or type in a module, no such item and no `use` in the body of a test, no attribute but `cfg(test)`, what a
+test is (`test`, `wasm_bindgen_test`, `tokio::test`, `should_panic`, `ignore`) and the lint ones (`allow`, `warn`, `deny`,
+`expect`, `rustfmt::skip`): `macro_use`, `macro_export`, `path`, `derive`, `no_mangle`, `cfg(any())` and the like are
+refused, raw (`r#`) or not. A test may call only std's value macros (`assert*`, `debug_assert*`, `vec`, `format`, `panic`,
+`matches`, `write`, `writeln`, `print*`, `eprint*`, `unreachable`, `unimplemented`, `todo`; `std::`, `core::` or `alloc::`
+paths allowed): `include!` reads a file the gate never does, and any other macro, a product's included, can expand to an
+impl; so `include_str!`, `env!`, `concat!`, `dbg!` and the like are refused too (a test that reads a fixture through
+`std::fs` is allowed here, and refused by the proof: see below). A file that is not text is judged without reading it: one added to a test folder is an
+addition, one there changed or removed, one elsewhere, and a Rust file that is not UTF-8, are refused. In a module that exists (and at the top of a whole test file) only a new test or a new module
+may be added, and its name may not occur in the file's code (not its comments or strings): a helper there could shadow
+what the old tests call (`use super::*`), and in the code under test only a new module may be added. The cost: a new test
+calls the product's code (by `crate::` paths) and std's, and brings no helper of its own; a test that needs one goes to a
+person. A `#[cfg(test)]` counts as test code only on an item (`rust_text.test_items(items_only=True)`: here, never on a
+statement, expression or field); `resolved` and the faults read it as code of any kind, to the end of its block.
+
+Known residual risks of the tests gate (rules 1 and 2), which no text reading closes: a macro's expansion is judged only by
+the whitelist of macros above; new tests run in the same process as the old ones (the environment, the working folder,
+statics, files, `std::panic::set_hook`), and the per-test results of rule 3 catch only an old test whose result is missing
+or failing; and a new test that reads the product's own source can "catch" every fault without testing any behaviour, which
+the proof by faults (`_prove_native`) must account for; a new test's or module's name is looked for only in the file it is added to,
+so it may shadow what an old test of a child file takes by a glob (`use super::*`) or what a `macro_rules!` body of another
+file names; a test body may also start subprocesses (`std::process::Command`),
+use the network, and (`#[sqlx::test(migrations = …, fixtures(…))]`) run SQL from a folder it adds on the shared Postgres.
+No symbolic link, submodule or mode change (the executable bit included) is taken anywhere (`_special_modes`).
+Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
+passes built as the green gate builds it (`--config=ci`), none of the base's is gone or newly ignored, a new one that is
+ignored or did not run fails, and `scripts/ci/bazel_complete.py`, `just format-check` and the version line (the base's)
+pass; a branch with no new test fails. Rules 1 and 2 are judged from the history alone, so a failure of them runs no
+Bazel. The plan's faults (`--faults`) are read first: one that is missing or malformed refuses (exit 2), and with
+`--take-faults` their file is deleted there, before anything of the branch runs: a test runs as the user the gate runs as, so what the
+gate can read a test can. The faults are made from the files of the branch's worktree, not of main: rule 1 lets no product code
+change, so the code they fault is the base's. The proof by
+faults (`--proved <sha>` keeps the proof made at that head over a rebase that changed nothing it rests on, on the caller's
+word that one was made; `--brief` leaves the faults out of what is printed, and `--report <file>` keeps the whole) is
+`_prove_native`'s, and is the only way to pass. Each new test is run alone with `bazel test --config=erase
+//crates/<crate>:unit --test_arg=<name> --test_arg=--exact`, then under each fault of the plan (the file applied, put back
+after, a note in the git folder while it is applied: a gate that finds one refuses). A catch is a test that ran and failed
+on the rebuilt target of its own crate; a skipped or unbuilt target, a selector that ran no test and a fault of another
+crate are "not run", a fault that does not build is counted, a test Bazel killed is `hung`. Before the faults, each test runs `REPEATS` times alone (all must
+pass: else "not repeatable") and once under a comment added to each faulted file (the control run: a test that fails there reads
+the file, and is refused); a catch counts only when the fault fails the test `CATCH_RUNS` times in a row; a faulted run is killed after
+`BUILD_TIMEOUT + NATIVE_TIMEOUT` and counted `hung`, and SIGTERM or SIGINT put the file back. A test with no catch fails
+(`catches none of the <n> faults run`), and so does a proof in which no fault ran. A new test whose added text reads
+files (`std::fs`, `File::`, `include_str!`, `Command::`, `CARGO_MANIFEST_DIR`, `env::var`, `from_path`, `csv::`...), or calls
+a function or module of its crate that does (`readers_of`, over every .rs file of the crate at the base, test-only code
+included, closed over calls within the crate), has its catches refused. What the proof does not see: a content assertion
+through a dependency or a helper on none of those lists can still be credited, and an old test weakened through state it
+shares with the new tests (one process) is not seen at all. The owner reviews every tests-flow pull request. Reader rule: calls are
+read by syntax (`name(`, `name::`, `::name`, never after a `.`: a method's receiver is unknown, so a method call is never
+taken for a reader's), with only `mod tests` left out (a `#[test]` function is an item, and a reader), and `m::f(` is taken as `f` (no path resolution).
+Known residual risks of it, which no rule here closes: a reader re-exported under another name (`pub use ... as`), a
+reader generated by a macro, one held in a `static` / `LazyLock` are not seen; nor a `const` that `include_str!`s (CityLoom
+has one in each of the 22 crates with .ftl files at 53c91000, the type being `Words` in five: `pub const RESOURCES: Resources =
+Resources { en: include_str!("i18n/en.ftl"), ... }`, and Fluent faults do run on those files: `assert!(crate::RESOURCES.en.contains(..))` would be credited for a Fluent fault while it
+exercises no product code); a reader used as a value through an old `use` (`let f: fn() -> String = sources; f()`), an alias
+in the base module's `use` (`use ... as s; s()`), and a method of a type that reads files (`x.read()`: the receiver's type is
+unknown, so no method call is refused). `File::` and `Command::`, spelled so, are reads whatever the crate defines or imports
+under those two names, and so is a helper that calls what a `use` of its own file renames (`use tokio::process::Command as Cmd;
+Cmd::new(..)`). Not seen, and so credited, is a reader that spells neither: a type alias (`type F = File; F::open(..)`), a rename
+imported from another file (`pub use tokio::process::Command as Cmd;` there, `use crate::a::Cmd;` here), a module that is not
+std's under another name (`use tokio::fs as tfs; tfs::read(..)`), and a crate that reads by functions of its own
+(`fs_err::read(..)`; `fs_err::File::open` is seen). `--proved` rests on the caller's word: the gate keeps no record of the proofs
+it made. A `Path::new`
+(`Path`, `PathBuf`) is a read only where a file of the crate has `use std::...` bringing it in and no file of the crate defines
+the name (`std_types_of`, per file for a helper): a same-named definition elsewhere in the crate, a glob or `super::*` import, a
+re-export and a `tokio` or other crate's type of that name all hide it. `Path::new` alone reads no content: `metadata`,
+`read_dir` and `canonicalize` have patterns of their own. The rule also refuses too much, which is the safe side: a `File::` or
+`Command::` inside a string literal, and a type of that name that opens nothing (a protocol's `Command`, renamed or not). The owner reviews every tests-flow pull request.
+
+The faults check is the tests flow's, before its plan is posted (it has no base): every file, function and Fluent message
+the plan's `## Faults` (faults.py has the shape) names is there and yields a fault, and the entries are no more than
+`LIMITS["native"]`. It lists Rust's faults with cargo-mutants (`MUTANTS_VERSION`) in a stub workspace written in
+`--folder` (a new temporary folder when none is given), never in the checkout, and builds nothing. Markup and CSS faults
+are not made: the flow cannot prove those kinds, and a plan that names them is refused.
 
 The resolved gate judges the rebase of a PR that conflicted with main, from the history alone: the old base (the merge
 base of `--old` and `--base`), the branch's head before the rebase (`--old`, which the caller takes from the PR, not
@@ -76,13 +164,15 @@ start; and, in order, each has the `Factory-Red:` line of the one it was, and ho
 test code and checks as HEAD is held to hold `--old`'s, judged from where that one left main. Other commits are not
 held: no gate runs at one.
 
-The red and green gates need DATABASE_URL (the server's tests); the docs and resolved gates, accept-scope and
+The red, green and tests gates need DATABASE_URL (the server's tests); the docs and resolved gates, accept-scope and
 verdict do not.
-Exit 0 passes, 1 fails with the problems listed, 2 refuses to run (a dirty worktree, a red commit not in the history, no
+Exit 0 passes, 1 fails with the problems listed, 2 refuses to run (for faults, a plan that is malformed or names a kind
+the flow cannot prove, cargo-mutants not at `MUTANTS_VERSION` in the main checkout's `.tools/bin` or on PATH, or a
+`cargo mutants --list` that cannot run, times out or gives no JSON; a dirty worktree, a red commit not in the history, no
 database, a verdict file that cannot be read as JSON, a
 scratch folder that is not a directory, or is in or around the worktree; for resolved, a HEAD not after the new base, an
 `--old` already on it, with no commit of its own or with no single merge base with it, a grafts file, or a history git
-cannot read; for red and green, a listing Bazel cannot give at the base or the red commit, a Bazel that cannot run, or a
+cannot read; for red, green and tests, a listing Bazel cannot give at the base or the red commit, a Bazel that cannot run, or a
 `--lockfile` that is not a file).
 Standard library only; test_gate.py tests it, and test_accept.py the shared lists and modes of accept-scope.
 """
@@ -94,9 +184,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -110,9 +202,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import accept  # noqa: E402
 import bazel_results  # noqa: E402
 import ci  # noqa: E402
+import faults as fl  # noqa: E402
 from ci import glob, rule_for  # noqa: E402
 from bazel_results import ITSELF, Target, read_events  # noqa: E402
-from rust_text import code_mask, item_end, test_items  # noqa: E402
+from rust_text import code_mask, item_end, leading_attributes, test_items, without_comments  # noqa: E402
 
 # What CI tests (`scripts/ci/bazel.sh tests`) and type-checks for wasm (`scripts/ci/bazel.sh wasm`): test_gate.py holds
 # these to that script.
@@ -191,6 +284,70 @@ RESOLVED_CHECKS = (
     "third_party/**",
 )
 
+# Besides the test files, what the tests flow may change: nothing. The old list (the feature list, the spec map, the
+# tiers, the contrast measures) served browser tests and a Cargo-era check; a new Rust test needs none of them (a test no
+# feature's `code` names is on the inventory's own page), and a file that decides what a check runs is never one to
+# loosen in a branch that is to change only tests. Each file that would be let through is one more to guard.
+TESTS_FLOW_FILES: Tuple[str, ...] = ()
+# What decides what a check runs or lets pass, which no tests-only branch may change: the checks and the factory
+# (the guarded files that are not tests), what else `resolved` holds, and every Bazel file (a `BUILD.bazel` says which
+# tests a target runs and with what data, a `.bzl` file how, `MODULE.bazel`, `.bazelrc` and `third_party/` what they are
+# built with).
+TESTS_FLOW_CHECKS = tuple(p for p in GUARDED if p not in TEST_FILES) + RESOLVED_CHECKS + (
+    "BUILD.bazel",
+    "*.bzl",
+    "*.bazelrc",
+    "**/*.bazelrc",
+    # Bazel's files under their other names, wherever a test may add files: a BUILD file in a folder of tests makes a
+    # package of it, and the parent's glob then drops what the folder held.
+    "BUILD",
+    "WORKSPACE",
+    "WORKSPACE.bazel",
+    "**/BUILD",
+    "**/WORKSPACE",
+    "**/WORKSPACE.bazel",
+    "**/REPO.bazel",
+    "**/MODULE.bazel",
+)
+
+# The faults check: cargo-mutants, pinned (kiln-runtime's DEFAULT_SETUP installs this version, and must keep matching it)
+# and installed once in the main checkout's .tools, or on PATH where the image puts it; and the most entries a plan may name
+# (CLM-100's design measured a fault at about 16 s).
+def _main_checkout() -> Path:
+    """The main checkout of the repository `--main` is in, from any of its worktrees (git's common directory's)."""
+    root = ci.root()
+    found = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, capture_output=True, text=True
+    )
+    return Path(found.stdout.strip()).parent if found.returncode == 0 and found.stdout.strip() else root
+
+
+def mutants_binary() -> Path:
+    """Where the main checkout keeps cargo-mutants; `Gate._mutants_ready` looks on PATH when it is not there."""
+    return _main_checkout() / ".tools" / "bin" / "cargo-mutants"
+
+
+MUTANTS_VERSION = "27.1.0"
+MUTANTS_INSTALL = f"cargo install cargo-mutants --version {MUTANTS_VERSION} --locked --root .tools"
+# The four limits of the proof by faults. Measured under Cargo; re-measure on the first live run (a faulted `bazel test`
+# may be far slower, and then the deadline leaves faults out and the gate fails closed: see the design's "Measured on first
+# use").
+LIMITS = {"native": 40}  # faults run, and entries a plan may name; measured under Cargo; re-measure on the first live run
+DEADLINE = 30 * 60  # no fault starts later than this after the first; measured under Cargo; re-measure on the first live run
+CAUGHT_ENOUGH = 3  # a test that caught this many is not run again; measured under Cargo; re-measure on the first live run
+NATIVE_TIMEOUT = 60  # a test under a fault is killed after this many seconds (`--test_timeout`); measured under Cargo; re-measure on the first live run
+# Not measured at all: to be re-measured on the first live run.
+# The worst case, with N new tests: a run takes at most BUILD_TIMEOUT + NATIVE_TIMEOUT (21 min) and, once killed, SETTLE_TIMEOUT
+# (5 min) more: 26 min. The deadline is checked before each solo run, each control file and each fault, never inside one, so
+# the proof ends within DEADLINE + max(26 min for a solo run, N x 26 min for a control file (every owning new test runs under
+# it), N x CATCH_RUNS x 26 min for a fault (each pending test, each of its runs)). In practice Kiln's gate_tests_timeout_min
+# (120 by default) ends it first, and the gate then fails closed: nothing is passed on a proof that did not finish.
+BUILD_TIMEOUT = 20 * 60  # what a faulted `bazel test` may take to build, on top of NATIVE_TIMEOUT, before it is killed and counted `hung`
+REPEATS = 10  # a new test is run alone this many times, and each must pass: one that does not is "not repeatable"; re-measure on the first live run
+CATCH_RUNS = 3  # a catch counts only when the fault fails the test this many runs in a row (the first and the re-runs); re-measure on the first live run
+SETTLE_TIMEOUT = 5 * 60  # after a kill, how long to wait for Bazel's server to be idle again before the file is put back; re-measure on the first live run
+TIMED_OUT = 124  # the exit code `run` gives a command it killed at its timeout (as coreutils' `timeout` does)
+
 # What the Documentation workflow (.github/workflows/docs.yml) runs, from tests/e2e/ and website/ (the served repository's workflow is the source).
 DOCS_PRETTIER = ("npx", "prettier", "--ignore-path", "../../.prettierignore", "--check", "../../website")
 DOCS_BUILD = ("npm", "run", "build")
@@ -240,6 +397,243 @@ def is_test_file(path: str) -> bool:
 
 def is_guarded(path: str) -> bool:
     return any(glob(p, path) for p in GUARDED)
+
+
+def is_tests_flow_check(path: str) -> bool:
+    return any(glob(p, path) for p in TESTS_FLOW_CHECKS)
+
+
+def without_test_code(src: str) -> str:
+    """A Rust file without the items built only for tests (`rust_text.test_items`: `test` or `all(test, …)`, never
+    `any(test, …)`, which is product code too)."""
+    kept, at = [], 0
+    for start, end in test_items(src, items_only=True):
+        kept.append(src[at:start])
+        at = end
+    kept.append(src[at:])
+    return "".join(kept)
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+_MOD = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([{;])")
+
+
+@dataclass(frozen=True)
+class CodeItem:
+    """An item of a file's test code: where it is (the headers of the modules around it, attributes included, squashed),
+    its text as written (attributes and comments above it included; of a module, its header alone), what it is
+    (`test`: a test function; `mod`: a module or its declaration; `other`) and its attributes."""
+
+    chain: Tuple[str, ...]
+    text: str
+    kind: str
+    attributes: Tuple[str, ...]
+    name: str = ""
+
+
+def _is_test_function(chunk: str) -> bool:
+    """Whether a chunk is a test function alone (rule 2 holds those), with no code before it."""
+    found = test_functions(chunk)
+    if not found:
+        return False
+    text = found[0][1]
+    head = chunk[: chunk.rfind(text)] if text in chunk else chunk
+    return chunk.rstrip().endswith(text.rstrip()) and not any(c for c, m in zip(head, code_mask(head)) if m and not c.isspace())
+
+
+def test_code(src: str, whole: bool) -> List[CodeItem]:
+    """The items of a file's test code, each in the module it is in, the bodies of modules split in turn (with
+    `rust_text.item_end`; a `;` after a `}` is no item). The test code is the whole file when `whole`, else its
+    `#[cfg(test)]` items (`test_items`)."""
+    mask = code_mask(src)
+    items: List[CodeItem] = []
+
+    def split(a: int, b: int, chain: Tuple[str, ...]) -> None:
+        pos = a
+        while True:
+            while pos < b and (src[pos].isspace() or src[pos] == "\ufeff"):  # a byte order mark is no code
+                pos += 1
+            if pos >= b:
+                return
+            end = min(item_end(src, mask, pos), b)
+            text = src[pos:end].strip()
+            attributes, after = leading_attributes(src, mask, pos, end)
+            mod = _MOD.match(src, after)
+            if mod and mod.group(2) == "{" and src[end - 1] == "}":
+                items.append(CodeItem(chain, src[pos : mod.end()].strip(), "mod", tuple(attributes), mod.group(1)))
+                split(mod.end(), end - 1, chain + (_squash(src[pos : mod.end()]),))
+            elif mod and mod.group(2) == ";":
+                items.append(CodeItem(chain, text, "mod", tuple(attributes), mod.group(1)))
+            elif _is_test_function(text):
+                named = re.search(r"\bfn\s+(\w+)", text)
+                items.append(CodeItem(chain, text, "test", tuple(attributes), named.group(1) if named else ""))
+            elif _code_text(text).strip() not in ("", ";"):  # a comment alone, or a `;` after a `}`, is no item
+                items.append(CodeItem(chain, text, "other", tuple(attributes)))
+            pos = max(end, pos + 1)
+
+    for a, b in [(0, len(src))] if whole else test_items(src, mask, items_only=True):
+        split(a, b, ())
+    return items
+
+
+# The attributes that added test code may carry: what a test is (and how it is run), what is allowed to the compiler,
+# and `cfg(test)` alone. Any other (`macro_use`, `macro_export`, `path`, `derive`, `no_mangle`, `no_implicit_prelude`,
+# `cfg(any())`, `cfg_attr`, a proc-macro's) can reach beyond the item or switch it off.
+_PLAIN_ATTRIBUTES = {
+    "test", "wasm_bindgen_test", "wasm_bindgen_test::wasm_bindgen_test", "tokio::test", "sqlx::test", "should_panic",
+    "ignore", "track_caller", "allow", "warn", "deny", "expect", "rustfmt::skip",
+}  # fmt: skip
+_ATTRIBUTE = re.compile(r"#\s*!?\s*\[\s*(?:r#)?([\w:]+)")
+# What defines something that outlives the code that defines it, or a name that code can come to mean: in the body of an
+# added test none of it is allowed, nor an item (`fn`, `struct`, `use`, … local to the body).
+_BEYOND = re.compile(
+    r"(?<![\w'#])(impl|trait|macro_rules|macro|extern|union|struct|enum|type|use|mod|static|const)(?![\w'])|(?<![\w#])(fn)\s+\w"
+)
+# A call of a macro (`name!`, `std::name!`, however it is spaced), but for a keyword before a `!` that is a negation.
+_MACRO_CALL = re.compile(r"((?:(?:r#)?[A-Za-z_]\w*\s*::\s*)*(?:r#)?[A-Za-z_]\w*)\s*!\s*[(\[{]")
+_NEGATED_AFTER = {
+    "if", "while", "return", "match", "else", "in", "break", "continue", "let", "as", "move", "loop", "for", "mut", "ref",
+    "yield", "await", "unsafe", "async", "where", "impl", "dyn",
+}  # fmt: skip
+# The macros an added test may call: std's, which only compute a value or panic. Any other (`include!` reads a file the gate
+# does not, `env!`, a product's own) can expand to an item, an impl included.
+_VALUE_MACROS = {
+    "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne", "vec", "format", "panic",
+    "matches", "write", "writeln", "print", "println", "eprint", "eprintln", "unreachable", "unimplemented", "todo",
+}  # fmt: skip
+# The one item that may stand in added test code besides a test and a module: `use` of one explicit path.
+_PLAIN_USE = re.compile(r"use\s+(?:crate|self|super|std|core|alloc|[A-Za-z_]\w*)(?:\s*::\s*[A-Za-z_]\w*)*\s*;?")
+
+
+def _code_text(src: str) -> str:
+    """The code of `src` alone, the rest blanked: comments and strings say nothing. A raw identifier stays as written."""
+    return "".join(c if m else " " for c, m in zip(src, code_mask(src)))
+
+
+def _code_words(src: str) -> set:
+    return set(re.findall(r"\w+", _code_text(src)))
+
+
+def _attributes_of(text: str) -> List[str]:
+    """Every attribute in the code of `text`, wherever it stands (an item's, a statement's, inner ones), as written."""
+    code, found = _code_text(text), []
+    for start in _ATTRIBUTE.finditer(code):
+        depth, at = 0, code.index("[", start.start())
+        while at < len(code):
+            depth += {"[": 1, "]": -1}.get(code[at], 0)
+            at += 1
+            if depth == 0:
+                break
+        found.append(code[start.start() : at])
+    return found
+
+
+def _odd_cfg(attributes: Tuple[str, ...]) -> Optional[str]:
+    """The first attribute that is a `cfg` or `cfg_attr` and not plain `#[cfg(test)]`: it can switch the item off."""
+    for attribute in attributes:
+        code = _code_text(attribute).replace("r#", "")  # a name is the same raw
+        found = re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\((.*)\)\s*\]", code, re.S)
+        if found and found.group(1).strip() == "test":
+            continue
+        if found or re.match(r"#\s*!?\s*\[\s*cfg_attr\b", code):
+            return attribute
+    return None
+
+
+def _not_plain(item: CodeItem) -> Optional[str]:
+    """Why code added to the tests can reach beyond itself, or None: an attribute that is not `_PLAIN_ATTRIBUTES`
+    (a module is judged by its header alone, each of its items by its own), anything in the body of a test that defines
+    something (`_BEYOND`), an item that is neither a test, a module nor `use` of an explicit path."""
+    for attribute in _attributes_of(item.text):
+        attribute = attribute.replace("r#", "")
+        named = _ATTRIBUTE.match(attribute).group(1)
+        if named == "cfg" and re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]", attribute):
+            continue
+        if named not in _PLAIN_ATTRIBUTES:
+            return f"carries `{_squash(attribute)[:40]}`, which can reach beyond it: only `#[cfg(test)]` and what a test is may"
+    code = _code_text(item.text)
+    if item.kind == "test":
+        body = re.search(r"\bfn\s+\w+", code)
+        found = _BEYOND.search(code, body.end() if body else 0)
+        if found:
+            return f"defines something (`{found.group(1) or found.group(2)}`), and the body of a new test may not: it could change what an old test calls"
+        for call in _MACRO_CALL.finditer(code, body.end() if body else 0):
+            parts = [re.sub(r"\s+", "", part) for part in call.group(1).split("::")]
+            if len(parts) == 1 and parts[0] in _NEGATED_AFTER:
+                continue  # `if !(…)`
+            std = len(parts) == 1 or parts[0] in ("std", "core", "alloc")
+            if parts[-1] in _VALUE_MACROS and std and not any(part.startswith("r#") for part in parts):
+                continue
+            called = "::".join(parts)
+            return f"calls `{called}!`, and a new test may call only std's value macros ({', '.join(sorted(_VALUE_MACROS))}): another can expand to anything"
+    elif item.kind == "other":
+        bare = re.sub(r"#\s*!?\s*\[[^\]]*\]", "", code).strip()
+        if not _PLAIN_USE.fullmatch(bare):
+            return "is not a test, a module or `use` of one explicit path: new tests call the product's code and std's, and bring no helpers"
+        if re.split(r"\W+", bare.rstrip("; "))[-1] in _VALUE_MACROS:
+            return "names one of std's value macros, which it could point to another: a new test may not"
+    return None
+
+
+def _added_problem(
+    path: str, item: CodeItem, base: str, existing: set, whole: bool, new_file: bool, tests: frozenset = frozenset()
+) -> Optional[str]:
+    """What is wrong with an item the head adds to a file, or None. In a new file (`new_file`) it stands in no module
+    that exists; otherwise `existing` holds the chains of the modules of the base (the file's own level when `whole`), and
+    `base` is the file's text there and `tests` the (module, name) of its tests (a test of one of those is the old one, changed: said elsewhere)."""
+    shown = f"{path}: `{_squash(item.text)[:60]}`"
+    odd = _odd_cfg(item.attributes)
+    if odd:
+        return f"{shown} is added to the test code under `{_squash(odd)}`, which may switch it off"
+    if not new_file:
+        named = re.search(r"\b" + re.escape(item.name) + r"\b", _code_text(base)) if item.name else None
+        if item.kind == "mod" and item.chain in existing | {()}:
+            if named:
+                return f"{shown} is a module named as the file already names something: it could replace it"
+        elif item.chain == () and not whole:
+            return f"{shown} is added to the code under test, and only a new module may be"
+        elif item.chain in existing and item.kind not in ("test", "mod"):
+            return f"{shown} is added to a test module that exists, where only new tests may be: put it in a new module or file"
+        elif item.chain in existing and named and (item.chain, item.name) not in tests:
+            return f"{shown} is a test named as the file already names something: in a module that exists it could replace a name"
+    why = _not_plain(item)
+    return f"{shown} {why}" if why else None
+
+
+def _new_file_problems(path: str, src: str, whole: bool) -> List[str]:
+    """The same for a file the head adds: all of it is added code."""
+    found = (_added_problem(path, item, "", set(), whole, True) for item in test_code(src, whole))
+    return [problem for problem in found if problem]
+
+
+def _kept_items(path: str, before: str, after: str, whole: bool) -> List[str]:
+    """Rule 2 for the test code of a Rust file: each item the base has, in the module it was in, is in the head as it
+    was (a copy in another module does not count); what the head adds is judged by `_added_problem`."""
+    problems: List[str] = []
+    old, new = test_code(before, whole), test_code(after, whole)
+    held = Counter((i.chain, i.text) for i in new)
+    for item in old:
+        if held[(item.chain, item.text)]:
+            held[(item.chain, item.text)] -= 1
+        elif item.kind == "test":
+            problems.append(f"{path}: the existing test {item.name} is changed or gone")
+        else:
+            problems.append(f"{path}: the existing test helper `{_squash(item.text)[:60]}` is changed or gone")
+    had = Counter((i.chain, i.text) for i in old)
+    tests = frozenset((i.chain, i.name) for i in old if i.kind == "test")
+    # The modules of the base, where only tests may be added: the file's own level is one when it is all test code.
+    existing = {i.chain + (_squash(i.text),) for i in old if i.kind == "mod" and i.text.endswith("{")} | ({()} if whole else set())
+    for item in new:
+        if had[(item.chain, item.text)]:
+            had[(item.chain, item.text)] -= 1
+            continue
+        problem = _added_problem(path, item, before, existing, whole, False, tests)
+        if problem:
+            problems.append(problem)
+    return problems
 
 
 # ---- Playwright's output --------------------------------------------------------------------------------------------
@@ -441,14 +835,38 @@ def _history_as_made() -> Iterator[None]:
 Runner = Callable[..., Tuple[int, str]]
 
 
-def run(cmd: List[str], cwd: Path, env: Optional[dict] = None) -> Tuple[int, str]:
-    """Runs a command with its stderr in its stdout, so that what says why it failed stays in order."""
+def run(cmd: List[str], cwd: Path, env: Optional[dict] = None, timeout: Optional[float] = None) -> Tuple[int, str]:
+    """Runs a command with its stderr in its stdout, so that what says why it failed stays in order. With a `timeout` it runs
+    in a group of its own, which is killed whole when the time is up (the exit code is then `TIMED_OUT`) or when the caller is
+    stopped (a signal that raises). That kills the Bazel client and what it started in the group, not Bazel's server, which
+    runs in a session of its own and may go on building the faulted file: `Gate._settle` waits for it."""
     print("$ " + " ".join(cmd), file=sys.stderr, flush=True)
     try:
-        proc = subprocess.run(cmd, cwd=cwd, env=dict(os.environ, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, env=dict(os.environ, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            start_new_session=timeout is not None,
+        )
     except FileNotFoundError:
         return 127, f"{cmd[0]}: command not found"  # as a shell answers, which `Gate._tool` refuses
-    return proc.returncode, proc.stdout
+
+    def kill() -> None:
+        if timeout is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill()
+        out, _ = proc.communicate()
+        return TIMED_OUT, out or ""
+    except BaseException:
+        kill()
+        proc.kill()
+        raise
+    return proc.returncode, out
 
 
 # ---- what a test is -------------------------------------------------------------------------------------------------
@@ -569,20 +987,31 @@ class Report:
     problems: List[str] = field(default_factory=list)
     new_tests: List[str] = field(default_factory=list)
     pages: List[str] = field(default_factory=list)
+    proof: List[str] = field(default_factory=list)  # the faults gate's entries
+
+    def brief(self) -> "Report":
+        """The report without the faults (the tests gate's, for the test-writer): the new tests, those that caught
+        nothing, the notes on the proof, and the problems."""
+        kept = [p for p in self.proof if p.startswith(("caught nothing:", "the faults"))]
+        return Report(self.gate, self.problems, self.new_tests, self.pages, kept)
 
     def text(self) -> str:
         lines = [f"{'PASS' if not self.problems else 'FAIL'} {self.gate} gate"]
         lines += [f"  new test: {t}" for t in self.new_tests]
         lines += [f"  page: {p}" for p in self.pages]
+        lines += [f"  {p}" for p in self.proof]
         lines += [f"  problem: {p}" for p in self.problems]
         return "\n".join(lines)
 
 
 class Gate:
-    def __init__(self, repo: Path, runner: Runner = run, lockfile: Optional[Path] = None):
+    def __init__(self, repo: Path, runner: Runner = run, lockfile: Optional[Path] = None, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
         self.repo = Path(repo)
         self.run = runner
         self.lockfile = Path(lockfile).resolve() if lockfile else None
+        self._keep_note = False
+        self._reader_cache: Dict[str, Tuple[set, set]] = {}  # by package: what reads files there
         self._labels: Dict[str, set] = {}  # by commit: the test targets `bazel query` names there
 
     # git, always for real: the gates' own reading of the history must not be faked by what they run.
@@ -671,9 +1100,9 @@ class Gate:
             except (OSError, subprocess.CalledProcessError) as why:
                 raise Refused(f"the commit's {LOCKFILE} could not be put back: {why}") from None
 
-    def _bazel(self, *args: str) -> Tuple[int, str]:
+    def _bazel(self, *args: str, timeout: Optional[float] = None) -> Tuple[int, str]:
         with self._locked():
-            code, out = self.run(["bazel", *args], self.repo)
+            code, out = self.run(["bazel", *args], self.repo, **({"timeout": timeout} if timeout else {}))
         if code in (2, 127):  # not found, or a command line Bazel cannot read: the machine's or the gate's, not the change's
             raise Refused(f"`bazel {args[0]}` could not run (exit {code}): {_bazel_error(out)}")
         return code, out
@@ -1181,13 +1610,589 @@ class Gate:
 
     # ---- files at a commit ----------------------------------------------------------------------------------------
 
+    def _mutants_ready(self) -> Path:
+        """The cargo-mutants binary at `MUTANTS_VERSION`: the main checkout's, else the one on PATH; else a refusal."""
+        main = mutants_binary()
+        found = main if main.is_file() else shutil.which("cargo-mutants")
+        where = f"{main} nor on PATH"
+        if found is None:
+            raise Refused(f"cargo-mutants {MUTANTS_VERSION} is not at {where}: run `{MUTANTS_INSTALL}` in the main checkout")
+        code, out = self.run([str(found), "mutants", "--version"], self.repo)
+        if code != 0 or f"cargo-mutants {MUTANTS_VERSION}" not in out:
+            raise Refused(
+                f"cargo-mutants {MUTANTS_VERSION} is not at {found} ({_last_error(out)}): in the main checkout, run `{MUTANTS_INSTALL}`"
+            )
+        return Path(found)
+
+    def faults(self, faults_file: Path, scratch: Optional[Path] = None, lister: Optional[fl.Lister] = None) -> Report:
+        """The plan's faults against a checkout, before the plan is posted: every file, function and message there, each
+        entry yielding a fault, no more entries than the limit. Builds nothing. The stub workspace that lists Rust's faults
+        is written in `scratch` (a temporary folder when None); `lister` stands in for cargo-mutants."""
+        spec = self._spec(faults_file)
+        binary = self._mutants_ready() if spec.get("rust") else None
+        made, problems = self._make_faults(spec, binary, scratch, lister)
+        report = Report("faults", problems=problems)
+        for entry, found in made:
+            report.proof.append(f"entry: {entry.kind} {entry.file} {entry.name}: {_count(len(found), 'fault')}")
+        if len(made) > LIMITS["native"]:
+            report.problems.append(f"{len(made)} entries: more than the {LIMITS['native']} faults a native test can be proved against")
+        return report
+
+    def _make_faults(
+        self, spec: dict, binary: Optional[Path], scratch: Optional[Path], lister: Optional[fl.Lister]
+    ) -> Tuple[List[Tuple[fl.Entry, List[fl.Fault]]], List[str]]:
+        """The plan's faults made from the checkout, and the problems of its entries; a lister that cannot run refuses."""
+        with tempfile.TemporaryDirectory(prefix="faults-") if scratch is None else nullcontext(scratch) as folder:
+            if lister is None and binary is not None:
+                env = {"PATH": f"{binary.parent}{os.pathsep}{os.environ.get('PATH', '')}"}
+                lister = fl.lister(self.repo, Path(folder), env)
+            try:
+                made, problems = fl.make(self.repo, spec, lister or (lambda files: []))
+            except (OSError, ValueError, fl.SpecError, subprocess.TimeoutExpired) as why:
+                if isinstance(why, subprocess.TimeoutExpired):
+                    what = f"timed out after {why.timeout:g} s"
+                elif isinstance(why, FileNotFoundError):
+                    what = f"could not run ({why})"
+                elif isinstance(why, json.JSONDecodeError):
+                    what = f"gave no JSON ({why})"
+                else:
+                    what = f"failed ({why})"
+                if isinstance(why, fl.SpecError):  # the lister's own words: `cargo mutants --list failed: …`
+                    what = str(why).removeprefix("cargo mutants --list ")
+                raise Refused(
+                    f"`cargo mutants --list` {what}: is cargo-mutants {MUTANTS_VERSION} installed? in the main checkout, run `{MUTANTS_INSTALL}`"
+                ) from None
+        return made, problems
+
+    def _special_modes(self, base: str, head: str, changed: List[str]) -> Tuple[List[str], List[str]]:
+        """What git stores that is not a file's text: a symbolic link (what it holds is its target, and the compiler and
+        Bazel read what it points to), a submodule, and a mode that changes (the executable bit) of a file that exists.
+        None is taken, anywhere; the other changed paths are given back."""
+        modes = self._modes(base, head)
+        problems, rest = [], []
+        for path in sorted(changed):
+            old, new = modes.get(path, (_ABSENT, _ABSENT))
+            if "120000" in (old, new):
+                problems.append(f"{path}: a symbolic link, which the tests flow does not take: the compiler and Bazel read what it points to")
+            elif "160000" in (old, new):
+                problems.append(f"{path}: a submodule, which the tests flow does not take")
+            elif old != new and _ABSENT not in (old, new):
+                problems.append(f"{path}: its mode changes ({old} to {new}), which the tests flow may not do")
+            else:
+                rest.append(path)
+        return problems, rest
+
+    def _binary_files(self, base: str, head: str, changed: List[str]) -> Tuple[List[str], List[str]]:
+        """The files that are not text, judged without reading them, and the changed paths that are text. A file added
+        to a test folder is an addition; a changed or removed one, one elsewhere, and a Rust file that is no text, are
+        not tests this gate can judge."""
+        problems, text = [], []
+        for path in sorted(changed):
+            had, before = self._blob(base, path)
+            has, after = self._blob(head, path)
+            if not ((had and before is None) or (has and after is None)):
+                text.append(path)
+            elif path.endswith(".rs"):
+                problems.append(f"{path}: a Rust file that is not UTF-8 text, which the gate cannot read")
+            elif path.startswith("tests/e2e/"):
+                problems.append(f"{path}: browser tests, which the tests flow cannot prove yet")
+            elif is_tests_flow_check(path):
+                problems.append(f"{path}: a check or what decides what one runs, which the tests flow may not change")
+            elif path.startswith("website/") or is_documentation(path):
+                problems.append(f"{path}: documentation, which the tests flow may not change")
+            elif is_test_file(path):
+                if had:
+                    problems.append(f"{path}: an existing test fixture is changed or gone")
+            else:
+                problems.append(f"{path}: a binary file, which is not a test, and the tests flow changes only tests")
+        return problems, text
+
+    def _only_tests(self, base: str, head: str, changed: List[str]) -> List[str]:
+        """Rule 1: every changed file is a test, or test code, or a module only tests declare. Nothing that decides what a
+        check runs, no browser test (the flow cannot prove one yet), no documentation."""
+        problems = []
+        for path in sorted(changed):
+            before, after = self._show(base, path), self._show(head, path)
+            if path in TESTS_FLOW_FILES:
+                continue
+            elif path.startswith("tests/e2e/"):
+                problems.append(f"{path}: browser tests, which the tests flow cannot prove yet")
+            elif is_tests_flow_check(path):
+                problems.append(f"{path}: a check or what decides what one runs, which the tests flow may not change")
+            elif path.startswith("website/") or is_documentation(path):
+                problems.append(f"{path}: documentation, which the tests flow may not change")
+            elif is_test_file(path):
+                continue
+            elif path.endswith(".rs") and before is not None:
+                if after is None or _squash(without_test_code(before)) != _squash(without_test_code(after)):
+                    problems.append(f"{path}: product code changed, and only test code (#[cfg(test)]) may")
+            elif path.endswith(".rs") and after is not None and (
+                not _squash(without_test_code(after)) or self._declared_for_tests(head, path)
+            ):
+                continue
+            else:
+                problems.append(f"{path}: not a test, and the tests flow changes only tests")
+        return problems
+
+    def _tests_kept(self, base: str, head: str, changed: List[str]) -> List[str]:
+        """Rule 2: every test of the base is in the head with the same text (attributes included: not ignored)."""
+        problems = []
+        for path in sorted(changed):
+            before = self._show(base, path)
+            if before is None:
+                # A file the head adds is all added code, and a module declared in an old file brings it in.
+                added = self._show(head, path)
+                if path.endswith(".rs") and added is not None:
+                    whole = is_test_file(path) or self._declared_for_tests(head, path)
+                    problems += _new_file_problems(path, added, whole)
+                continue
+            if not path.endswith(".rs"):
+                # What an old test reads from a test folder (golden files, fixtures) is as much its own as its text.
+                if is_test_file(path) and not is_tests_flow_check(path):
+                    problems.append(f"{path}: an existing test fixture is changed or gone")
+                continue
+            after = self._show(head, path) or ""
+            left = Counter(text for _, text in test_functions(after))
+            gone = set()
+            for name, text in test_functions(before):
+                if left[text]:
+                    left[text] -= 1
+                else:
+                    gone.add(name)
+                    problems.append(f"{path}: the existing test {name} is changed or gone")
+            # And what they stand on, where each is: the helpers of a test module, the whole of a file only tests
+            # compile (`_kept_items`).
+            whole = is_test_file(path) or self._declared_for_tests(base, path)
+            problems += [p for p in _kept_items(path, before, after, whole) if not any(f"test {name} is" in p for name in gone)]
+        return problems
+
+    def _tests_rust(self, base: str) -> Tuple[List[str], List[str]]:
+        """Rules 3 and 4: the problems of the tests at HEAD, listed and run as the green gate does (warnings denied)
+        against the base's listing, and the new tests: the listing of HEAD less the base's."""
+        labels_base, names_base, ignored_base = self._listing_at(base)
+        labels, names, _ = self._listing("--config=ci")
+        results = self._run_tests("--config=ci")
+        problems = _targets_gone(labels_base, labels)
+        problems += [f"Rust: {name} fails" for name, outcome in sorted(results.items()) if outcome == "failed"]
+        kept = {name: outcome for name, outcome in results.items() if name in names}
+        problems += judge_kept(names_base, ignored_base, kept)
+        unnamed = {name for name in results if name.endswith(f"::{ITSELF}")}
+        problems += _unlike_listing(names, results, unnamed)
+        new = sorted(names - names_base)
+        # A new test that ran ignored proves nothing (one that did not run is `_unlike_listing`'s, one that failed is said above).
+        problems += [f"Rust: the new test {name} is ignored" for name in new if name in results and results[name] not in _PASSED | _FAILED]
+        return problems, new
+
+    def tests(
+        self,
+        base: str,
+        faults_file: Path,
+        proved: Optional[str] = None,
+        brief: bool = False,
+        lister: Optional[fl.Lister] = None,
+        take: bool = False,
+    ) -> Report:
+        """The tests flow's gate: rules 1 to 4, then the proof (`_prove_native`). The plan's faults are read first, so that
+        a plan that is missing or malformed refuses at once; with `take` their file is then deleted, before anything of the
+        branch runs. It passes only with a proof."""
+        spec = self._spec(faults_file, take)
+        self._ready()
+        self._no_note()
+        base, head = self.git("rev-parse", base), self.git("rev-parse", "HEAD")
+        if base == head or not self._is_ancestor(base, head):
+            raise Refused(f"HEAD {head[:12]} is not a commit after the base {base[:12]}")
+        report = Report("tests")
+        changed = self._changed(base, head)
+
+        # Rules 1 and 2, from the history alone.
+        report.problems, changed = self._special_modes(base, head, changed)
+        found, changed = self._binary_files(base, head, changed)
+        report.problems += found
+        report.problems += self._only_tests(base, head, changed)
+        report.problems += self._tests_kept(base, head, changed)
+        if report.problems:
+            return report
+
+        # Rules 3 and 4.
+        report.problems += self._completeness()
+        try:
+            found, new = self._tests_rust(base)
+        except _Unjudged as why:
+            report.problems += why.said("Rust: the tests do not compile with warnings denied")
+            return report
+        report.problems += found
+        for cmd in (["just", "format-check"], ["scripts/check-version.sh", "--unchanged", base]):
+            with self._locked() if cmd[0] == "just" else nullcontext():  # the recipe runs Bazel
+                code, out = self._tool(cmd, self.repo)
+            if code != 0:
+                report.problems.append(f"`{' '.join(cmd)}` fails: {_last_error(out)}")
+        if not new and not report.problems:
+            report.problems.append("the branch adds no test")
+        if report.problems:
+            return report
+        report.new_tests = new
+        self._prove_new(base, head, report, spec, proved, new, changed, lister)
+        return report.brief() if brief else report
+
+    # ---- the proof by faults ------------------------------------------------------------------------------------------
+    #
+    # What the proof is: a new test counts as a catch only when it RAN and FAILED under a fault, `bazel test` rebuilding
+    # the target it belongs to from the faulted file. Skipped, unbuilt and unselected is "not run"; a fault that does not
+    # build is `no_compile`; a test Bazel killed at its time limit is `hung`.
+    #
+    # What it does not do (Task 3's residual risks, which the proof cannot see): an old test weakened through state the
+    # new tests share with it in one process (the environment, the working folder, statics, files, a panic hook) still
+    # passes with the same result, so nothing here notices it; nor is a fault caught by a test of another crate (see
+    # `_owns`) or by a test whose text reads files (`_READS`, which is a text rule and misses a product helper that reads
+    # a file on the test's behalf, a path built at run time through a name the pattern does not know, and a test the
+    # added text of which is not found among the changed Rust files).
+
+    def _prove_new(
+        self,
+        base: str,
+        head: str,
+        report: Report,
+        spec: dict,
+        proved: Optional[str],
+        new: List[str],
+        changed: List[str],
+        lister: Optional[fl.Lister],
+    ) -> None:
+        """Runs the proof for the new tests and adds what it finds to `report`: nothing passes without it. `proved` is the
+        head an earlier proof was made at; the faults are not run again when it still holds."""
+        kept = self._proof_kept(base, head, proved, spec) if proved else "no earlier proof"
+        notes = []
+        if proved and kept is None:
+            notes.append(f"the faults were run at {proved}: the branch is the same since, but for the version lines, and no faulted file changed")
+        elif proved:
+            notes.append(f"the faults run again: {kept}")
+        made: List[Tuple[fl.Entry, List[fl.Fault]]] = []
+        if kept is not None:
+            binary = self._mutants_ready() if spec.get("rust") and lister is None else None
+            made, spec_problems = self._make_faults(spec, binary, None, lister)
+            if spec_problems:
+                report.problems += [f"the plan's faults: {p}" for p in spec_problems]
+                return
+        proof = _Proof(
+            new, added=lambda test: self._added_texts(base, head, changed, test), readers=lambda test: self._readers(base, test)
+        )
+        self._note(head=head, fault=None)
+        self._keep_note = False
+        try:
+            with _stopping():
+                self._prove_native(new, made, proof, report, prove=kept is not None)
+        finally:
+            # The note goes only when the worktree is shown to be as it was: a restore that failed, or a Bazel that was not
+            # shown to have stopped, leaves it for the next gate to refuse on.
+            try:
+                clean = not self.git("status", "--porcelain", "--untracked-files=all")
+            except subprocess.CalledProcessError:
+                clean = False
+            if clean and not self._keep_note:
+                self.note_path().unlink(missing_ok=True)
+        if report.problems or kept is None:
+            report.proof = notes
+            return
+        for test in new:
+            if not proof.caught[test]:
+                report.problems.append(f"the new test {test} catches none of the {_count(proof.ran[test], 'fault')} run")
+        if not any(proof.ran.values()):
+            report.problems.append("no fault ran under Bazel: nothing is proved")
+        report.proof = notes + proof.lines()
+
+    def note_path(self) -> Path:
+        """Where the tests gate notes the fault it holds: in the worktree's git folder, outside the worktree."""
+        return Path(self.git("rev-parse", "--absolute-git-dir")) / "factory-faults.json"
+
+    def _note(self, **fields: Optional[str]) -> None:
+        path = self.note_path()
+        note = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        note.update(fields)
+        path.write_text(json.dumps(note), encoding="utf-8")
+
+    def _no_note(self) -> None:
+        path = self.note_path()
+        if not path.exists():
+            return
+        try:
+            note = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            note = {}
+        held = note.get("fault") or "no file (it stopped between faults)"
+        raise Refused(
+            f"a tests gate was stopped while it held a fault in {held}: put that file back "
+            f"(`git -C {self.repo} checkout -- <file>`), then delete {path}"
+        )
+
+    def _proof_kept(self, base: str, head: str, proved: str, spec: dict) -> Optional[str]:
+        """None when the proof made at `proved` holds for `head`: the branch's commits are the same but for the version
+        lines, and no file the plan faults changed between the two bases. Otherwise why the faults run again. (It trusts the
+        caller that a proof was made at `proved`: the gate keeps no record of its own.)"""
+        try:
+            proved = self.git("rev-parse", "--verify", f"{proved}^{{commit}}")
+        except subprocess.CalledProcessError:
+            return f"{proved} is not a commit of this repository"
+        old_base = self.git("merge-base", proved, base)
+        moved = [f for f in sorted({e.file for e in fl.entries(spec)}) if self.git("diff", "--name-only", old_base, base, "--", f)]
+        if moved:
+            return f"{', '.join(moved)} changed between the two bases"
+        if self._patch(old_base, proved) != self._patch(base, head):
+            return "the branch's changes differ from those proved, beyond the version lines"
+        return None
+
+    def _patch(self, a: str, b: str) -> List[str]:
+        out = self.git("diff", a, b, "--", ".", *[f":(exclude){f}" for f in accept.VERSION_FILES])
+        return [re.sub(r"^@@ .*? @@", "@@", line) for line in out.splitlines() if not line.startswith("index ")]
+
+    def _added_texts(self, base: str, head: str, changed: List[str], test: str) -> List[str]:
+        """The text of each test function named as `test` that the branch adds, from the changed Rust files, and then every
+        `use` statement the branch adds in them (a test is judged by what its module brings in as well: `use std::fs::read;`
+        in a module, `read(..)` in the test). The latter are the whole branch's, not the test's: a branch that adds such a `use`
+        has all its new tests refused, which is the price of not parsing Rust. None when the test's own text is not found."""
+        leaf = test.split("::", 1)[1].rsplit("::", 1)[-1]
+        found, uses = [], []
+        for path in changed:
+            if not path.endswith(".rs"):
+                continue
+            after = self._show(head, path)
+            if after is None:
+                continue
+            before = self._show(base, path) or ""
+            old = Counter(text for _, text in test_functions(before))
+            for name, text in test_functions(after):
+                if old[text] > 0:
+                    old[text] -= 1
+                elif name == leaf:
+                    found.append(text)
+            seen = Counter(_USE.findall(without_comments(before)))
+            for statement in _USE.findall(without_comments(after)):
+                if seen[statement] > 0:
+                    seen[statement] -= 1
+                else:
+                    uses.append(statement)
+        return found + uses if found else []
+
+    def _readers(self, base: str, test: str) -> Tuple[set, set]:
+        """What reads files in the crate a new test belongs to, as the base has it (every .rs file of its package, test-only code
+        included: CityLoom's `guard_sources` is). Depth: the closure over the calls of `readers_of`, within those files; what
+        reaches a reader only through another crate or a dependency is not seen. With the std types the crate uses (`std_types_of`)."""
+        package = test.split("::", 1)[0].removeprefix("//").split(":", 1)[0]
+        if package not in self._reader_cache:
+            listed = self.git("ls-tree", "-r", "--name-only", base, "--", package or ".")
+            sources = [src for path in listed.splitlines() if path.endswith(".rs") and (src := self._show(base, path)) is not None]
+            self._reader_cache[package] = (readers_of(sources), std_types_of(sources))
+        return self._reader_cache[package]
+
+    def _owns(self, label: str, path: str) -> bool:
+        """Whether `path` is compiled into the target of `label`: it is in the label's package, and no package of its own
+        (a BUILD file) lies between. Only then does a fault there rebuild what the test runs."""
+        package = label.removeprefix("//").split(":", 1)[0]
+        if package and not path.startswith(package + "/"):
+            return False
+        folder = Path(path).parent
+        while folder != Path(package) and folder != Path("."):
+            if any((self.repo / folder / name).is_file() for name in ("BUILD.bazel", "BUILD")):
+                return False
+            folder = folder.parent
+        return True
+
+    def _fault_run(self, test: str) -> str:
+        """One new test run alone (`--test_arg=<name> --test_arg=--exact`) on the checkout as it is: `ok` or `failed` (it ran),
+        `hung` (Bazel killed it at its time limit, or the build and run outlived `BUILD_TIMEOUT + NATIVE_TIMEOUT` and the
+        gate killed them), `skipped` (the target), `no_compile` (the target does not build), `missing` (the selector ran no
+        such test, or it was ignored) or `crashed` (Bazel, or its output, unreadable or cached, retried or flaky: none of
+        which is a clean run)."""
+        label, name = test.split("::", 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Path(tmp) / "events.json"
+            try:
+                code, _ = self._bazel(
+                    "test", "--config=erase", "--nocache_test_results", f"--test_timeout={NATIVE_TIMEOUT}",
+                    f"--build_event_json_file={events}", label, f"--test_arg={name}", "--test_arg=--exact",
+                    timeout=BUILD_TIMEOUT + NATIVE_TIMEOUT,
+                )
+            except KeyboardInterrupt:
+                # Stopped by a signal: `run` killed the client, not the server. Wait for it as after a timeout, so that the file
+                # is not put back under a build; a Bazel that does not settle leaves the note. The handler is one-shot: no
+                # further signal interrupts this.
+                try:
+                    self._settle()
+                except Refused:
+                    pass
+                raise
+            if code == TIMED_OUT:
+                self._settle()
+                return "hung"
+            if code not in (0, 1, 3):  # 1: does not build; 3: a test fails
+                return "crashed"
+            try:
+                target = read_events(events, {label})[label]
+                if target.status in ("skipped", "not_built"):
+                    return "skipped" if target.status == "skipped" else "no_compile"
+                if target.timed_out:
+                    return "hung"
+                if target.flaky:
+                    return "crashed"
+                outcome = bazel_results.results(target).get(test)
+            except ValueError:
+                return "crashed"
+        return outcome if outcome in ("ok", "failed") else "missing"
+
+    def _settle(self) -> None:
+        """After a run was killed, waits until Bazel's server is idle again. The kill takes the client and its group, not the
+        server (a session of its own), which may still be building the faulted file when it is put back. `bazel info` is the
+        cheap command that needs the server: its client waits for the lock the running command holds, so it returns when that is
+        over; it is bounded by `SETTLE_TIMEOUT`, and when it is not over by then the note is kept and the gate refuses
+        (`bazel shutdown` would also do it, but it throws away the analysis cache the next fault runs rely on). The flag
+        `--experimental_guard_against_concurrent_changes` is not passed: it is not the same on every Bazel, and an option
+        Bazel does not know would refuse every run."""
+        held, self._keep_note = self._keep_note, True  # kept first: `_bazel` itself may refuse (exit 2 or 127)
+        code, _ = self._bazel("info", "workspace", timeout=SETTLE_TIMEOUT)
+        if code != 0:
+            raise Refused(f"Bazel did not stop after a run was killed (`bazel info` exit {code}): the faulted file may still be read; the note is kept")
+        self._keep_note = held
+
+    def _deadline_passed(self, phase: dict) -> bool:
+        now = self.clock()
+        if "start" not in phase:
+            phase["start"] = now
+            return False
+        return now - phase["start"] > DEADLINE
+
+    @staticmethod
+    def _ordered(made: List[Tuple[fl.Entry, List[fl.Fault]]], keep: Callable[[fl.Fault], bool]) -> List[fl.Fault]:
+        """The faults in the order they are run: in turn, one from each entry of the plan, then the next of each."""
+        groups = [[f for f in found if keep(f)] for _, found in made]
+        return fl.take(groups, sum(len(g) for g in groups))
+
+    def _neutral(self, path: str) -> fl.Fault:
+        """A change to a file that leaves what it does as it was: a comment line added at its end. It changes the file's size,
+        its date and its hash, and nothing a test of behaviour can see."""
+        text = fl.read_text(self.repo / path)
+        comment = "# the control run: no change of behaviour\n" if path.endswith(".ftl") else "// the control run: no change of behaviour\n"
+        return fl.Fault("control", path, "", "append a comment", len(text), len(text), "\n" + comment)
+
+    def _control(self, judged: List[str], faults: List[fl.Fault], report: Report, phase: dict) -> set:
+        """The control run: each new test is run, for each file the faults change, under a change that leaves its behaviour
+        as it was (`_neutral`), and must pass. A test that fails there depends on the file, not on what it does: it reads it,
+        by whatever route (`std::fs`, a size, a date, a hash, a helper), so its catches prove nothing. One run for each file
+        and test. It cannot see a test that reads the file's text and asserts on it (that stays the text rules')."""
+        refused: set = set()
+        skipped: set = set()  # files whose control did not start in time: the faults there are left out
+        for file in dict.fromkeys(f.file for f in faults):
+            if self._deadline_passed(phase):
+                skipped.add(file)
+                continue
+            owners = [t for t in judged if self._owns(t.split("::", 1)[0], file)]
+            self._note(fault=file)
+            with fl.applied(self.repo, self._neutral(file)):
+                outcomes = {test: self._fault_run(test) for test in owners if test not in refused}
+            self._note(fault=None)
+            for test, outcome in outcomes.items():
+                if outcome == "ok":
+                    continue
+                refused.add(test)
+                if outcome == "failed":
+                    report.problems.append(f"the new test {test} reads files, so its catches prove nothing")
+                else:
+                    report.problems.append(f"the new test {test} does not pass under a change that leaves its behaviour as it was ({outcome})")
+        return skipped
+
+    def _prove_native(self, tests: List[str], made: List[Tuple[fl.Entry, List[fl.Fault]]], proof: "_Proof", report: Report, prove: bool) -> None:
+        """Each new test is run alone `REPEATS` times (all must pass), then once under a change that leaves behaviour as it was
+        (`_control`), then under each fault (up to `LIMITS`, none starting after `DEADLINE`): the fault applied, the target
+        rebuilt and the pending tests (fewer than `CAUGHT_ENOUGH` catches) run, a catch run again (it counts only when it fails
+        `CATCH_RUNS` times in a row), the file put back. Faults in test files and in crates no new test is in are skipped before the limit counts."""
+        judged = []
+        for test in tests:
+            reason = proof.refusal(test)
+            if reason:
+                report.problems.append(reason)
+            else:
+                judged.append(test)
+        phase: dict = {}  # the solo runs, the controls and the faults share the one deadline
+        for test in judged:
+            for attempt in range(REPEATS):
+                if self._deadline_passed(phase):
+                    report.problems.append(f"the new test {test} could not be repeated in time")
+                    break
+                outcome = self._fault_run(test)
+                if outcome != "ok":
+                    if attempt and outcome == "failed":
+                        report.problems.append(f"the new test {test} is not repeatable")
+                    else:
+                        report.problems.append(f"the new test {test} does not pass when it runs alone ({outcome})")
+                    break
+        if report.problems or not prove:
+            return
+
+        def keep(fault: fl.Fault) -> bool:
+            if is_test_file(fault.file):  # a fault in test code is no fault of the product
+                proof.in_tests.append(fault.name)
+                return False
+            if not any(self._owns(t.split("::", 1)[0], fault.file) for t in judged):
+                proof.unowned.append(fault.name)
+                return False
+            return True
+
+        faults = self._ordered(made, keep)
+        proof.left_out += [f.name for f in faults[LIMITS["native"] :]]
+        faults = faults[: LIMITS["native"]]
+        # (the controls are at most one for each fault of the limit)
+        late = self._control(judged, faults, report, phase)
+        if report.problems:
+            return
+        for fault in faults:
+            if fault.file in late or self._deadline_passed(phase):
+                proof.left_out.append(fault.name)
+                continue
+            owners = [t for t in judged if self._owns(t.split("::", 1)[0], fault.file)]
+            pending = [t for t in owners if len(proof.caught[t]) < CAUGHT_ENOUGH]
+            if not pending:
+                proof.not_run += 1
+                continue
+            self._note(fault=fault.file)
+            with fl.applied(self.repo, fault):
+                outcomes = {test: self._fault_run(test) for test in pending}
+                for test, outcome in outcomes.items():
+                    if outcome == "failed" and any(self._fault_run(test) != "failed" for _ in range(CATCH_RUNS - 1)):
+                        outcomes[test] = "flaky"  # a catch counts only when the fault fails the test every one of CATCH_RUNS runs
+            self._note(fault=None)
+            proof.record(fault, outcomes)
+
+    def _spec(self, faults_file: Path, take: bool = False) -> dict:
+        """The faults of a plan, or a refusal: a file that is not there, not JSON or not a plan's faults. With `take` the file
+        is deleted once read, and one that cannot be deleted refuses."""
+        try:
+            text = Path(faults_file).read_text(encoding="utf-8")
+            if take:
+                try:
+                    Path(faults_file).unlink()
+                except OSError as why:
+                    raise Refused(f"the plan's faults: the file cannot be taken away ({why})") from None
+            return fl.read_spec(text)
+        except (OSError, UnicodeDecodeError, fl.SpecError) as why:
+            raise Refused(f"the plan's faults: {why}") from None
+
+    def _blob(self, rev: str, path: str) -> Tuple[bool, Optional[str]]:
+        """Whether the file is there at `rev`, and its text: None when it is not UTF-8 text (or holds a NUL)."""
+        # `cat-file blob`, not `show`: `show` reads `[`, `*` and `?` of a path that is not there as a pattern, and finds an
+        # empty file; a symbolic link would give its target, which `_special_modes` refuses before anything is read.
+        shown = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], cwd=self.repo, capture_output=True)
+        if shown.returncode != 0:
+            return False, None
+        try:
+            return True, None if b"\0" in shown.stdout else shown.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            return True, None
+
     def _show(self, rev: str, path: str) -> Optional[str]:
-        shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
-        return shown.stdout if shown.returncode == 0 else None
+        """The text of a file at `rev`; None when it is not there, or not text (`_blob` tells which)."""
+        return self._blob(rev, path)[1]
 
     def _exact(self, rev: str, path: str) -> Optional[str]:
         """As `_show`, but the blob as it is: UTF-8 whatever the locale, and no line ending translated."""
-        shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True)
+        shown = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], cwd=self.repo, capture_output=True)
         return shown.stdout.decode("utf-8") if shown.returncode == 0 else None
 
     def _declared_for_tests(self, rev: str, path: str) -> bool:
@@ -1196,12 +2201,12 @@ class Gate:
         name, folder = (file.parent.name, file.parent.parent) if file.stem == "mod" else (file.stem, file.parent)
         for parent in (folder / "mod.rs", folder.with_suffix(".rs"), folder / "lib.rs", folder / "main.rs"):
             src = self._show(rev, parent.as_posix())
-            if src and any(re.search(r"\bmod\s+" + re.escape(name) + r"\s*;", src[a:b]) for a, b in test_items(src)):
+            if src and any(re.search(r"\bmod\s+" + re.escape(name) + r"\s*;", src[a:b]) for a, b in test_items(src, items_only=True)):
                 return True
         return False
 
     def _blocks_at(self, rev: str, path: str) -> List[str]:
-        shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
+        shown = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
         return cfg_test_blocks(shown.stdout) if shown.returncode == 0 else []
 
 
@@ -1209,6 +2214,222 @@ _RED_LINE = re.compile(r"(?m)^Factory-Red: \S+$")  # the line that makes a commi
 _ABSENT = "000000"  # git's mode of a path that is not there
 _ORDINARY = ("100644", "100755")  # not a link (120000) nor a submodule (160000)
 _CONFLICT_MARKERS = ("<" * 7 + " ", ">" * 7 + " ")
+
+
+class Stopped(KeyboardInterrupt):
+    """The gate was told to stop by a signal; `main` ends it as an ordinary stop (exit 128 + the signal), not a traceback."""
+
+    def __init__(self, signum: int):
+        super().__init__(f"stopped by signal {signum}")
+        self.signum = signum
+
+
+@contextmanager
+def _stopping() -> Iterator[None]:
+    """While a fault is applied, SIGTERM and SIGINT raise `Stopped` once, so that the `finally`s that put the file back and
+    take the note away run; a further signal while they run is ignored (it would tear the restore). The handlers are put
+    back after. A kill the process cannot catch (SIGKILL, a power cut) still leaves the note, which the next gate refuses on."""
+    fired: List[int] = []
+
+    def stop(signum: int, frame: object) -> None:
+        if not fired:
+            fired.append(signum)
+            raise Stopped(signum)
+
+    try:
+        saved = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    except ValueError:  # not the main thread: there are no handlers to install
+        yield
+        return
+    try:
+        yield
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+
+
+_WORD = re.compile(r"\b[A-Za-z_]\w*\b")
+_PATH_WORDS = {"use", "std", "core", "alloc", "fs", "process", "env", "path", "os", "self", "super", "crate", "as", "pub"}
+_ITEM = re.compile(r"\b(fn|mod)\s+([A-Za-z_]\w*)")
+
+
+def _calls(names: set) -> Optional["re.Pattern[str]"]:
+    """One pattern for a call of any of `names`: `name(`, `name::` or `name!` not after a `.` (a method: the receiver's type is
+    unknown, so a method call is never taken for one of a reader), or `::name` (a path)."""
+    if not names:
+        return None
+    alt = "|".join(sorted(map(re.escape, names), key=len, reverse=True))
+    return re.compile(rf"(?:(?<![.\w])(?:{alt})\s*(?:\(|::|!)|::\s*(?:{alt})\b)")
+
+
+def _code_only(src: str) -> str:
+    """The source with comments and strings blanked: what is called, and no word of a string or a comment."""
+    return "".join(c if keep or c == "\n" else " " for c, keep in zip(src, code_mask(src)))
+
+
+def readers_of(sources: List[str]) -> set:
+    """The names of the functions and inline modules of these Rust sources (one crate's) that read files: whose body (comments
+    aside) reads (`_reads`), calls a name that a reading `use` brings in (a lowercase name, or any name after `as`), or calls
+    another reader (to any depth, within these sources). Calls are read by their syntax (`_calls`): a word in a string, a type
+    or a method is no call. `#[test]` functions are items like any other (a new test that calls an old test that reads files
+    is refused: the simpler rule, and it costs no more refusals than dropping them); only `mod tests` itself is left out.
+    A name is all there is: two items of one name are one, so a reader's name taints every call of that name, resolved by no
+    path (`m::f(` is taken as `f`). The readers are the test-only code and the product items that read files or reach one."""
+    cleaned = [without_comments(src) for src in sources]
+    defined = {name for clean in cleaned for name in _DEFINED.findall(clean)}
+    items = []
+    for clean in cleaned:
+        mask = code_mask(clean)
+        code = _code_only(clean)
+        std = _std_here(clean) - defined
+        imported = set()
+        for stmt in _USE.findall(clean):
+            if _reads(stmt, std):
+                imported |= {w for w in _WORD.findall(stmt) if w[0].islower()}
+                imported |= set(re.findall(r"\bas\s+([A-Za-z_]\w*)", stmt))
+        into = _calls(imported - _PATH_WORDS)
+        for found in _ITEM.finditer(clean):
+            kind, name = found.groups()
+            if not mask[found.start()] or (kind == "mod" and name == "tests"):
+                continue
+            end = item_end(clean, mask, found.start())
+            items.append((name, _reads(clean[found.start() : end], std), code[found.start() : end], into))
+    readers: set = set()
+    grown = True
+    while grown:
+        grown = False
+        reaching = _calls(readers)
+        for name, reads, body, into in items:
+            if name in readers:
+                continue
+            if reads or (into and into.search(body)) or (reaching and reaching.search(body)):
+                readers.add(name)
+                grown = True
+    return readers
+
+
+# What a new test may not hold, whatever it asserts: a test that reads files (the product's own source through `std::fs`,
+# its size or its date through `std::path`, `include_str!`) can "catch" every fault without running the faulted code. This
+# is the second net, a text rule over comment-stripped text (`without_comments`); the first is the control run
+# (`_control`), which does not depend on how the read is spelled.
+_STD = r"(?:std|core|alloc)"
+_READS = re.compile(
+    rf"\b{_STD}\s*::\s*(?:fs|process|env|path|os)\b"  # any use of those modules of std, `use` or full path
+    r"|\bfs\s*::|\binclude(?:_str|_bytes)?\s*!|\bread_to_string\b|\bread_dir\b|\bOpenOptions\b|\bCARGO_MANIFEST_DIR\b"
+    r"|\bfrom_path\b|\bReaderBuilder\b|\bcsv\s*::"  # a crate that reads a file by its path
+    r"|\b(?:File|Command)(?:\s*>?\s*::|\s+as\b)"  # whatever the crate defines or imports under those names, and a rename of one
+    r"|\b(?:symlink_)?metadata\s*\(|\bcanonicalize\s*\(|\benv\s*::\s*(?:vars?|var_os|args|current_dir|current_exe|temp_dir)\b"
+)
+_USE = re.compile(r"\buse\b[^;]*;")
+# The std types whose `::` is a read (`Path::new`): only where the name is std's (see `std_types_of`). `File::` and `Command::`
+# are not here but in `_READS`: a crate's own `Command` enum, a glob import or `tokio::fs::File` must not switch them off.
+_STD_TYPES = {"Path", "PathBuf"}
+_DEFINED = re.compile(r"\b(?:struct|enum|trait|type|union)\s+([A-Za-z_]\w*)")
+
+
+def _reads(text: str, std_types: set) -> bool:
+    """Whether the text reads files: `_READS`, or `::` of a std type the crate uses (`std_types_of`), as `Path::new`."""
+    if _READS.search(text):
+        return True
+    return bool(std_types) and re.search(rf"\b(?:{'|'.join(sorted(std_types))})\s*>?\s*::", text) is not None
+
+
+def _std_here(clean: str) -> set:
+    """The std types a source brings in with a `use` of std, core or alloc."""
+    return {w for stmt in _USE.findall(clean) if re.search(rf"\b{_STD}\s*::", stmt) for w in _WORD.findall(stmt)} & _STD_TYPES
+
+
+def std_types_of(sources: List[str]) -> set:
+    """The std types (`Path`, `PathBuf`) that these sources of one crate use from std and the crate does not define itself:
+    a `Path::new` is a read only where `Path` is std's."""
+    cleaned = [without_comments(src) for src in sources]
+    defined = {name for clean in cleaned for name in _DEFINED.findall(clean)}
+    return set().union(*(_std_here(clean) for clean in cleaned)) - defined if cleaned else set()
+
+
+
+class _Proof:
+    """What the faults showed, test by test and fault by fault. `added` gives the text the branch adds for a test."""
+
+    def __init__(
+        self, tests: List[str], added: Callable[[str], List[str]] = lambda test: [], readers: Callable[[str], Tuple[set, set]] = lambda test: (set(), set())
+    ):
+        self.tests = tests
+        self.added = added
+        self.readers = readers
+        self.caught: Dict[str, List[str]] = {t: [] for t in tests}
+        self.ran: Dict[str, int] = {t: 0 for t in tests}  # runs that were a pass or a fail (or a hang), nothing less
+        self.uncaught: List[str] = []
+        self.no_compile: List[str] = []
+        self.hung: List[str] = []
+        self.crashed: List[str] = []
+        self.skipped: List[str] = []
+        self.flaky: List[str] = []
+        self.unmatched: List[str] = []
+        self.unowned: List[str] = []
+        self.in_tests: List[str] = []
+        self.left_out: List[str] = []
+        self.not_run = 0
+
+    def refusal(self, test: str) -> Optional[str]:
+        """Why this test's catches cannot count, or None: it reads files, or its text is not found to judge."""
+        texts = self.added(test)
+        if not texts:
+            return f"the new test {test}: its text is not among the changed files, so its catches prove nothing"
+        readers, std_types = self.readers(test)
+        if any(_reads(without_comments(text), std_types) for text in texts):
+            return f"the new test {test} reads files, so its catches prove nothing"
+        leaf = test.split("::", 1)[1].rsplit("::", 1)[-1]
+        code = _code_only(re.sub(rf"\bfn\s+{re.escape(leaf)}\b", " ", " ".join(without_comments(t) for t in texts)))
+        if (calling := _calls(readers)) and calling.search(code):
+            name = next(n for n in sorted(readers) if (one := _calls({n})) and one.search(code))
+            return f"the new test {test} calls {name}, which reads files, so its catches prove nothing"
+        return None
+
+    def record(self, fault: fl.Fault, outcomes: Dict[str, str]) -> None:
+        for test, outcome in outcomes.items():
+            if outcome in ("ok", "failed", "hung", "flaky"):
+                self.ran[test] += 1
+            if outcome == "failed":
+                self.caught[test].append(fault.name)
+            elif outcome == "hung":
+                self.hung.append(f"{fault.name} ({test})")
+            elif outcome == "flaky":
+                self.flaky.append(f"{fault.name} ({test})")
+            elif outcome == "crashed":
+                self.crashed.append(f"{fault.name} ({test})")
+            elif outcome == "missing":
+                self.unmatched.append(f"{test} under {fault.name}")
+            elif outcome in ("skipped", "no_compile"):
+                where = self.skipped if outcome == "skipped" else self.no_compile
+                if fault.name not in where:
+                    where.append(fault.name)
+        if all(o == "ok" for o in outcomes.values()):
+            self.uncaught.append(fault.name)
+
+    def lines(self) -> List[str]:
+        """The report's lines: each test and the faults it caught, then the faults by what came of them."""
+        lines = []
+        for test in self.tests:
+            found = self.caught[test]
+            if not found:
+                lines.append(f"caught nothing: {test}")
+            else:
+                lines.append(f"caught: {test}: {_count(len(found), 'fault')}, the first: " + "; ".join(found[:CAUGHT_ENOUGH]))
+        lines += [f"not caught by any new test: {f}" for f in self.uncaught]
+        lines += [f"did not compile: {f}" for f in self.no_compile]
+        lines += [f"hung: {f}" for f in self.hung]
+        lines += [f"failed once and passed on a re-run: {f}" for f in self.flaky]
+        lines += [f"crashed: {f}" for f in self.crashed]
+        lines += [f"not run, the target was skipped: {f}" for f in self.skipped]
+        lines += [f"not run, no test matched the selector: {f}" for f in self.unmatched]
+        lines += [f"not run, no new test is in the crate of: {f}" for f in self.unowned]
+        lines += [f"not run, it is in a test file: {f}" for f in self.in_tests]
+        if self.left_out:
+            lines.append(f"left out by the limit: {_count(len(self.left_out), 'fault')}: " + "; ".join(self.left_out))
+        if self.not_run:
+            lines.append(f"not run, every new test had caught three: {_count(self.not_run, 'fault')}")
+        return lines
 
 
 class _Resolution:
@@ -1367,6 +2588,10 @@ def _bazel_error(output: str) -> str:
     return next((line.strip() for line in output.splitlines() if line.startswith("ERROR:")), _last_error(output))
 
 
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
 def _last_error(output: str) -> str:
     lines = [line for line in output.splitlines() if line.strip()]
     errors = [line for line in lines if line.lstrip().startswith("error")]
@@ -1389,18 +2614,25 @@ def build_error(output: str, limit: int = 12) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "resolved"])
+    parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "tests", "faults", "resolved"])
     parser.add_argument("--main", required=True, help="the served repository's main checkout, where CI's rules are read")
-    parser.add_argument("--repo", required=True, help="the issue's worktree")
-    parser.add_argument("--base", help="where the branch started (origin/main); all but verdict")
+    parser.add_argument("--repo", required=True, help="the issue's worktree (faults: the main checkout)")
+    parser.add_argument("--base", help="where the branch started (origin/main); all but faults and verdict")
     parser.add_argument("--red", help="the red commit (green only)")
     parser.add_argument("--old", help="resolved: the branch's head before the rebase, as the PR had it")
     parser.add_argument("--verdict", help="verdict: the product owner's verdict, a JSON file")
     parser.add_argument("--lockfile", help="red and green: the MODULE.bazel.lock that Bazel is to see")
-    parser.add_argument("--folder", help="verdict: the judgment's scratch folder, which its screenshots and scripts are in")
+    parser.add_argument("--folder", help="verdict: the judgment's scratch folder, which its screenshots and scripts are in; faults: where the stub workspace is written (outside --repo)")
+    parser.add_argument("--faults", help="tests and faults: the plan's ## Faults JSON, or the plan")
+    parser.add_argument("--take-faults", action="store_true", help="tests: delete the --faults file once read, before anything of the branch runs")
+    parser.add_argument("--proved", help="tests: the head the faults were last run at, kept over a rebase that changed nothing they rest on")
+    parser.add_argument("--brief", action="store_true", help="tests: name no fault in the report (for the test-writer)")
+    parser.add_argument("--report", help="tests: also write the full report to this file (with --brief, from the same run)")
     args = parser.parse_args(argv)
-    if args.gate != "verdict" and not args.base:
+    if args.gate not in ("faults", "verdict") and not args.base:
         parser.error(f"{args.gate} needs --base")
+    if args.gate in ("tests", "faults") and not args.faults:
+        parser.error(f"{args.gate} needs --faults")
     if args.gate == "resolved" and not args.old:
         parser.error("resolved needs --old")
     if args.gate == "verdict" and not (args.verdict and args.folder):
@@ -1424,6 +2656,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             report = gate.accept_scope(args.base)
         elif args.gate == "verdict":
             report = gate.verdict(Path(args.verdict), Path(args.folder))
+        elif args.gate == "tests":
+            report = gate.tests(args.base, Path(args.faults), proved=args.proved, take=args.take_faults)
+            if args.report:
+                Path(args.report).write_text(report.text() + "\n", encoding="utf-8")
+            if args.brief:
+                report = report.brief()
+        elif args.gate == "faults":
+            report = gate.faults(Path(args.faults), Path(args.folder) if args.folder else None)
         else:
             if not args.red:
                 parser.error("green needs --red")
@@ -1431,6 +2671,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Refused as why:
         print(f"REFUSED {args.gate} gate: {why}")
         return 2
+    except Stopped as why:
+        print(f"STOPPED {args.gate} gate: {why}")
+        return 128 + why.signum
     print(report.text())
     return 1 if report.problems else 0
 

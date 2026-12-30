@@ -42,6 +42,8 @@ class Target:
     label: str
     status: str  # passed, failed, not_built or skipped
     log: Path | None
+    timed_out: bool = False  # failed because Bazel killed a test at its time limit
+    flaky: bool = False  # failed, and passed on a retry: a result that is no clean pass or fail
 
 
 @dataclass
@@ -167,7 +169,9 @@ def read_events(events: Path, expected: set[str]) -> dict[str, Target]:
         log = _log(of.result) if status in ("passed", "failed") else None
         if status == "passed" and (log is None or not log.is_file()):
             raise ValueError(f"{label}: passed, with no readable log")
-        targets[label] = Target(label, status, log)
+        timed_out = status == "failed" and (of.summary or {}).get("overallStatus") == "TIMEOUT"
+        flaky = status == "failed" and (of.summary or {}).get("overallStatus") == "FLAKY"
+        targets[label] = Target(label, status, log, timed_out, flaky)
     return targets
 
 

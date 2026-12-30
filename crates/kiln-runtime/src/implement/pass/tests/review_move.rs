@@ -494,7 +494,6 @@ fn a_head_that_moved_after_the_rebase_reruns_the_gate_and_the_evidence_before_re
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_tests_flow_head_that_moved_proves_the_new_tests_again() {
     let rig = Rig::with_flow("Flow: tests");
     rig.run();
@@ -505,7 +504,7 @@ fn a_tests_flow_head_that_moved_proves_the_new_tests_again() {
     rig.run();
     let w = rig.w.written();
     assert!(w[before..].iter().any(|x| x.starts_with("comment **Factory \u{b7} tests**")), "{w:?}");
-    assert_eq!(w.last().unwrap(), &review_state(), "{w:?}");
+    assert_eq!(w[w.len() - moved().len()..], moved(), "{w:?}");
     assert!(rig.w.tests_reqs.borrow().len() > seen, "the tests gate ran again");
 }
 

@@ -1,9 +1,6 @@
 //! The tests flow of the implement pass (T1 and T2 of the design): the test-writer builds passing tests, `gate.py tests` proves
 //! each of them against the plan's faults, and the rest of the pass (review, evidence, PR, prepare) is the docs flow's.
 //!
-//! The flow is off (`super::allowed` hands its issues back) and `gate.py` has no `tests` or `faults` gate: none of this is
-//! reached.
-//!
 //! What this flow adds to the docs flow:
 //! - The test-writer is given the plan without its `## Faults`, the gate's BRIEF report or the review's findings, and an issue
 //!   text without the factory's records (which hold the faults and the full report). Nothing else, no path to either.
@@ -16,9 +13,9 @@
 //!   (`## Faults` replaced, checked by `gate.py faults`, posted as a new plan record), then to a person with the full report.
 //!   The counters are not reset by a replan.
 //! - The `tests` record holds the full report, the notes and the issues filed; the PR's Proof table lists test -> fault caught
-//!   and its Unknowns the faults nothing caught and the bugs filed.
+//!   and its Unknowns the faults nothing caught, those that were not run or gave no verdict, and the bugs filed.
 
-use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
+use crate::intake::plan_check::{Reply as PlanReply, check_plan, parse_reply};
 use kiln_core::facts::IssueFacts;
 use kiln_core::record::Record;
 use kiln_core::station::Reply;
@@ -138,12 +135,33 @@ fn proved_head(env: &ImplementEnv, cx: &Ctx) -> Option<String> {
         .map(|(_, sha)| sha)
 }
 
+/// The report with the faults of the proof it keeps. When a rebase changed nothing the proof rests on (`--proved`), the gate runs no fault
+/// and says only at which head they were run; that head's `tests` record holds what they showed. Without its lines the PR would
+/// have no proof, and the review's findings nothing to be scrubbed with.
+fn with_kept_proof(env: &ImplementEnv, cx: &Ctx, report: &str) -> String {
+    let kept = proved_head(env, cx).filter(|sha| report.lines().any(|l| l.trim_start().starts_with(&format!("the faults were run at {sha}:"))));
+    let earlier = kept.and_then(|sha| {
+        let of_head = |r: &&Record| env.trust.counts(r) && matches!(&r.kind, RecordKind::Tests { sha: at } if *at == sha);
+        let record = cx.facts.records.iter().filter(of_head).max_by_key(|r| key(r))?;
+        fenced(&cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body)
+    });
+    // What the new report says itself (the verdict, its tests, how the proof was had) is not taken from the old one.
+    let own = ["PASS ", "new test: ", "page: ", "problem: ", "the faults "];
+    let lines: Vec<String> =
+        earlier.iter().flat_map(|e| e.lines()).filter(|l| !own.iter().any(|p| l.trim_start().starts_with(p))).map(str::to_string).collect();
+    if lines.is_empty() { report.to_string() } else { format!("{}\n{}", report.trim_end(), lines.join("\n")) }
+}
+
 /// The `tests` record: the full report, the writer's notes and the issues filed.
 pub(super) fn record(env: &ImplementEnv, cx: &Ctx, full_report: &str) -> Result<String, End> {
+    // Redacted only now, and but for the head the proof was made at: `with_kept_proof` finds the proof by that sha.
+    let proved = proved_head(env, cx);
+    let shas: Vec<&str> = std::iter::once(cx.head.as_str()).chain(proved.as_deref()).collect();
+    let full_report = &redact_except(&with_kept_proof(env, cx, full_report), env.secrets, &shas);
     let meta = load_meta(env, cx.id)?;
     let keys: Vec<String> = meta.bugs.iter().map(|b| b.key.clone()).collect();
     let body = implement_text::tests_record(&cx.head, full_report, &meta.notes, &keys).map_err(End::Failed)?;
-    Ok(redact_except(&body, env.secrets, &[&cx.head]))
+    Ok(redact_except(&body, env.secrets, &shas))
 }
 
 // -------------------------------------------------------------------------------------------------------- the plan
@@ -185,9 +203,23 @@ fn without_faults_text(plan: &str) -> Result<String, String> {
 
 /// Starts, finds or collects the tests gate with the plan's faults.
 pub(super) fn run_gate(env: &ImplementEnv, cx: &Ctx, req: &GateReq) -> Result<GateState, End> {
-    let faults = faults_section(&cx.plan).ok_or_else(|| End::Failed("the plan has no ## Faults section to run the tests gate with".to_string()))?;
+    // The plan's record does not change by itself: trying again cannot help.
+    let Some(faults) = faults_section(&cx.plan) else {
+        return Err(code_flow::ends(env, cx.id, &env.cfg.needs_review_label, "The plan has no ## Faults section to run the tests gate with."));
+    };
     let proved = proved_head(env, cx);
     Ok(env.gates.tests(&TestsReq { gate: req, faults: &faults, proved: proved.as_deref() }))
+}
+
+/// The gate passed and its full report cannot be read, so there is nothing to record: the gate runs again, once, as it does after
+/// no verdict; then a person looks.
+pub(super) fn no_full_report(env: &ImplementEnv, cx: &Ctx, why: &str) -> Result<Next, End> {
+    env.gates.release(cx.id, cx.gate_name());
+    let text = format!("The tests gate passed and its full report cannot be read: {why}");
+    if bump(env, cx.id, super::NO_VERDICT)? > 1 {
+        return handed(env, cx.id, &env.cfg.needs_review_label, None, &text);
+    }
+    failed(text)
 }
 
 /// Whether the (brief) report says a new test catches no fault.
@@ -403,7 +435,7 @@ pub(super) fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, E
     if old.is_err() || old != new {
         return hand("The planner's revised plan changes more than its ## Faults, which is all it may replace.");
     }
-    match env.faults.check(&plan, has_browser_test(&plan)) {
+    match env.faults.check(&plan) {
         FaultsOutcome::Passed => {}
         FaultsOutcome::Failed(report) => {
             return hand(&format!("The planner's new faults fail the faults gate:\n{report}"));
@@ -452,27 +484,84 @@ pub(super) struct Known {
     tokens: Vec<String>,
 }
 
+/// The lines `_Proof.lines()` of gate.py makes for a fault that gave no verdict (it was not run, or its run says nothing), and
+/// how each names the fault. Such a fault is neither caught nor uncaught: the PR gives it under Unknowns, and like any other
+/// fault the test-writer must not learn it.
+const NO_VERDICT: [(&str, Named); 8] = [
+    ("did not compile", Named::Fault),
+    ("hung", Named::FaultOfTest),
+    ("failed once and passed on a re-run", Named::FaultOfTest),
+    ("crashed", Named::FaultOfTest),
+    ("not run, the target was skipped", Named::Fault),
+    ("not run, no test matched the selector", Named::TestUnderFault),
+    ("not run, no new test is in the crate of", Named::Fault),
+    ("not run, it is in a test file", Named::Fault),
+];
+
+/// How a line of `NO_VERDICT` names its fault.
+#[derive(Clone, Copy)]
+enum Named {
+    /// `<fault>`
+    Fault,
+    /// `<fault> (<test>)`
+    FaultOfTest,
+    /// `<test> under <fault>`
+    TestUnderFault,
+}
+
+/// The reason and the fault of a report line that says a fault gave no verdict.
+fn no_verdict(line: &str) -> Option<(&'static str, &str)> {
+    NO_VERDICT.iter().find_map(|(reason, named)| {
+        let rest = line.strip_prefix(reason)?.strip_prefix(": ")?;
+        let fault = match named {
+            Named::Fault => rest,
+            Named::FaultOfTest => rest.rsplit_once(" (").map_or(rest, |(fault, _)| fault),
+            Named::TestUnderFault => rest.split_once(" under ").map_or(rest, |(_, fault)| fault),
+        };
+        Some((*reason, fault))
+    })
+}
+
+/// The faults of a list `a; b; c`. A type has a `;` of its own (`replace f -> [u8; 4] with [0; 4]`), so only one outside every
+/// bracket parts two faults.
+fn listed(faults: &str) -> Vec<&str> {
+    let (mut found, mut depth, mut from) = (Vec::new(), 0_i32, 0);
+    for (at, c) in faults.char_indices() {
+        match c {
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth -= 1,
+            ';' if depth <= 0 && faults[at..].starts_with("; ") => {
+                found.push(&faults[from..at]);
+                from = at + 2;
+            }
+            _ => {}
+        }
+    }
+    found.push(&faults[from..]);
+    found
+}
+
+/// The faults of the line `left out by the limit: <n> faults: a; b; c`.
+fn left_out(line: &str) -> Option<Vec<&str>> {
+    let rest = line.strip_prefix("left out by the limit: ")?;
+    Some(listed(rest.split_once(": ").map_or(rest, |(_, list)| list)))
+}
+
 impl Known {
-    /// From the plan's text and the full report's. The fields read are those `faults.py` has: `functions` (rust, markup),
-    /// `messages` (ftl), `rule`, `property` and `to` (css). A `file` and an `nth` are not faults.
+    /// From the plan's text and the full report's. The fields read are those `faults.py` has, `functions` (rust) and
+    /// `messages` (ftl), and those of the kinds the plan check refuses today (markup's `functions`; css's `rule`, `property`
+    /// and `to`). A `file` and an `nth` are not faults.
     pub(super) fn of(plan: &str, report: &str) -> Known {
         let mut words = Vec::new();
         for line in report.lines() {
             let line = line.trim();
             // Every line `_Proof.lines()` of gate.py makes that names a fault.
             if let Some((_, faults)) = line.split_once(", the first: ") {
-                words.extend(faults.split("; ").map(str::to_string));
-            } else if let Some(rest) = line.strip_prefix("left out by the limit: ") {
-                // `<n> faults: a; b; c`
-                words.extend(rest.split_once(": ").map_or(rest, |(_, list)| list).split("; ").map(str::to_string));
-            } else if let Some(fault) = ["not caught by any new test: ", "did not compile: ", "not run in the browser, which its code does not reach: "]
-                .iter()
-                .find_map(|prefix| line.strip_prefix(prefix))
-            {
+                words.extend(listed(faults).into_iter().map(str::to_string));
+            } else if let Some(faults) = left_out(line) {
+                words.extend(faults.into_iter().map(str::to_string));
+            } else if let Some(fault) = line.strip_prefix("not caught by any new test: ").or_else(|| no_verdict(line).map(|(_, fault)| fault)) {
                 words.push(fault.to_string());
-            } else if let Some(fault) = ["hung: ", "crashed: "].iter().find_map(|prefix| line.strip_prefix(prefix)) {
-                // `<fault> (<test>)`: the test is not a fault.
-                words.push(fault.rsplit_once(" (").map_or(fault, |(name, _)| name).to_string());
             }
         }
         fn strings(value: &serde_json::Value, found: &mut Vec<String>) {
@@ -552,22 +641,40 @@ pub(super) fn scrub_faults(findings: &str, known: &Known) -> String {
 }
 
 /// Reads the `tests` record's full report: `caught: <test>: <n> fault(s), the first: <a>; <b>` is a row of test -> fault,
-/// `not caught by any new test: <fault>` an uncaught fault.
+/// `not caught by any new test: <fault>` an uncaught fault. A fault that was not run, or gave no verdict, is neither: each
+/// reason is one line of the unknowns, with how many there are and the first (the record holds them all).
 pub(super) fn pr_extras(env: &ImplementEnv, cx: &Ctx) -> Result<Extras, End> {
+    const NOT_SHOWN: &str = "Not shown by the proof";
     let mut proof = Vec::new();
+    let mut unproved: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut unknowns = Vec::new();
     for line in gate_report(cx).unwrap_or_default().lines() {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("caught: ")
             && let Some((head, faults)) = rest.split_once(", the first: ")
             && let Some((test, _count)) = head.rsplit_once(": ")
         {
-            let fault = faults.split("; ").next().unwrap_or(faults);
+            let fault = listed(faults)[0];
             proof.push(ProofItem::TestFault { test: test.to_string(), fault: fault.to_string() });
         } else if let Some(fault) = line.strip_prefix("not caught by any new test: ") {
             proof.push(ProofItem::Uncaught { fault: fault.to_string() });
+        } else if let Some((reason, fault)) = no_verdict(line) {
+            match unproved.iter_mut().find(|(seen, _)| *seen == reason) {
+                Some((_, faults)) => faults.push(fault.to_string()),
+                None => unproved.push((reason, vec![fault.to_string()])),
+            }
+        } else if let Some(faults) = left_out(line) {
+            unproved.push(("left out by the limit", faults.into_iter().map(str::to_string).collect()));
+        } else if line.starts_with("not run, every new test had caught three: ") {
+            unknowns.push(format!("{NOT_SHOWN}, {line}"));
         }
     }
+    for (reason, faults) in &unproved {
+        let count = if faults.len() == 1 { "1 fault".to_string() } else { format!("{} faults", faults.len()) };
+        unknowns.push(format!("{NOT_SHOWN}, {reason}: {count}, the first: {}", faults[0]));
+    }
     let meta = load_meta(env, cx.id)?;
-    let unknowns = meta.bugs.iter().map(|b| format!("Bug filed: {} ({})", b.key, b.test)).collect();
+    let bugs = meta.bugs.iter().map(|b| format!("Bug filed: {} ({})", b.key, b.test));
+    unknowns.extend(bugs);
     Ok(Extras { proof, unknowns })
 }

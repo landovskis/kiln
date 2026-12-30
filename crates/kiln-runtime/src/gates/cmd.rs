@@ -602,8 +602,14 @@ mod tests {
 
     #[test]
     fn a_refusal_that_wants_cargo_mutants_names_its_setup_command() {
-        let out = "REFUSED tests gate: cargo-mutants is not at /m/.tools/bin/cargo-mutants; run `cargo install cargo-mutants --root /m/.tools`\n";
-        assert_eq!(needs_setup(out), Some("cargo install cargo-mutants --root /m/.tools".to_string()));
+        let setup = faults::DEFAULT_SETUP;
+        let out = format!("REFUSED faults gate: cargo-mutants 27.1.0 is not at /m/.tools/bin/cargo-mutants nor on PATH: run `{setup}` in the main checkout\n");
+        assert_eq!(needs_setup(&out), Some(setup.to_string()));
+        // Only the faults gate's refusal counts: another gate's output may echo text of the change.
+        let tests = format!("REFUSED tests gate: `bazel test` could not run (exit 1): `{setup}`\n");
+        assert_eq!(needs_setup(&tests), None);
+        // Only the gate's own install command counts: another one in the output is not passed on.
+        assert_eq!(needs_setup("REFUSED faults gate: cargo-mutants is not at /m; run `cargo install cargo-mutants --root /m/.tools`\n"), None);
         assert_eq!(needs_setup("REFUSED tests gate: the faults file is missing\n"), None);
         assert_eq!(needs_setup("PASS\n"), None);
     }

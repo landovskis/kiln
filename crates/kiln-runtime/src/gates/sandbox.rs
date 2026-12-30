@@ -565,7 +565,7 @@ pub(crate) fn run_job(
         return refused(&format!("provisioning failed: {why}"));
     }
     // The clone belongs to the restricted user from here (links are not followed).
-    if let Err(why) = root(&["chown".into(), "-R".into(), "-h".into(), owner, CLONE.into()], SETUP_TIMEOUT) {
+    if let Err(why) = root(&["chown".into(), "-R".into(), "-h".into(), owner.clone(), CLONE.into()], SETUP_TIMEOUT) {
         return refused(&format!("setup failed: {why}"));
     }
 
@@ -607,10 +607,17 @@ pub(crate) fn run_job(
     {
         return refused(&format!("the fetched lock could not be placed: {why}"));
     }
-    if let Some(bytes) = &faults
-        && let Err(e) = sandbox.put_file(name, FAULTS_PATH, bytes)
-    {
-        return refused(&format!("the faults could not be placed: {}", describe(&e)));
+    // The gate and the branch's tests run as the same user, so no mode keeps the faults from the tests: the gate deletes the file
+    // once it has read it (`--take-faults`), before anything of the branch runs, which needs the folder to be its own.
+    if let Some(bytes) = &faults {
+        if let Err(e) = sandbox.put_file(name, FAULTS_PATH, bytes) {
+            return refused(&format!("the faults could not be placed: {}", describe(&e)));
+        }
+        for step in [argv(&["chmod", "600", FAULTS_PATH]), argv(&["chown", "-h", &owner, FAULTS_PATH, IN_DIR])] {
+            if let Err(why) = root(&step, SETUP_TIMEOUT) {
+                return refused(&format!("the faults could not be placed: {why}"));
+            }
+        }
     }
     if let Err(why) = must_reach_database(sandbox, name) {
         return refused(&why.to_string());
@@ -631,7 +638,7 @@ pub(crate) fn run_job(
                 c.extend(["--red".to_string(), red.clone()]);
             }
             if faults.is_some() {
-                c.extend(["--faults".to_string(), FAULTS_PATH.to_string()]);
+                c.extend(["--faults".to_string(), FAULTS_PATH.to_string(), "--take-faults".to_string()]);
             }
             // The report on standard output names no fault; the full one is an output, which the host reads once the gate ends.
             if let Some(report) = &job.report {
@@ -1324,6 +1331,29 @@ mod tests {
     }
 
     #[test]
+    fn the_faults_are_the_restricted_users_alone_and_the_gate_takes_them_away_before_a_test_runs() {
+        let (fake, env) = (Fake::new(), env());
+        let t = tests_job(&env);
+        std::fs::write(t.faults_file.as_ref().unwrap(), "{}").unwrap();
+        assert_eq!(run(&fake, &env, &t).exit, 0);
+        let calls = fake.calls();
+        let at = |what: &dyn Fn(&Call) -> bool| calls.iter().position(what).unwrap_or_else(|| panic!("{calls:?}"));
+        let root = |argv: &'static [&'static str]| move |c: &Call| matches!(c, Call::Exec { user: ExecUser::Root, argv: a, .. } if *a == super::argv(argv));
+        let placed = at(&|c| matches!(c, Call::Put(path, ..) if path == FAULTS_PATH));
+        let closed = at(&root(&["chmod", "600", FAULTS_PATH]));
+        // Its folder too, or the gate could not delete it.
+        let given = at(&root(&["chown", "-h", "2001:2001", FAULTS_PATH, IN_DIR]));
+        let gate = at(&|c| is_gate(c));
+        assert!(placed < closed && closed < given && given < gate, "{calls:?}");
+        let Call::Exec { argv, .. } = &calls[gate] else { unreachable!() };
+        assert!(argv.contains(&"--take-faults".to_string()), "{argv:?}");
+        // A gate with no faults has no such option.
+        let red = Fake::new();
+        run(&red, &env, &job("red"));
+        assert!(red.calls().iter().all(|c| !matches!(c, Call::Exec { argv, .. } if argv.contains(&"--take-faults".to_string()))));
+    }
+
+    #[test]
     fn the_tests_gate_writes_its_full_report_to_an_output_and_prints_the_brief_one() {
         let (fake, env) = (Fake::new(), env());
         let t = tests_job(&env);
@@ -1838,15 +1868,23 @@ mod tests {
         for tool in ["just postgresql-client", "git python3 lsof", "build-essential", "@anthropic-ai/claude-code", "playwright@$PLAYWRIGHT_VERSION\" install"] {
             assert!(image.contains(tool), "{tool} in the Dockerfile");
         }
-        // Bazel fetches Rust and its tools itself: the image and provisioning have nothing of Cargo.
+        // Bazel fetches Rust and its tools itself: provisioning and the build script have nothing of Cargo, and the image has
+        // only what listing faults needs (`the_image_carries_cargo_and_a_pinned_cargo_mutants_for_listing`).
         let build = include_str!("../../sandbox/build-image.sh");
         for (name, text) in [("Dockerfile", image), ("provision.sh", script), ("build-image.sh", build)] {
-            for gone in ["rustup", "cargo", "Cargo", "CARGO", "RUSTUP", "wasm-bindgen", "rust-toolchain"] {
+            for gone in ["rustup", "RUSTUP", "wasm-bindgen", "rust-toolchain"] {
                 assert!(!text.contains(gone), "{gone} in {name}");
             }
         }
+        // provision.sh only checks that the image has cargo and cargo-mutants; it installs and runs none.
+        for gone in ["cargo install", "cargo build", "cargo mutants", "Cargo", "CARGO"] {
+            assert!(!script.contains(gone), "{gone} in provision.sh");
+        }
+        for gone in ["cargo", "Cargo", "CARGO"] {
+            assert!(!build.contains(gone), "{gone} in build-image.sh");
+        }
         let checked = script.lines().find_map(|l| l.trim().strip_prefix("for tool in ")?.strip_suffix("; do")).expect("a presence check");
-        for tool in ["bazel", "just", "git", "python3", "lsof", "pkill", "pgrep"] {
+        for tool in ["bazel", "just", "git", "python3", "lsof", "pkill", "pgrep", "cargo", "cargo-mutants"] {
             assert!(checked.split(' ').any(|t| t == tool), "{tool} in {checked}");
         }
         assert!(image.contains("procps"), "pkill and pgrep");
@@ -1855,6 +1893,43 @@ mod tests {
             assert!(!script.contains(gone), "{gone} in provision.sh");
         }
         assert!(script.contains("sys.version_info >= (3, 11)") && script.contains("exit 69"), "a version check that fails the provision");
+    }
+
+    /// The cargo-mutants version has three homes that must agree: gate.py's `MUTANTS_VERSION` (it refuses another, at runtime),
+    /// the image's `cargo install`, and the setup command Kiln runs in the main checkout (`DEFAULT_SETUP`).
+    #[test]
+    fn the_cargo_mutants_version_is_one_in_the_gate_the_image_and_the_default_setup() {
+        let gate = include_str!("../../../../factory/cityloom/scripts/gate.py");
+        let image = include_str!("../../sandbox/Dockerfile");
+        let version = gate.lines().find_map(|l| l.strip_prefix("MUTANTS_VERSION = \"")?.strip_suffix('"')).expect("MUTANTS_VERSION in gate.py");
+        let install = format!("cargo install cargo-mutants --version {version} --locked");
+        assert!(image.lines().any(|l| l.trim_start().starts_with("RUN ") && l.contains(&install)), "`{install}` in the Dockerfile's RUN");
+        // gate.py's MUTANTS_INSTALL is that command with `--root .tools`: the main checkout's own copy, which DEFAULT_SETUP runs.
+        let gate_install = gate.lines().find_map(|l| l.strip_prefix("MUTANTS_INSTALL = f\"")?.strip_suffix('"')).expect("MUTANTS_INSTALL in gate.py");
+        assert_eq!(gate_install.replace("{MUTANTS_VERSION}", version), format!("{install} --root .tools"));
+        assert_eq!(super::super::faults::DEFAULT_SETUP, format!("{install} --root .tools"));
+    }
+
+    #[test]
+    fn the_image_carries_cargo_and_a_pinned_cargo_mutants_for_listing() {
+        let image = include_str!("../../sandbox/Dockerfile");
+        let steps: Vec<&str> = image.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
+        let code = steps.join("\n");
+        // `cargo mutants --list` runs `cargo metadata` over the gate's stub workspace: cargo is a Debian package, with no rustup.
+        let from_debian = code.rfind("FROM debian:trixie-slim").expect("the final stage");
+        let apt = code[from_debian..].lines().find(|l| l.contains("apt-get install")).expect("the apt-get install line");
+        assert!(apt.split(' ').any(|w| w == "cargo"), "cargo in the final stage's apt-get install line: {apt}");
+        // cargo-mutants is built once at image build (the gate has no network): one version, its dependencies as locked.
+        let install = steps.iter().find(|l| l.contains("cargo install")).expect("a cargo install step");
+        let version = install.split("cargo-mutants --version ").nth(1).and_then(|rest| rest.strip_suffix(" --locked")).expect("--version <v> --locked");
+        let exact = version.split('.').count() == 3 && version.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        assert!(exact, "an exact x.y.z version, not a range or a tag: {version}");
+        assert!(!code.contains("cargo-mutants@") && !code.contains("--git"), "one pinned crates.io release");
+        // Only the build stage has a compiler (cargo-mutants needs Rust 1.88, Debian trixie has 1.85); the image takes its binary.
+        assert!(code.contains("AS mutants") && code.contains("COPY --from=mutants /usr/local/cargo/bin/cargo-mutants /usr/local/bin/cargo-mutants"));
+        let from_final = code.rfind("FROM debian:trixie-slim").expect("the final stage");
+        assert!(code[from_final..].contains("COPY --from=mutants"), "the final stage copies it");
+        assert!(!code[from_final..].contains("cargo install"), "nothing is compiled in the final stage");
     }
 
     /// An executable shell script `name` in `bin`, to stand for a command.
@@ -1889,7 +1964,7 @@ mod tests {
             for folder in ["opt/kiln/browsers", "opt/kiln/tiles", "work/repo", "bin"] {
                 std::fs::create_dir_all(root.join(folder)).unwrap();
             }
-            for tool in ["bazel", "just", "node", "npm", "npx", "python3", "git", "lsof", "pkill", "pgrep"] {
+            for tool in ["bazel", "just", "node", "npm", "npx", "python3", "git", "lsof", "pkill", "pgrep", "cargo", "cargo-mutants"] {
                 stub(&root.join("bin"), tool, "exit 0");
             }
             stub(&root.join("bin"), "id", "echo 0");
