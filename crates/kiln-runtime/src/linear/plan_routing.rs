@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn the_recording_takes_an_issue_in_one_repository_only() {
         use crate::config::{ProductConfig, ProductRepo};
-        let product_repo = |r: &str| ProductRepo { repo: r.into(), site: None };
+        let product_repo = |r: &str| ProductRepo { repo: r.into(), site: None, sonar_project_key: None, sonar_pull_requests: None };
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.allowed_authors = vec!["bot".into()];
         cfg.products =

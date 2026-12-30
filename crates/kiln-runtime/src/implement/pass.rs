@@ -33,9 +33,9 @@ use crate::implement::rules::{RoundK, Step, issue_flow, latest_plan, latest_revi
 use crate::implement::text::{self as implement_text, Finding};
 use crate::sandbox::runner::budget_hand_back;
 use crate::sandbox::runner_provision::FETCH_REFUSED;
-use kiln_core::claude::{redact, redact_except};
 use kiln_core::facts::{IssueFacts, RawIssue};
 use kiln_core::record::{Flow, RecordKind, Verdict, parse_record};
+use kiln_core::redact::{redact, redact_except};
 use kiln_core::trust::Trust;
 use serde::{Deserialize, Serialize};
 

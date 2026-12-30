@@ -6,7 +6,8 @@
 //!
 //! Atomicity: `start` and `restart` read the store and then write it, and the store gives them no transaction over
 //! the two (`Store::begin_step` replaces a row, and the count of heavy steps is read separately). They are safe
-//! only under the pass lock (`implement.lock`), which allows one pass at a time; nothing else may call them.
+//! under the pass lock `implement-<unit>.lock` (which excludes other processes and the same product) together with
+//! the process-wide `STEP_WINDOW` mutex (which excludes other products' threads); nothing else may call them.
 
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, getpgid, getpgrp, getpid, getsid, kill_process_group, setsid, test_kill_process, test_kill_process_group};
@@ -15,11 +16,21 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::shared::shell::{Cmd, apply_env};
 use crate::store::{Step, Store};
+
+/// Taken by `start` and `restart` for their whole check-then-record sequence, so that two products' implement
+/// workers (threads of one daemon) cannot both pass the heavy-step limit.
+static STEP_WINDOW: Mutex<()> = Mutex::new(());
+
+/// The guard of `STEP_WINDOW`; a poisoned mutex (a thread panicked while holding it) is recovered, not a panic.
+fn step_window() -> MutexGuard<'static, ()> {
+    STEP_WINDOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Where a step's output goes. All three are made by the step's own start, never overwritten: the two logs are
 /// created exclusively, and an exit file that is already there is a refusal.
@@ -145,9 +156,27 @@ pub(crate) fn create_new(path: &Path) -> Result<File, StepError> {
 /// The lease is written BEFORE the process starts (with pid 0, which poll reads as no process) and again with the
 /// real pid after. A pass killed between the spawn and the second write leaves a lease with pid 0 that expires and is
 /// found dead, and the process it started runs on unrecorded (its group is then beyond `restart`'s reach); a failed
-/// second write stops the new group and takes the files back. The check-then-write is not atomic across processes; see the module note: pass lock only.
+/// second write stops the new group and takes the files back. The check-then-write is not atomic across processes; see the module note: the pass lock and `STEP_WINDOW`.
 #[allow(clippy::too_many_arguments)]
 pub fn start(
+    spawner: &dyn Spawner,
+    store: &Store,
+    issue: &str,
+    step: &str,
+    head: &str,
+    cmd: &Cmd,
+    files: &StepFiles,
+    heavy: bool,
+    heavy_limit: u32,
+    now: i64,
+) -> Result<(), StepError> {
+    let _window = step_window();
+    start_locked(spawner, store, issue, step, head, cmd, files, heavy, heavy_limit, now)
+}
+
+/// `start` with `STEP_WINDOW` already held by the caller.
+#[allow(clippy::too_many_arguments)]
+fn start_locked(
     spawner: &dyn Spawner,
     store: &Store,
     issue: &str,
@@ -232,6 +261,7 @@ pub fn restart(
     heavy_limit: u32,
     now: i64,
 ) -> Result<(), StepError> {
+    let _window = step_window();
     if poll(store, issue, step, now)? != StepState::Dead {
         return Err(StepError::NotDead);
     }
@@ -239,7 +269,7 @@ pub fn restart(
         stop(&old, cmd.cwd.as_deref()).map_err(StepError::Unverified)?;
     }
     store.finish_step(issue, step).map_err(store_error)?;
-    start(spawner, store, issue, step, head, cmd, files, heavy, heavy_limit, now)
+    start_locked(spawner, store, issue, step, head, cmd, files, heavy, heavy_limit, now)
 }
 
 /// Where the issue's step stands at `now`. Never changes anything: a `Finished` or `Dead` lease stays until the
@@ -427,6 +457,40 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn begin(sp: &dyn Spawner, store: &Store, dir: &Path, issue: &str, name: &str, heavy: bool, limit: u32, now: i64) -> Result<(), StepError> {
         start(sp, store, issue, "gate", "abc123", &cmd(Duration::from_secs(60)), &files(dir, name), heavy, limit, now)
+    }
+
+    /// A spawner several threads share: starts nothing, hands out pids that belong to no process.
+    struct SharedFake(std::sync::atomic::AtomicU32);
+
+    impl Spawner for SharedFake {
+        fn spawn(&self, _cmd: &Cmd, _out: File, _err: File) -> Result<u32, String> {
+            Ok(2_000_000_000 + self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        }
+    }
+
+    #[test]
+    fn concurrent_starts_never_exceed_the_heavy_limit() {
+        // A regression guard: without `STEP_WINDOW` the interleaving that over-admits is possible but not forced.
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        drop(Store::open(&db).unwrap());
+        let fake = SharedFake(std::sync::atomic::AtomicU32::new(1));
+        let barrier = std::sync::Barrier::new(8);
+        let results: Vec<Result<(), StepError>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (1..=8)
+                .map(|n| {
+                    let (db, fake, barrier, dir) = (&db, &fake, &barrier, dir.path());
+                    scope.spawn(move || {
+                        let store = Store::open(db).unwrap();
+                        barrier.wait();
+                        begin(fake, &store, dir, &format!("CLM-{n}"), &format!("s{n}"), true, 3, 100)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 3, "{results:?}");
+        assert_eq!(results.iter().filter(|r| **r == Err(StepError::Busy)).count(), 5, "{results:?}");
     }
 
     #[test]

@@ -38,10 +38,12 @@ use sha2::Sha256;
 use crate::config::daemon::{DaemonConfig, HooksConfig};
 use crate::daemon::cmd::{AssembleOpts, Daemon, HooksSetup, assemble};
 use crate::daemon::scheduler::{self, SystemClock};
+use crate::daemon::units::{Unit, every_loop};
 use crate::daemon::worker::Runner;
 use crate::loops::LoopOutcome;
 use crate::store::Store;
 
+const UNIT: &str = "a";
 const ALL: [LoopKind; 4] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
 
 const GH_PR: &str = include_str!("../../tests/fixtures/hooks/github_pull_request.json");
@@ -218,7 +220,9 @@ fn base_opts(
     let (sink, exit_sink) = (lines.clone(), exits.clone());
     AssembleOpts {
         db_path: db,
-        kinds: kinds.to_vec(),
+        loops: every_loop(kinds, &[UNIT]),
+        // The one unit the receiver queues for.
+        units: vec![UNIT.to_string()],
         // A window of 0: a wake-up is due at once, so a test drains the queue in milliseconds, not seconds.
         daemon: DaemonConfig { grace_secs: 1, lock_retry_secs: 1, merge_window_secs: 0, merge_window_cap_secs: 0, ..DaemonConfig::default() },
         hooks,
@@ -280,8 +284,7 @@ impl Rig {
                         silent_secs: 86_400,
                         capture,
                     },
-                    repos: vec!["landovskis/cityloom".into()],
-                    linear_projects: vec![PROJECT.to_string()],
+                    units: vec![Unit { name: UNIT.to_string(), repos: vec!["landovskis/cityloom".into()], projects: vec![PROJECT.to_string()] }],
                 })
             }
         };
@@ -315,7 +318,7 @@ impl Rig {
     fn settle_start(&self, kinds: &[LoopKind]) {
         wait_until("the start sweep to run every loop", || {
             let store = self.store();
-            kinds.iter().all(|k| store.last_sweep(*k).unwrap().is_some())
+            kinds.iter().all(|k| store.last_sweep(*k, UNIT).unwrap().is_some())
         });
         self.drain(kinds);
     }
@@ -439,7 +442,7 @@ impl Rig {
         let store = Store::open(&self.db()).unwrap();
         let loops = kinds
             .iter()
-            .map(|k| match store.loop_state(*k).unwrap() {
+            .map(|k| match store.loop_state(*k, UNIT).unwrap() {
                 Some(s) => format!(
                     "{} {} timeouts={} panics={} backed-off={}",
                     k.name(),
@@ -498,7 +501,7 @@ fn replay(order: &[usize], mode: &Mode) -> Seen {
     }
     if matches!(mode, Mode::Dropped(_)) {
         let store = Store::open(&rig.db()).unwrap();
-        scheduler::sweep(&store, &ALL, real_now(), Window { delay: 0, cap: 0 }, Reason::Sweep).unwrap();
+        scheduler::sweep(&store, &every_loop(&ALL, &[UNIT]), real_now(), Window { delay: 0, cap: 0 }, Reason::Sweep).unwrap();
         rig.drain(&ALL);
     }
     rig.no_exit();
@@ -712,16 +715,16 @@ fn kill_at(rig: &Rig, point: Point) {
         Point::AfterTake | Point::AfterRunStart | Point::AfterRunEnd => {
             let store = Store::open(&rig.db()).unwrap();
             let now = real_now();
-            store.enqueue(Wake { kind: LoopKind::Implement, project: None, issue: None, reason: Reason::Start }, now, w).unwrap();
-            assert!(store.take_due(LoopKind::Implement, now).unwrap().is_some());
+            store.enqueue(Wake { kind: LoopKind::Implement, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Start }, now, w).unwrap();
+            assert!(store.take_due(LoopKind::Implement, UNIT, now).unwrap().is_some());
             if matches!(point, Point::AfterRunStart | Point::AfterRunEnd) {
-                store.record_run_start(LoopKind::Implement, now).unwrap();
+                store.record_run_start(LoopKind::Implement, UNIT, now).unwrap();
             }
             if point == Point::AfterRunEnd {
                 // The pass ran to its end (its writes are in the world) and the outcome was recorded; `finish` was not.
-                let wake = Wake { kind: LoopKind::Implement, project: None, issue: None, reason: Reason::Start };
+                let wake = Wake { kind: LoopKind::Implement, project: None, issue: None, product: UNIT.to_string(), reason: Reason::Start };
                 PassRunner::new(&rig.world, None).run(LoopKind::Implement, &wake);
-                store.record_run_end(LoopKind::Implement, now, crate::store::loops::Recorded::Ok).unwrap();
+                store.record_run_end(LoopKind::Implement, UNIT, now, crate::store::loops::Recorded::Ok).unwrap();
             }
             assert_eq!(store.unfinished_wakeups(LoopKind::Implement).unwrap(), 1, "left taken");
         }
@@ -742,7 +745,7 @@ fn kill_at(rig: &Rig, point: Point) {
                     let Ok(store) = Store::open_read_only(&rig.db()) else {
                         return false;
                     };
-                    store.last_sweep(LoopKind::Implement).ok().flatten().is_some() && store.unfinished_wakeups(LoopKind::Implement).ok() == Some(0)
+                    store.last_sweep(LoopKind::Implement, UNIT).ok().flatten().is_some() && store.unfinished_wakeups(LoopKind::Implement).ok() == Some(0)
                 });
                 child.0.kill().unwrap();
                 child.0.wait().unwrap();

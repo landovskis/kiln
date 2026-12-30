@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::config::prompts::read_prompt;
 use crate::gates::warm_image::WarmImages;
 use crate::implement::accept::OwnerInputs;
 use crate::implement::answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WalkthroughAnswer, WriterAnswer};
@@ -198,10 +199,9 @@ enum Failure {
 }
 
 impl ClaudeImplementStations<'_> {
-    /// The prompt of the station `name`, from `factory_dir`; why not, naming the file.
+    /// The prompt of the station `name`; why not, naming the file.
     fn agent_file(&self, name: &str) -> Result<String, String> {
-        let path = self.cfg.factory_dir.join("agents").join(format!("{name}.md"));
-        std::fs::read_to_string(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()))
+        read_prompt(&self.cfg.factory_dir, self.cfg.agents_dir.as_deref(), name)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -771,7 +771,7 @@ mod tests {
 
     #[test]
     fn every_station_has_a_committed_prompt() {
-        let agents = crate::shared::testutil::committed_factory().join("agents");
+        let agents = crate::shared::testutil::committed_agents();
         // Capture runs no model, so it has no prompt.
         for station in [
             Station::Writer,

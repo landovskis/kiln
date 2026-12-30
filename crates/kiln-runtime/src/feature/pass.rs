@@ -29,10 +29,10 @@
 
 use std::collections::BTreeSet;
 
-use kiln_core::claude::redact;
 use kiln_core::history::{Actor, HistoryEvent};
 use kiln_core::place::FeatureStates;
 use kiln_core::record::{Comment, Record, RecordKind, Verdict, parse_record};
+use kiln_core::redact::redact;
 use kiln_core::station::Reply;
 use kiln_core::task::Stop;
 use kiln_core::tracker::{

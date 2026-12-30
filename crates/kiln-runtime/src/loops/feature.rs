@@ -2,11 +2,11 @@
 //! primary repository, as intake does.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiln_core::station::Reply;
 use kiln_core::trust::Trust;
+use kiln_core::wake::LoopKind;
 
 use crate::config::Config;
 use crate::feature::answers::{BreakdownAnswer, FeatureAnswer, ReviewAnswer};
@@ -15,7 +15,7 @@ use crate::feature::pass::{FeatureEnv, FeatureReport, feature_once, settings};
 use crate::feature::{ClaudeFeatureStations, FeatureMode, FeatureStations, ReviewMode};
 use crate::intake::station_host;
 use crate::linear::LINEAR_URL;
-use crate::loops::ideate::{ProductEnd, ideate_each_product};
+use crate::loops::ideate::ideate_each_product;
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::sandbox;
 use crate::shared::shell::RealShell;
@@ -27,15 +27,8 @@ pub(crate) fn feature_refusal(cfg: &Config) -> Result<(), String> {
     settings(cfg).map(|_| ()).map_err(|why| format!("the pass is refused: {why}"))
 }
 
-/// The feature loop's lock sits beside the database, next to the other loops'.
-pub(crate) fn feature_lock_path(db_path: &Path) -> PathBuf {
-    db_path.with_file_name("feature.lock")
-}
-
 /// One feature pass over every product against the real Linear, Docker sandboxes and clock, written to `out` and `err`.
 /// `Mode::DryRun` takes no lock, opens no database and runs no station.
-///
-/// A pass that Claude stopped (the login or the usage limit) ends the run: the products after it are left out.
 ///
 /// `changed` is true when a live pass took a step on a work item.
 pub fn run_feature_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
@@ -44,9 +37,7 @@ pub fn run_feature_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &
         &RealShell { interrupted: sandbox::interrupted },
         err,
         &|a| crate::linear::team_projects::load_resolved(&a.root, &a.config),
-        &mut |_, cfg, err| {
-            feature_pass_once(&cfg, LINEAR_URL, mode, out, err).unwrap_or_else(|message| ProductEnd { outcome: LoopOutcome::Refused(message), stopped: false })
-        },
+        &mut |_, cfg, err| feature_pass_once(&cfg, LINEAR_URL, mode, out, err).unwrap_or_else(LoopOutcome::Refused),
     )
 }
 
@@ -101,7 +92,7 @@ fn render_report(report: &FeatureReport, dry_run: bool) -> (String, bool) {
 }
 
 /// One pass for one product's configuration. `Err` is a refusal.
-fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> Result<ProductEnd, String> {
+fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> Result<LoopOutcome, String> {
     let dry_run = mode == Mode::DryRun;
     feature_refusal(cfg)?;
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
@@ -112,9 +103,9 @@ fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn W
     // A dry run opens no database and takes no lock: it leaves nothing behind.
     let (mut _lock, mut store) = (None, None);
     if !dry_run {
-        match crate::begin_live_pass_with(&feature_lock_path(&cfg.db_path), &cfg.db_path, out)? {
+        match crate::begin_live_pass_with(&crate::daemon::start::loop_lock_path(LoopKind::Feature, &cfg.db_path, cfg.unit()), &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
-            None => return Ok(ProductEnd { outcome: LoopOutcome::LockBusy, stopped: false }),
+            None => return Ok(LoopOutcome::LockBusy),
         }
     }
     // Only a live pass makes sandboxes: a dry run needs no `[sandbox]` and touches no container.
@@ -127,7 +118,16 @@ fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn W
         // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
         sandbox::install_signal_handlers();
         station_host::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
-        claude = Some(ClaudeFeatureStations { repo: &cfg.repo, factory_dir: &cfg.factory_dir, runner, sandbox: docker, store, now: &now, secrets: &secrets });
+        claude = Some(ClaudeFeatureStations {
+            repo: &cfg.repo,
+            factory_dir: &cfg.factory_dir,
+            agents_dir: cfg.agents_dir.as_deref(),
+            runner,
+            sandbox: docker,
+            store,
+            now: &now,
+            secrets: &secrets,
+        });
     }
 
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
@@ -156,9 +156,9 @@ fn feature_pass_once(cfg: &Config, linear_url: &str, mode: Mode, out: &mut dyn W
 }
 
 /// How a pass ended. Only a live one that took a step changed something.
-fn product_end(report: &FeatureReport, dry_run: bool, ok: bool) -> ProductEnd {
+fn product_end(report: &FeatureReport, dry_run: bool, ok: bool) -> LoopOutcome {
     let changed = !dry_run && !report.lines.is_empty();
-    ProductEnd { outcome: if ok { LoopOutcome::Ok { changed } } else { LoopOutcome::Errors { changed } }, stopped: report.stop.is_some() }
+    if ok { LoopOutcome::Ok { changed } } else { LoopOutcome::Errors { changed } }
 }
 
 /// A configuration with a feature loop, for the tests of what starts it.
@@ -186,11 +186,11 @@ pub(crate) mod testkit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared::shell::Recorder;
     use crate::shared::testutil::serve;
     use kiln_core::task::Stop;
     use kiln_core::tracker::{OwnIdentity, WorkItemCreator};
     use serde_json::{Value, json};
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
 
     /// A configuration with the loop on, whose token and database are in `dir`.
@@ -250,7 +250,7 @@ mod tests {
     fn run(cfg: &Config, url: &str, mode: Mode) -> (Result<LoopOutcome, String>, String) {
         let mut out = Vec::new();
         let ended = feature_pass_once(cfg, url, mode, &mut out, &mut Vec::new());
-        (ended.map(|end| end.outcome), String::from_utf8(out).unwrap())
+        (ended, String::from_utf8(out).unwrap())
     }
 
     #[test]
@@ -297,8 +297,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = cfg(dir.path(), true);
         let (url, asked) = linear();
-        assert_eq!(feature_lock_path(&cfg.db_path), dir.path().join("state/feature.lock"));
-        let held = crate::begin_live_pass_with(&feature_lock_path(&cfg.db_path), &cfg.db_path, &mut Vec::new()).unwrap().unwrap();
+        let lock = crate::daemon::start::loop_lock_path(LoopKind::Feature, &cfg.db_path, cfg.unit());
+        let held = crate::begin_live_pass_with(&lock, &cfg.db_path, &mut Vec::new()).unwrap().unwrap();
         let (ended, out) = run(&cfg, &url, Mode::Live);
         assert_eq!(ended, Ok(LoopOutcome::LockBusy));
         assert!(out.contains("another pass is running"), "{out}");
@@ -336,37 +336,16 @@ mod tests {
     fn only_a_live_pass_that_took_a_step_changed_something() {
         let idle = FeatureReport::default();
         let stepped = FeatureReport { lines: vec!["CLM-1: a step".into()], ..Default::default() };
-        assert_eq!(product_end(&stepped, false, true).outcome, LoopOutcome::Ok { changed: true });
-        assert_eq!(product_end(&stepped, false, false).outcome, LoopOutcome::Errors { changed: true });
-        assert_eq!(product_end(&stepped, true, true).outcome, LoopOutcome::Ok { changed: false });
-        assert_eq!(product_end(&idle, false, true).outcome, LoopOutcome::Ok { changed: false });
+        assert_eq!(product_end(&stepped, false, true), LoopOutcome::Ok { changed: true });
+        assert_eq!(product_end(&stepped, false, false), LoopOutcome::Errors { changed: true });
+        assert_eq!(product_end(&stepped, true, true), LoopOutcome::Ok { changed: false });
+        assert_eq!(product_end(&idle, false, true), LoopOutcome::Ok { changed: false });
     }
 
     #[test]
     fn a_reminder_is_no_step_and_changes_nothing() {
         let reminded = FeatureReport { notes: vec!["notify: reminded CLM-1 (Spec review)".into()], ..Default::default() };
-        assert_eq!(product_end(&reminded, false, true).outcome, LoopOutcome::Ok { changed: false });
-    }
-
-    #[test]
-    fn a_claude_stop_leaves_out_the_products_after_it_and_an_error_does_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("kiln.toml");
-        let product = |name: &str| format!("[[products]]\nname = \"{name}\"\nteam = \"{name}\"\n[[products.repos]]\nrepo = \"o/{name}\"\n");
-        std::fs::write(&config, format!("[workspace]\ndir = \"{}\"\n{}{}", dir.path().join("ws").display(), product("a"), product("b"))).unwrap();
-        let args = LoopArgs { config, root: dir.path().join("root") };
-        let stopped = FeatureReport { stop: Some(Stop { phrase: "Claude login failed", detail: "expired".into() }), ..Default::default() };
-        let failed = FeatureReport { errors: vec!["CLM-3: down".into()], ..Default::default() };
-        for (report, products) in [(stopped, 1), (failed, 2)] {
-            let shell = Recorder::new(vec![Recorder::ok(""), Recorder::ok("")]);
-            let mut ran = 0;
-            let load = |_: &LoopArgs| Ok(crate::shared::testutil::config(vec![]));
-            ideate_each_product(&args, &shell, &mut Vec::new(), &load, &mut |_, _, _| {
-                ran += 1;
-                product_end(&report, false, false)
-            });
-            assert_eq!(ran, products, "{report:?}");
-        }
+        assert_eq!(product_end(&reminded, false, true), LoopOutcome::Ok { changed: false });
     }
 
     #[test]

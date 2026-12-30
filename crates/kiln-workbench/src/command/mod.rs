@@ -93,7 +93,7 @@ mod tests {
 
     /// The webhook listener is a separate program of phase 3 that does not exist here yet, so there is no
     /// port to compare with. What is checked: this program has no key that could make it listen for webhooks or
-    /// share a port, the shipped example uses one fixed port for the API only, and `docs/coordinator.md` says the API
+    /// share a port, the shipped example uses one fixed port for the API only, and `docs/guide/workbench.md` says the API
     /// stays on a port other than the webhook listener's.
     #[test]
     fn the_api_has_its_own_port_and_no_key_offers_a_webhook_port() {
@@ -104,17 +104,17 @@ mod tests {
         }
         let example = Config::parse(include_str!("../../../../deploy/kiln.example.toml")).unwrap();
         assert_eq!(example.port, 8788);
-        // The folder build-workbench.sh writes, which `docs/coordinator.md` names too.
+        // The folder build-workbench.sh writes, which `docs/guide/workbench.md` names too.
         assert!(example.static_dir.ends_with("crates/kiln-workbench/dist"), "{:?}", example.static_dir);
         assert!(include_str!("../../../../scripts/build-workbench.sh").contains("crates/kiln-workbench"));
-        let readme = include_str!("../../../../docs/coordinator.md");
-        assert!(readme.contains("other than the webhook listener's"), "docs/coordinator.md no longer says the API port differs from the webhook listener's");
-        assert!(readme.contains("There is no bind option"), "docs/coordinator.md no longer says there is no bind option");
+        let guide = include_str!("../../../../docs/guide/workbench.md");
+        assert!(guide.contains("other than the webhook listener's"), "docs/guide/workbench.md no longer says the API port differs from the webhook listener's");
+        assert!(guide.contains("There is no bind option"), "docs/guide/workbench.md no longer says there is no bind option");
     }
 
     #[test]
     fn the_guide_says_how_to_leave_the_old_names() {
-        let guide = include_str!("../../../../docs/coordinator.md");
+        let guide = include_str!("../../../../docs/guide/upgrading.md");
         for said in [
             "launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui",
             "kiln-workbench.toml",
@@ -122,9 +122,9 @@ mod tests {
             "deploy/kiln.workbench.plist.example",
             "rm -rf crates/kiln-gui crates/kiln-gui-server crates/kiln-gui-bin",
             "started it by hand",
-            "#### Upgrading from `kiln-workbench.toml`",
+            "## Upgrading from `kiln-workbench.toml`",
         ] {
-            assert!(guide.contains(said), "docs/coordinator.md does not say {said}");
+            assert!(guide.contains(said), "docs/guide/upgrading.md does not say {said}");
         }
         let plist = include_str!("../../../../deploy/kiln.workbench.plist.example");
         assert!(plist.contains("<string>app.cityloom.kiln.workbench</string>"), "{plist}");

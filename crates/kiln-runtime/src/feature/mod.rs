@@ -86,6 +86,8 @@ pub struct ClaudeFeatureStations<'a> {
     pub repo: &'a str,
     /// Where `agents/<station>.md` is.
     pub factory_dir: &'a Path,
+    /// The shared prompts, read when the factory folder has no file of its own.
+    pub agents_dir: Option<&'a Path>,
     pub runner: &'a RunnerConfig,
     pub sandbox: &'a dyn Sandbox,
     pub store: &'a Store,
@@ -98,10 +100,9 @@ impl ClaudeFeatureStations<'_> {
     /// Runs `station` once in `mode` and reads its answer with `parse`. A signed-out Claude or a spent limit stops the pass; a
     /// reply that fails its check is `Bad`.
     fn run<A>(&self, item: &str, station: Station, mode: &str, block: &str, schema: &str, parse: fn(&str) -> Result<A, String>) -> Reply<A> {
-        let path = self.factory_dir.join("agents").join(format!("{}.md", agent_name(station)));
-        let agent_file = match std::fs::read_to_string(&path) {
+        let agent_file = match crate::config::prompts::read_prompt(self.factory_dir, self.agents_dir, agent_name(station)) {
             Ok(text) => text,
-            Err(e) => return Reply::Failed(format!("{} cannot be read: {e}", path.display())),
+            Err(why) => return Reply::Failed(why),
         };
         let key = IssueKey { repo: self.repo.to_string(), identifier: item.to_string() };
         let issue_block = format!("Mode: {mode}\n\n{block}");
@@ -198,7 +199,7 @@ mod tests {
     use super::*;
     use crate::sandbox::ExecUser;
     use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
-    use crate::shared::testutil::committed_factory;
+    use crate::shared::testutil::{committed_agents, committed_factory};
     use kiln_core::provider::Station;
     use kiln_core::record::Verdict;
     use kiln_core::station::Reply;
@@ -207,13 +208,19 @@ mod tests {
     const REVIEW: &str = r#"{"verdict":"findings","findings":["No goal."]}"#;
     const BREAKDOWN: &str = r#"{"tasks":[{"title":"T","description":"D","acceptance":"A","independence":"I"}]}"#;
 
+    /// The committed shared prompts, which outlive any one station set.
+    fn shared_agents() -> &'static std::path::Path {
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(committed_agents)
+    }
+
     fn stations<'a>(
         fake: &'a Fake,
         store: &'a crate::store::Store,
         runner: &'a crate::config::RunnerConfig,
         factory: &'a std::path::Path,
     ) -> ClaudeFeatureStations<'a> {
-        ClaudeFeatureStations { repo: "o/r", factory_dir: factory, runner, sandbox: fake, store, now: &|| 1, secrets: &[] }
+        ClaudeFeatureStations { repo: "o/r", factory_dir: factory, agents_dir: Some(shared_agents()), runner, sandbox: fake, store, now: &|| 1, secrets: &[] }
     }
 
     /// The claude call's argv, and the attempt row's station, of one run of a station.
@@ -276,7 +283,7 @@ mod tests {
         };
         // The committed prompt without its front matter, which the runner does not pass on.
         let body_of = |name: &str| {
-            let text = std::fs::read_to_string(committed_factory().join("agents").join(format!("{name}.md"))).unwrap();
+            let text = std::fs::read_to_string(committed_agents().join(format!("{name}.md"))).unwrap();
             text.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap().1.trim().to_string()
         };
         for (mode, name) in [(FeatureMode::Ask, "ask"), (FeatureMode::Prd, "prd"), (FeatureMode::Spec, "spec"), (FeatureMode::Revise, "revise")] {
@@ -360,7 +367,8 @@ mod tests {
         let runner = cfg();
         let empty = tempfile::tempdir().unwrap();
         let fake = Fake::answering(done(stream(FEATURE, "[]", false, "ok")));
-        match stations(&fake, &store, &runner, empty.path()).feature("CLM-9", FeatureMode::Ask, "b") {
+        let none = ClaudeFeatureStations { agents_dir: None, ..stations(&fake, &store, &runner, empty.path()) };
+        match none.feature("CLM-9", FeatureMode::Ask, "b") {
             Reply::Failed(why) => assert!(why.contains("feature.md"), "{why}"),
             other => panic!("{other:?}"),
         }
@@ -369,7 +377,7 @@ mod tests {
 
     #[test]
     fn every_feature_station_has_a_committed_prompt() {
-        let agents = committed_factory().join("agents");
+        let agents = committed_agents();
         for (station, name) in [(Station::Feature, "feature"), (Station::FeatureReview, "feature-review"), (Station::Breakdown, "breakdown")] {
             assert_eq!(crate::implement::real::agent_name(station), name);
             let text = std::fs::read_to_string(agents.join(format!("{name}.md"))).unwrap_or_else(|e| panic!("{name}: {e}"));

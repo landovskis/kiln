@@ -87,7 +87,10 @@ fn merge_stop_row(stop: &StopRow) -> AttentionRow {
         key: None,
         title: if stop.repo.is_empty() { "Merging is stopped".into() } else { format!("Merging is stopped in {}", stop.repo) },
         detail: format!("Stopped at {}: {}", stop.step, stop.reason),
-        link: Link { label: r#"Put it right, then close the stop in Kiln's database (docs/coordinator.md, "Clearing a stop")"#.into(), href: String::new() },
+        link: Link {
+            label: r#"Put it right, then close the stop in Kiln's database (docs/guide/loops/merge.md, "Clearing a stop")"#.into(),
+            href: String::new(),
+        },
     }
 }
 
@@ -257,7 +260,7 @@ mod tests {
         );
         assert_eq!(
             (check[0].link.label.as_str(), check[0].link.href.as_str()),
-            (r#"Put it right, then close the stop in Kiln's database (docs/coordinator.md, "Clearing a stop")"#, "")
+            (r#"Put it right, then close the stop in Kiln's database (docs/guide/loops/merge.md, "Clearing a stop")"#, "")
         );
         db.execute("UPDATE merge_stops SET cleared_at = 20", []).unwrap();
         assert_eq!(body(&app(&dir)).check, vec![]);

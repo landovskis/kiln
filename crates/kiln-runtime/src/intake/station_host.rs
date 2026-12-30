@@ -8,7 +8,8 @@ use kiln_core::provider::Outcome;
 use kiln_core::sandbox::StaleInfra;
 use serde_json::Value;
 
-use crate::config::RunnerConfig;
+use crate::config::prompts::read_prompt;
+use crate::config::{Config, RunnerConfig};
 use crate::implement::cmd::report_infra_sweep;
 use crate::sandbox::infra::KEY_REFUSED;
 use crate::sandbox::runner::{StationRun, remove_stale, sweep_age_secs};
@@ -18,8 +19,8 @@ use crate::sandbox::{CommandRunner, Sandbox};
 use crate::shadow::status::utc_time;
 use crate::shared::source::IssueText;
 
-/// The station prompt file, under `factory_dir`.
-const AGENT_FILE: &str = "agents/triage.md";
+/// The station prompt's name.
+const AGENT_NAME: &str = "triage";
 /// The texts `agents/triage.md` says the station receives.
 const FLOW_FILE: &str = ".github/issue-flow.json";
 
@@ -30,9 +31,8 @@ pub(crate) struct Texts {
     pub(crate) evidence: String,
 }
 
-pub(crate) fn read_texts(factory_dir: &Path, root: &Path) -> Result<Texts, String> {
-    let agent_path = factory_dir.join(AGENT_FILE);
-    let agent_file = std::fs::read_to_string(&agent_path).map_err(|e| format!("{} cannot be read: {e}", agent_path.display()))?;
+pub(crate) fn read_texts(cfg: &Config, root: &Path) -> Result<Texts, String> {
+    let agent_file = read_prompt(&cfg.factory_dir, cfg.agents_dir.as_deref(), AGENT_NAME)?;
     let flow_path = root.join(FLOW_FILE);
     let flow: Value = serde_json::from_str(&std::fs::read_to_string(&flow_path).map_err(|e| format!("{} cannot be read: {e}", flow_path.display()))?)
         .map_err(|e| format!("{} is not valid JSON: {e}", flow_path.display()))?;
@@ -84,7 +84,7 @@ pub(crate) fn prepare_host(
     err: &mut dyn Write,
 ) -> Result<(), String> {
     let tip = source_repo::refresh(&runner.source_repo, &runner.source_remote, git).map_err(|e| format!("the source clone could not be refreshed: {e}"))?;
-    let _ = writeln!(err, "source clone at {tip}");
+    let _ = writeln!(err, "source clone {} at {tip}", runner.source_repo.display());
     let problems = selfcheck(sandbox, runner, now());
     if !stations_enabled(&problems) {
         return Err(format!("the sandbox self-check failed, so no station was run: {}", problems.join("; ")));
@@ -261,14 +261,24 @@ mod tests {
         let f = fixture();
         std::fs::create_dir_all(f.dir.path().join(".claude/agents")).unwrap();
         std::fs::write(f.dir.path().join(".claude/agents/triage.md"), "the branch's own prompt").unwrap();
-        let texts = read_texts(&f.cfg.factory_dir, f.dir.path()).unwrap();
+        let texts = read_texts(&f.cfg, f.dir.path()).unwrap();
         assert!(texts.agent_file.contains("Judge the issue."), "{}", texts.agent_file);
         assert_eq!(texts.run, "RUN-TEXT");
     }
 
     #[test]
+    fn the_triage_prompt_is_the_shared_one_when_the_factory_folder_has_none() {
+        let mut f = fixture();
+        let shared = f.dir.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::rename(f.cfg.factory_dir.join("agents/triage.md"), shared.join("triage.md")).unwrap();
+        f.cfg.agents_dir = Some(shared);
+        assert!(read_texts(&f.cfg, f.dir.path()).unwrap().agent_file.contains("Judge the issue."));
+    }
+
+    #[test]
     fn the_committed_triage_prompt_names_nothing_that_was_removed() {
-        let text = std::fs::read_to_string(crate::shared::testutil::committed_factory().join("agents/triage.md")).unwrap();
+        let text = std::fs::read_to_string(crate::shared::testutil::committed_agents().join("triage.md")).unwrap();
         for gone in [".claude/factory", "gate.py"] {
             assert!(!text.contains(gone), "{gone}");
         }
@@ -299,6 +309,9 @@ mod tests {
         let f = fixture();
         let (result, err) = prepare(&f, &FakeSandbox::always("feasible"), &FakeGit { status: 0 });
         assert_eq!(result, Ok(()), "{err}");
+        // The log says which clone was brought to which commit: each repository of a workspace has its own.
+        let clone = f.cfg.runner().expect("runner").source_repo.display().to_string();
+        assert!(err.contains(&format!("source clone {clone} at {SHA}\n")), "{err}");
         let swept = err.find("stale networks removed: kiln-net-wi-9-0123456789").expect(&err);
         assert!(err.find("stale sandboxes:").is_some_and(|at| at < swept), "{err}");
     }
@@ -324,7 +337,7 @@ mod tests {
 
     /// One station run on `issue`, as the intake's triage makes it.
     fn triage(f: &Fixture, sandbox: &FakeSandbox, issue: &IssueText) -> Result<Value, String> {
-        let texts = read_texts(&f.cfg.factory_dir, f.dir.path()).unwrap();
+        let texts = read_texts(&f.cfg, f.dir.path()).unwrap();
         let key = IssueKey { repo: f.cfg.repo.clone(), identifier: issue.identifier.clone() };
         let block = issue_block_all(issue);
         let secrets = vec!["lin_api_SECRET".to_string()];

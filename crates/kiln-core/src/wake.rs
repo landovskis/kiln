@@ -53,18 +53,19 @@ pub enum Reason {
     Manual,
 }
 
-/// A request to run a loop: the whole loop (`issue` None), for one project or
+/// A request to run a loop of one product: the whole loop (`issue` None), for one project or
 /// for every project (`project` None).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wake {
     pub kind: LoopKind,
     pub project: Option<String>,
     pub issue: Option<String>,
+    pub product: String,
     pub reason: Reason,
 }
 
 impl Wake {
-    /// Global kinds drop their project and issue.
+    /// Global kinds drop their project and issue, never their product.
     pub fn normalised(mut self) -> Wake {
         if self.kind.is_global() {
             self.project = None;
@@ -74,13 +75,13 @@ impl Wake {
     }
 
     fn same_key(&self, other: &Wake) -> bool {
-        self.kind == other.kind && self.project == other.project && self.issue == other.issue
+        self.kind == other.kind && self.product == other.product && self.project == other.project && self.issue == other.issue
     }
 
-    /// Whether this whole-loop wake makes `other` redundant: same kind, this
+    /// Whether this whole-loop wake makes `other` redundant: same kind and product, this
     /// one names no issue, and its project is `None` or `other`'s.
     fn covers(&self, other: &Wake) -> bool {
-        self.kind == other.kind && self.issue.is_none() && (self.project.is_none() || self.project == other.project)
+        self.kind == other.kind && self.product == other.product && self.issue.is_none() && (self.project.is_none() || self.project == other.project)
     }
 }
 
@@ -135,9 +136,14 @@ pub fn merge_into(queue: &[Pending], new: Wake, now: i64, w: Window) -> (Vec<Pen
     (out, if absorbed { Merge::Absorbed } else { Merge::Added(row) })
 }
 
-/// The index of the oldest-queued row of `kind` that is due at `now`.
-pub fn next_due(queue: &[Pending], kind: LoopKind, now: i64) -> Option<usize> {
-    queue.iter().enumerate().filter(|(_, p)| p.wake.kind == kind && p.not_before <= now).min_by_key(|(_, p)| p.queued_at).map(|(i, _)| i)
+/// The index of the oldest-queued row of `kind` and `product` that is due at `now`.
+pub fn next_due(queue: &[Pending], kind: LoopKind, product: &str, now: i64) -> Option<usize> {
+    queue
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.wake.kind == kind && p.wake.product == product && p.not_before <= now)
+        .min_by_key(|(_, p)| p.queued_at)
+        .map(|(i, _)| i)
 }
 
 /// How long a loop stays off after `streak` panics or timeouts in a row: 0 for none, then 60 s doubling to 600 s.
@@ -264,7 +270,12 @@ mod tests {
     const W: Window = Window { delay: 3, cap: 30 };
 
     fn wake(kind: LoopKind, project: Option<&str>, issue: Option<&str>) -> Wake {
-        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason: Reason::Linear }
+        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), product: "web".to_string(), reason: Reason::Linear }
+    }
+
+    fn in_product(product: &str, mut w: Wake) -> Wake {
+        w.product = product.to_string();
+        w
     }
 
     fn feed(queue: Vec<Pending>, w: Wake, now: i64) -> (Vec<Pending>, Merge) {
@@ -383,10 +394,55 @@ mod tests {
             row(LoopKind::Intake, "c", 20, 30),
             row(LoopKind::Intake, "d", 10, 30),
         ];
-        assert_eq!(next_due(&q, LoopKind::Intake, 29), None);
-        assert_eq!(next_due(&q, LoopKind::Intake, 30), Some(3));
-        assert_eq!(next_due(&q, LoopKind::Implement, 30), Some(1));
-        assert_eq!(next_due(&q, LoopKind::Merge, 30), None);
+        assert_eq!(next_due(&q, LoopKind::Intake, "web", 29), None);
+        assert_eq!(next_due(&q, LoopKind::Intake, "web", 30), Some(3));
+        assert_eq!(next_due(&q, LoopKind::Implement, "web", 30), Some(1));
+        assert_eq!(next_due(&q, LoopKind::Merge, "web", 30), None);
+    }
+
+    #[test]
+    fn rows_of_different_products_never_merge() {
+        let (q, _) = feed(vec![], in_product("web", wake(LoopKind::Intake, Some("p"), Some("CLM-1"))), 10);
+        let (q, m) = feed(q, in_product("api", wake(LoopKind::Intake, Some("p"), Some("CLM-1"))), 11);
+        assert!(matches!(m, Merge::Added(_)));
+        assert_eq!(q.len(), 2);
+        let (q, m) = feed(q, in_product("web", wake(LoopKind::Intake, Some("p"), Some("CLM-1"))), 12);
+        assert!(matches!(m, Merge::Updated(_)));
+        assert_eq!(q.len(), 2);
+    }
+
+    #[test]
+    fn a_whole_loop_wake_covers_only_its_own_products_rows() {
+        let (q, _) = feed(vec![], in_product("web", wake(LoopKind::Implement, Some("p"), Some("CLM-1"))), 10);
+        let (q, _) = feed(q, in_product("api", wake(LoopKind::Implement, Some("p"), Some("CLM-2"))), 10);
+        let (q, m) = feed(q, in_product("web", wake(LoopKind::Implement, None, None)), 11);
+        assert_eq!(m, Merge::Absorbed);
+        assert_eq!(q.len(), 2);
+        assert!(q.iter().any(|p| p.wake.product == "api" && p.wake.issue.as_deref() == Some("CLM-2")));
+        let (q, m) = feed(q, in_product("api", wake(LoopKind::Implement, Some("p"), Some("CLM-3"))), 12);
+        assert!(matches!(m, Merge::Added(_)));
+        assert_eq!(q.len(), 3);
+        let (_, m) = feed(q, in_product("web", wake(LoopKind::Implement, Some("p"), Some("CLM-4"))), 13);
+        assert_eq!(m, Merge::Dropped);
+    }
+
+    #[test]
+    fn next_due_takes_only_the_asked_products_rows() {
+        let row = |product, queued_at| Pending { wake: in_product(product, wake(LoopKind::Intake, Some("p"), None)), queued_at, not_before: 0 };
+        let q = vec![row("api", 1), row("web", 5)];
+        assert_eq!(next_due(&q, LoopKind::Intake, "web", 10), Some(1));
+        assert_eq!(next_due(&q, LoopKind::Intake, "api", 10), Some(0));
+        assert_eq!(next_due(&q, LoopKind::Intake, "other", 10), None);
+    }
+
+    #[test]
+    fn global_kinds_drop_project_and_issue_but_keep_the_product() {
+        let w = in_product("api", wake(LoopKind::Merge, Some("p"), Some("CLM-1"))).normalised();
+        assert_eq!((w.project, w.issue, w.product.as_str()), (None, None, "api"));
+        let (q, _) = feed(vec![], in_product("web", wake(LoopKind::Deploy, Some("p"), None)), 10);
+        let (q, m) = feed(q, in_product("api", wake(LoopKind::Deploy, Some("p"), None)), 11);
+        assert!(matches!(m, Merge::Added(_)));
+        assert_eq!(q.len(), 2);
     }
 
     #[test]

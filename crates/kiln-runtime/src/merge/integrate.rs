@@ -15,8 +15,8 @@ use crate::merge::ci::{
 use crate::merge::gates::{Level, LevelOutcome};
 use crate::merge::plan::{ApprovedPr, Dispatch, FailedDeploys, PostsubmitRun, parse_batch_body, red_main_is_its_own_fix};
 use kiln_core::approval::{Approval, Wait, approval, changes_requested};
-use kiln_core::claude::redact;
 use kiln_core::code_host::CheckLine;
+use kiln_core::redact::redact;
 
 use crate::merge::batch_cmd::{BatchPy, BumpOutcome, MergeOutcome, STDERR_MARK, level_word, refusal_is_whole_checkout};
 use crate::shared::shell::{Cmd, CmdOut, Shell};

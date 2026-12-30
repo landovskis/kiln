@@ -10,6 +10,7 @@ use kiln_core::task::Stop;
 use std::cell::RefCell;
 use std::path::Path;
 
+use crate::config::prompts::read_prompt;
 use crate::intake::intake_text::{self, TESTS_FLOW_OFF, handed_back, parse_feasible, triage_feasible};
 use crate::intake::plan_approval;
 use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
@@ -17,11 +18,11 @@ use crate::intake::plan_repo::{plan_repo, plan_repo_for};
 use crate::intake::queue_rules::QueueConfig;
 use crate::intake::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
 use crate::sandbox::runner::budget_hand_back;
-use kiln_core::claude::redact;
 use kiln_core::facts::{IssueFacts, IssueKey};
 use kiln_core::place::{Place, place};
 use kiln_core::provider::{Outcome, Station};
 use kiln_core::record::{Record, RecordKind, parse_record};
+use kiln_core::redact::redact;
 use kiln_core::tracker::{Candidate, WorkItemHistory};
 use kiln_core::trust::Trust;
 use serde_json::Value;
@@ -1092,7 +1093,7 @@ impl ClaudeStations<'_> {
 
 impl Stations for ClaudeStations<'_> {
     fn triage(&self, issue: &IssueText) -> Reply<Option<TriageResult>> {
-        let texts = match read_texts(&self.cfg.factory_dir, self.root) {
+        let texts = match read_texts(self.cfg, self.root) {
             Ok(texts) => texts,
             Err(e) => return Reply::Failed(e),
         };
@@ -1101,10 +1102,9 @@ impl Stations for ClaudeStations<'_> {
     }
 
     fn plan(&self, issue: &IssueText, triage_texts: &TriageTexts, flow: Flow, returned_with: Option<&str>) -> Reply<String> {
-        let path = self.cfg.factory_dir.join(PLANNER_FILE);
-        let agent_file = match std::fs::read_to_string(&path) {
+        let agent_file = match read_prompt(&self.cfg.factory_dir, self.cfg.agents_dir.as_deref(), PLANNER_NAME) {
             Ok(text) => text,
-            Err(e) => return Reply::Failed(format!("{} cannot be read: {e}", path.display())),
+            Err(why) => return Reply::Failed(why),
         };
         let block = planner_block(issue, triage_texts, flow, &self.cfg.product_repos());
         let instructions = planner_instructions(&agent_file, flow, returned_with);
@@ -1117,8 +1117,8 @@ impl Stations for ClaudeStations<'_> {
     }
 }
 
-/// The planner's prompt file, under `factory_dir`.
-const PLANNER_FILE: &str = "agents/planner.md";
+/// The planner's prompt name.
+const PLANNER_NAME: &str = "planner";
 
 #[cfg(test)]
 mod tests {
@@ -1843,7 +1843,7 @@ mod tests {
     fn product_config(repos: &[&str]) -> Config {
         use crate::config::{ProductConfig, ProductRepo};
         let mut cfg = config(vec![]);
-        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect();
+        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None, sonar_project_key: None, sonar_pull_requests: None }).collect();
         cfg.products = vec![ProductConfig { name: "P".into(), team: "T".into(), paused_projects: vec![], repos }];
         cfg
     }
@@ -3225,7 +3225,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let factory = dir.path().join("factory");
         std::fs::create_dir_all(factory.join("agents")).unwrap();
-        std::fs::write(factory.join(PLANNER_FILE), "---\nname: planner\n---\nPlan it.\n").unwrap();
+        std::fs::write(factory.join("agents/planner.md"), "---\nname: planner\n---\nPlan it.\n").unwrap();
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         let mut cfg = config(vec![]);
         cfg.factory_dir = factory;
@@ -3266,6 +3266,14 @@ mod tests {
         assert_eq!(multi.plan(&i, &texts(), Flow::Code, None), Reply::Done(CODE.to_string()));
         assert!(multi_sandbox.prompts.borrow()[0].contains("Flow: code\nRepos: o/r, o/site\n"), "{:?}", multi_sandbox.prompts.borrow());
         assert!(!sandbox.prompts.borrow()[0].contains("Repos:"));
+        // A factory folder with no planner prompt of its own has the shared one.
+        let mut shared_cfg = config(vec![]);
+        shared_cfg.factory_dir = dir.path().join("no-prompts");
+        shared_cfg.agents_dir = Some(cfg.factory_dir.join("agents"));
+        let shared_sandbox = PlannerSandbox { answer: CODE.to_string(), raw: None, prompts: RefCell::default() };
+        let shared = ClaudeStations { cfg: &shared_cfg, runner: &runner, root: dir.path(), sandbox: &shared_sandbox, store: &store, now: &now, secrets: &[] };
+        assert_eq!(shared.plan(&i, &texts(), Flow::Code, None), Reply::Done(CODE.to_string()));
+        assert!(shared_sandbox.prompts.borrow()[0].contains("Plan it."), "{:?}", shared_sandbox.prompts.borrow());
         // A signed-out Claude stops the pass: the run says so, it is not an ordinary failure.
         let signed_out = PlannerSandbox {
             answer: String::new(),

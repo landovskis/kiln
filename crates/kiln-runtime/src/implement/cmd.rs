@@ -51,13 +51,14 @@ use crate::merge::real::RealPreparer;
 use crate::merge::sonar::SonarReads;
 use crate::merge::station::PrepOutcome;
 use crate::sandbox::{Process, Sandbox};
+use crate::shadow::status;
 use crate::shared::bgstep::RealSpawner;
 use crate::shared::shell::{Cmd, Shell};
 use crate::shared::source::{SecretString, SourceError};
 use crate::store::{ImplementPass, Store};
-use crate::{shadow::status, shared::lock};
 use kiln_core::faults::{FaultsCheck, FaultsOutcome};
 use kiln_core::sandbox::{StaleInfra, Swept};
+use kiln_core::wake::LoopKind;
 
 /// Why a command may not run, or `Ok`. A live pass needs `[implement] enabled = true`, `[implement.sonar]` (the merge
 /// station reads Sonar for the head: without it a PR could be ready on CI alone), `[implement.gate_sandbox]` and
@@ -321,7 +322,9 @@ pub fn run_end<R: GhRunner>(
     }
 
     // The lock first, then the database: a pass that finds the lock held creates and migrates nothing.
-    let Some((_lock, store)) = crate::begin_live_pass_with(&lock::implement_lock_path(&cfg.db_path), &cfg.db_path, out)? else {
+    let Some((_lock, store)) =
+        crate::begin_live_pass_with(&crate::daemon::start::loop_lock_path(LoopKind::Implement, &cfg.db_path, cfg.unit()), &cfg.db_path, out)?
+    else {
         return Ok(ImplementEnd::LockBusy);
     };
     crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
@@ -1177,7 +1180,7 @@ mod tests {
         assert!(out.contains("CLM-7: would"), "{out}");
         // Nothing was created: no database, no lock, no folder, and no file named for an in-memory database.
         assert_eq!(f.listing(), before);
-        assert!(!f.cfg.db_path.exists() && !f.cfg.db_path.with_file_name("implement.lock").exists());
+        assert!(!f.cfg.db_path.exists() && !crate::daemon::start::loop_lock_path(LoopKind::Implement, &f.cfg.db_path, f.cfg.unit()).exists());
         assert!(!Path::new(":memory:").exists());
         // Only reads, and no handler, host check or live assembly.
         let calls = probe.shell.calls.borrow();
@@ -1195,7 +1198,7 @@ mod tests {
         let f = Fixture::new();
         f.with_key();
         std::fs::create_dir_all(f.cfg.db_path.parent().unwrap()).unwrap();
-        let held = lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().unwrap();
+        let held = crate::shared::lock::try_lock(&crate::daemon::start::loop_lock_path(LoopKind::Implement, &f.cfg.db_path, f.cfg.unit())).unwrap().unwrap();
         let before = f.listing();
         let probe = Probe::new(vec![]);
         let (result, out, _) = run(&f, &probe, "http://127.0.0.1:1/graphql", &opts(false));
@@ -1313,7 +1316,7 @@ mod tests {
         let row = Store::open(&f.cfg.db_path).unwrap().last_implement_pass().unwrap().unwrap();
         assert_eq!((row.advanced, row.handed_back, row.stopped_on), (2, 1, None));
         // The lock was let go with the pass.
-        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
+        assert!(crate::shared::lock::try_lock(&crate::daemon::start::loop_lock_path(LoopKind::Implement, &f.cfg.db_path, f.cfg.unit())).unwrap().is_some());
     }
 
     // -------------------------------------------------------------------------------------------- report, row, exit codes
@@ -1389,14 +1392,14 @@ mod tests {
         let finished = run(&f, &probe, &linear("u-1"), &opts(false)).0;
         assert_eq!(crate::exit_code(&finished, false), 0);
 
-        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
+        assert!(crate::shared::lock::try_lock(&crate::daemon::start::loop_lock_path(LoopKind::Implement, &f.cfg.db_path, f.cfg.unit())).unwrap().is_some());
         let probe = Probe::new(live_script(&f));
         *probe.report.borrow_mut() = ImplementReport { errors: vec!["CLM-7: the push failed".into()], ..Default::default() };
         let errors = run(&f, &probe, &linear("u-1"), &opts(false)).0;
         assert_eq!(errors, Ok(false));
         assert_eq!(crate::exit_code(&errors, false), 1);
 
-        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
+        assert!(crate::shared::lock::try_lock(&crate::daemon::start::loop_lock_path(LoopKind::Implement, &f.cfg.db_path, f.cfg.unit())).unwrap().is_some());
         let probe = Probe::new(live_script(&f));
         *probe.report.borrow_mut() =
             ImplementReport { stopped: Some("Claude limit reached".into()), errors: vec!["CLM-7: limit".into()], ..Default::default() };
@@ -1408,7 +1411,7 @@ mod tests {
         assert_eq!(crate::exit_code(&run(&refused, &probe, &linear("u-1"), &opts(false)).0, false), 2);
 
         // An interrupt ends the pass between two issues; whatever the pass answered, the exit is 130, and the row says so.
-        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
+        assert!(crate::shared::lock::try_lock(&crate::daemon::start::loop_lock_path(LoopKind::Implement, &f.cfg.db_path, f.cfg.unit())).unwrap().is_some());
         let probe = Probe::new(live_script(&f));
         probe.stop.set(true);
         let interrupted = run(&f, &probe, &linear("u-1"), &opts(false)).0;

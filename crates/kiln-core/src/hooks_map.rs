@@ -5,11 +5,21 @@
 use crate::wake::{LoopKind, Reason, Wake};
 use serde_json::Value;
 
-/// What the daemon is configured to accept.
+/// A Linear project and the product its issues belong to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectUnit {
+    pub project: String,
+    pub product: String,
+}
+
+/// What the daemon is configured to accept. `product` is the one `repo` belongs to; `products` are all of them,
+/// for a Linear delivery that names no project.
 pub struct Expect<'a> {
     pub repo: &'a str,
+    pub product: &'a str,
+    pub products: &'a [String],
     pub tracker_org: &'a str,
-    pub linear_projects: &'a [String],
+    pub linear_projects: &'a [ProjectUnit],
     pub default_branch: &'a str,
 }
 
@@ -47,13 +57,13 @@ fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
     path.iter().try_fold(v, |v, k| v.get(k))?.as_str()
 }
 
-fn wake(kind: LoopKind, project: Option<&str>, issue: Option<&str>, reason: Reason) -> Wake {
-    Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason }.normalised()
+fn wake(kind: LoopKind, project: Option<&str>, issue: Option<&str>, product: &str, reason: Reason) -> Wake {
+    Wake { kind, project: project.map(String::from), issue: issue.map(String::from), product: product.to_string(), reason }.normalised()
 }
 
 /// The implement wakes for pull requests (`prs` holds objects with `head.ref`):
 /// one per distinct issue, or the whole loop when none maps.
-fn implement_wakes<'a>(prs: impl Iterator<Item = &'a Value>) -> Vec<Wake> {
+fn implement_wakes<'a>(prs: impl Iterator<Item = &'a Value>, product: &str) -> Vec<Wake> {
     let mut issues: Vec<String> = Vec::new();
     for issue in prs.filter_map(|pr| str_at(pr, &["head", "ref"]).and_then(branch_issue)) {
         if !issues.contains(&issue) {
@@ -61,9 +71,9 @@ fn implement_wakes<'a>(prs: impl Iterator<Item = &'a Value>) -> Vec<Wake> {
         }
     }
     if issues.is_empty() {
-        return vec![wake(LoopKind::Implement, None, None, Reason::Github)];
+        return vec![wake(LoopKind::Implement, None, None, product, Reason::Github)];
     }
-    issues.iter().map(|i| wake(LoopKind::Implement, None, Some(i), Reason::Github)).collect()
+    issues.iter().map(|i| wake(LoopKind::Implement, None, Some(i), product, Reason::Github)).collect()
 }
 
 /// `event` is the `X-GitHub-Event` value.
@@ -73,11 +83,11 @@ pub fn map_github(event: &str, body: &[u8], e: &Expect) -> Vec<Wake> {
         return vec![];
     }
     let g = Reason::Github;
-    let merge = wake(LoopKind::Merge, None, None, g);
-    let deploy = wake(LoopKind::Deploy, None, None, g);
+    let merge = wake(LoopKind::Merge, None, None, e.product, g);
+    let deploy = wake(LoopKind::Deploy, None, None, e.product, g);
     match event {
         "pull_request" | "pull_request_review" | "pull_request_review_comment" => {
-            let mut out = implement_wakes(v.get("pull_request").into_iter());
+            let mut out = implement_wakes(v.get("pull_request").into_iter(), e.product);
             out.push(merge);
             out
         }
@@ -86,7 +96,7 @@ pub fn map_github(event: &str, body: &[u8], e: &Expect) -> Vec<Wake> {
                 return vec![];
             }
             let prs = v.get(event).and_then(|o| o.get("pull_requests")).and_then(Value::as_array);
-            let mut out = implement_wakes(prs.into_iter().flatten());
+            let mut out = implement_wakes(prs.into_iter().flatten(), e.product);
             out.extend([merge, deploy]);
             out
         }
@@ -95,7 +105,7 @@ pub fn map_github(event: &str, body: &[u8], e: &Expect) -> Vec<Wake> {
             if !on_default {
                 return vec![];
             }
-            vec![merge, deploy, wake(LoopKind::Implement, None, None, g)]
+            vec![merge, deploy, wake(LoopKind::Implement, None, None, e.product, g)]
         }
         _ => vec![],
     }
@@ -114,12 +124,19 @@ pub fn map_linear(body: &[u8], e: &Expect) -> Vec<Wake> {
         return vec![];
     }
     let project = str_at(&v, &["data", "projectId"]).or_else(|| str_at(&v, &["data", "project", "id"]));
-    if project.is_some_and(|p| !e.linear_projects.iter().any(|c| c == p)) {
-        return vec![];
-    }
+    let products: Vec<&str> = match project {
+        Some(p) => match e.linear_projects.iter().find(|u| u.project == p) {
+            Some(u) => vec![u.product.as_str()],
+            None => return vec![],
+        },
+        None => e.products.iter().map(String::as_str).collect(),
+    };
     let issue = str_at(&v, &["data", "issue", "identifier"]).or_else(|| str_at(&v, &["data", "identifier"])).filter(|k| is_key(k));
     let l = Reason::Linear;
-    vec![wake(LoopKind::Intake, project, issue, l), wake(LoopKind::Plan, project, issue, l), wake(LoopKind::Implement, project, issue, l)]
+    products
+        .into_iter()
+        .flat_map(|product| [LoopKind::Intake, LoopKind::Plan, LoopKind::Implement].map(|kind| wake(kind, project, issue, product, l)))
+        .collect()
 }
 
 /// An issue key such as `CLM-12`: ASCII letters, `-`, digits.
@@ -140,26 +157,68 @@ mod tests {
     const L_ISSUE: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/linear_issue_update.json");
     const L_OTHER_ORG: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/linear_other_org.json");
 
-    fn projects() -> Vec<String> {
-        vec!["proj-1".to_string()]
+    fn projects() -> Vec<ProjectUnit> {
+        vec![ProjectUnit { project: "proj-1".to_string(), product: "web".to_string() }]
     }
 
-    fn expect(projects: &[String]) -> Expect<'_> {
-        Expect { repo: "landovskis/cityloom", tracker_org: "org-1", linear_projects: projects, default_branch: "main" }
+    fn products() -> Vec<String> {
+        vec!["web".to_string(), "api".to_string()]
+    }
+
+    fn expect<'a>(projects: &'a [ProjectUnit], products: &'a [String]) -> Expect<'a> {
+        Expect { repo: "landovskis/cityloom", product: "web", products, tracker_org: "org-1", linear_projects: projects, default_branch: "main" }
     }
 
     fn w(kind: LoopKind, project: Option<&str>, issue: Option<&str>, reason: Reason) -> Wake {
-        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason }
+        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), product: "web".to_string(), reason }
     }
 
     fn gh(event: &str, body: &str) -> Vec<Wake> {
-        let p = projects();
-        map_github(event, body.as_bytes(), &expect(&p))
+        let (p, n) = (projects(), products());
+        map_github(event, body.as_bytes(), &expect(&p, &n))
     }
 
     fn lin(body: &str) -> Vec<Wake> {
-        let p = projects();
-        map_linear(body.as_bytes(), &expect(&p))
+        let (p, n) = (projects(), products());
+        map_linear(body.as_bytes(), &expect(&p, &n))
+    }
+
+    #[test]
+    fn a_github_delivery_wakes_the_product_of_its_repository() {
+        let (p, n) = (projects(), products());
+        let e = Expect { product: "api", ..expect(&p, &n) };
+        for (event, body) in [("pull_request", PR), ("check_suite", CHECK), ("push", PUSH_MAIN)] {
+            let got = map_github(event, body.as_bytes(), &e);
+            assert!(!got.is_empty(), "{event}");
+            assert!(got.iter().all(|w| w.product == "api"), "{event}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_linear_delivery_for_a_project_goes_to_its_products_wakes() {
+        let p = vec![ProjectUnit { project: "proj-1".to_string(), product: "api".to_string() }];
+        let n = products();
+        let got = map_linear(L_ISSUE.as_bytes(), &expect(&p, &n));
+        assert_eq!(got.len(), 3);
+        assert!(got.iter().all(|w| w.product == "api" && w.project.as_deref() == Some("proj-1")), "{got:?}");
+    }
+
+    #[test]
+    fn a_linear_delivery_for_an_unknown_project_is_dropped() {
+        let body = L_ISSUE.replace("proj-1", "proj-9");
+        assert_ne!(body, L_ISSUE, "the project id is in the fixture");
+        assert!(lin(&body).is_empty());
+    }
+
+    #[test]
+    fn a_linear_delivery_without_a_project_wakes_every_product() {
+        let body = L_ISSUE.replace("\"projectId\": \"proj-1\",", "");
+        let got = lin(&body);
+        assert_eq!(got.len(), 6);
+        for product in ["web", "api"] {
+            let kinds: Vec<LoopKind> = got.iter().filter(|w| w.product == product).map(|w| w.kind).collect();
+            assert_eq!(kinds, [LoopKind::Intake, LoopKind::Plan, LoopKind::Implement], "{product}");
+        }
     }
 
     #[test]
@@ -246,10 +305,13 @@ mod tests {
     fn linear_without_a_project_queues_for_every_project() {
         let body = L_ISSUE.replace("\"projectId\": \"proj-1\",", "");
         let l = Reason::Linear;
-        assert_eq!(
-            lin(&body),
-            vec![w(LoopKind::Intake, None, Some("CLM-12"), l), w(LoopKind::Plan, None, Some("CLM-12"), l), w(LoopKind::Implement, None, Some("CLM-12"), l)]
-        );
+        let mut want = Vec::new();
+        for product in ["web", "api"] {
+            for kind in [LoopKind::Intake, LoopKind::Plan, LoopKind::Implement] {
+                want.push(Wake { product: product.to_string(), ..w(kind, None, Some("CLM-12"), l) });
+            }
+        }
+        assert_eq!(lin(&body), want);
     }
 
     #[test]
@@ -274,7 +336,9 @@ mod tests {
 
     #[test]
     fn unconfigured_project_wakes_nothing() {
-        assert!(lin(&L_ISSUE.replace("proj-1", "proj-9")).is_empty());
+        let body = L_ISSUE.replace("proj-1", "proj-9");
+        assert_ne!(body, L_ISSUE, "the project id is in the fixture");
+        assert!(lin(&body).is_empty());
     }
 
     #[test]
@@ -291,8 +355,8 @@ mod tests {
             assert!(gh("push", body).is_empty());
             assert!(lin(body).is_empty());
         }
-        let p = projects();
-        assert!(map_github("pull_request", &[0xff, 0xfe], &expect(&p)).is_empty());
+        let (p, n) = (projects(), products());
+        assert!(map_github("pull_request", &[0xff, 0xfe], &expect(&p, &n)).is_empty());
     }
 
     #[test]

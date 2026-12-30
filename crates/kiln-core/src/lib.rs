@@ -12,6 +12,7 @@ pub mod hooks;
 pub mod place;
 pub mod provider;
 pub mod record;
+pub mod redact;
 pub mod run;
 pub mod sandbox;
 mod secret_scan;

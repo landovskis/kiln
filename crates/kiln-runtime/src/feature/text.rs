@@ -458,7 +458,7 @@ mod tests {
         // Linux refuses a longer single argument (MAX_ARG_STRLEN); the marker line before the prompt is under 1 KiB.
         const ARGUMENT_MAX: usize = 128 * 1024;
         for agent in ["feature", "feature-review", "breakdown"] {
-            let file = crate::shared::testutil::committed_factory().join("agents").join(format!("{agent}.md"));
+            let file = crate::shared::testutil::committed_agents().join(format!("{agent}.md"));
             let prompt = crate::sandbox::claude_cmd::station_prompt(&std::fs::read_to_string(file).unwrap(), &"x".repeat(BLOCK_MAX_BYTES), &["Read".into()]);
             assert!(prompt.len() + 1024 < ARGUMENT_MAX, "{agent}: {}", prompt.len());
         }

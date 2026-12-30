@@ -1,6 +1,7 @@
 //! Kiln's configuration: the factory's `config.json` and Kiln's own TOML.
 
 pub(crate) mod daemon;
+pub(crate) mod prompts;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,10 @@ pub struct ProductRepo {
     /// `owner/name`.
     pub repo: String,
     pub site: Option<String>,
+    /// The repository's Sonar project, in place of `[implement.sonar] project_key` (set only with a `[workspace]`).
+    pub sonar_project_key: Option<String>,
+    /// In place of `[implement.sonar] pull_requests` (set only with a `[workspace]`).
+    pub sonar_pull_requests: Option<bool>,
 }
 
 /// A product: one Linear team whose projects Kiln runs a loop for (found when a pass starts, see `team_projects`),
@@ -72,6 +77,9 @@ pub struct Config {
     /// The factory folder of this repository: `config.json`, the station prompts and the merge scripts. Canonical, and outside
     /// every checkout, so that nothing a branch holds can change what Kiln reads or runs.
     pub factory_dir: PathBuf,
+    /// The station prompts every repository shares; a file of the same name in `factory_dir`'s `agents/` replaces one.
+    /// Canonical, and outside every checkout. `None`: only `factory_dir`'s are read.
+    pub agents_dir: Option<PathBuf>,
     /// The repository's main checkout (the `--root`), where git's worktrees and branches are managed.
     pub main_checkout: PathBuf,
     /// `linear.states.done`.
@@ -174,6 +182,11 @@ impl Config {
     /// The name of the product that lists this clone's repository, else the repository.
     pub fn product_name(&self) -> &str {
         self.product_of_repo().map_or(self.repo.as_str(), |p| p.name.as_str())
+    }
+
+    /// The unit a worker serves for this clone: the name of the product that lists its repository, else the repository.
+    pub fn unit(&self) -> &str {
+        self.product_name()
     }
 
     /// The repositories of the product that lists this clone's repository, in listed order; empty when none does.
@@ -422,9 +435,11 @@ pub struct RunnerConfig {
     pub memory: String,
     /// How long a station may run before it is killed.
     pub timeout_seconds: u64,
-    /// The repository a station's sandbox clones. No default: it is the operator's.
+    /// The repository a station's sandbox clones. The operator's, or with a `[workspace]` the repository's own `source`
+    /// folder.
     pub source_repo: PathBuf,
-    /// The git remote the coordinator's disposable clone (`source_repo`) fetches. No default: it is the operator's.
+    /// The git remote the coordinator's disposable clone (`source_repo`) fetches. The operator's, or with a `[workspace]`
+    /// the repository's GitHub address.
     pub source_remote: String,
     /// The numeric uid a station's Claude runs as inside the sandbox.
     pub restricted_uid: u32,
@@ -585,6 +600,8 @@ use serde_json::Value;
 struct RawToml {
     /// The factory folder of the one repository; with a `[workspace]` each `[[products.repos]]` names its own.
     factory_dir: Option<String>,
+    /// The shared station prompts, one folder for every repository.
+    agents_dir: Option<String>,
     allowed_authors: Option<Vec<String>>,
     db_path: Option<PathBuf>,
     tracker_token_file: Option<PathBuf>,
@@ -615,6 +632,8 @@ struct RawToml {
 #[derive(Deserialize)]
 struct RawWorkspace {
     dir: Option<String>,
+    /// Only to refuse it here: `agents_dir` is top-level.
+    agents_dir: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -625,13 +644,19 @@ struct RawProduct {
     paused_projects: Vec<String>,
     #[serde(default)]
     repos: Vec<RawProductRepo>,
+    /// Only to refuse it here: `agents_dir` is top-level.
+    agents_dir: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
 struct RawProductRepo {
+    /// Only to refuse it here: `agents_dir` is top-level.
+    agents_dir: Option<toml::Value>,
     repo: Option<String>,
     site: Option<String>,
     factory_dir: Option<String>,
+    sonar_project_key: Option<String>,
+    sonar_pull_requests: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -744,7 +769,9 @@ fn text_list(config: &Value, path: &str, problems: &mut Vec<String>) -> Vec<Stri
 }
 
 /// Reads `[runner]`: one problem per missing or bad key, whatever the others hold.
-fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<String>> {
+/// `paired` is the source clone and remote of a `[workspace]` repository, which then take the place of `source_repo` and
+/// `source_remote`: those two are neither needed nor read.
+fn parse_runner(section: Option<&toml::Value>, paired: Option<(PathBuf, String)>) -> Result<RunnerConfig, Vec<String>> {
     let mut problems = Vec::new();
     let empty = toml::Table::new();
     let table = match section {
@@ -771,27 +798,34 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
         }
         ok
     });
-    let source_repo = text("source_repo", &mut problems).filter(|p| {
-        let ok = Path::new(p).is_absolute();
-        if !ok {
-            problems.push("runner.source_repo must be an absolute path".to_string());
+    let (source_repo, source_remote) = match paired {
+        Some((path, remote)) => (Some(path), Some(remote)),
+        None => {
+            let source_repo = text("source_repo", &mut problems).filter(|p| {
+                let ok = Path::new(p).is_absolute();
+                if !ok {
+                    problems.push("runner.source_repo must be an absolute path".to_string());
+                }
+                ok
+            });
+            // `git clone` and `git fetch` take it as an address: never something that reads as an option or a transport.
+            let source_remote = text("source_remote", &mut problems).filter(|r| {
+                let ok = !r.starts_with('-') && !r.contains("::") && !r.chars().any(char::is_whitespace);
+                if !ok {
+                    problems.push("runner.source_remote must be a repository address (no spaces, not starting with -, no ::)".to_string());
+                    return false;
+                }
+                // The address lands in the clone's `.git/config`, which the sandbox mounts and Claude can read.
+                if remote_carries_credentials(r) {
+                    problems
+                        .push(format!("runner.source_remote must not carry a password, or a user name outside an SSH address; {REMOTE_CREDENTIALS_REMEDY}"));
+                    return false;
+                }
+                true
+            });
+            (source_repo.map(PathBuf::from), source_remote)
         }
-        ok
-    });
-    // `git clone` and `git fetch` take it as an address: never something that reads as an option or a transport.
-    let source_remote = text("source_remote", &mut problems).filter(|r| {
-        let ok = !r.starts_with('-') && !r.contains("::") && !r.chars().any(char::is_whitespace);
-        if !ok {
-            problems.push("runner.source_remote must be a repository address (no spaces, not starting with -, no ::)".to_string());
-            return false;
-        }
-        // The address lands in the clone's `.git/config`, which the sandbox mounts and Claude can read.
-        if remote_carries_credentials(r) {
-            problems.push(format!("runner.source_remote must not carry a password, or a user name outside an SSH address; {REMOTE_CREDENTIALS_REMEDY}"));
-            return false;
-        }
-        true
-    });
+    };
     // A whole number from 1 to `max`, or one problem naming the key.
     let number = |key: &str, max: u64, problems: &mut Vec<String>| match table.get(key) {
         None => {
@@ -844,7 +878,7 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
             cpus,
             memory,
             timeout_seconds,
-            source_repo: PathBuf::from(source_repo),
+            source_repo,
             source_remote,
             restricted_uid,
             claude_allowed_tools,
@@ -987,7 +1021,7 @@ fn parse_utc_ms(s: &str) -> Option<i64> {
 pub(crate) const CANCELED: &str = "Canceled";
 
 const DEFAULT_IDEATE_MAX_OPEN: u32 = 5;
-const DEFAULT_IDEATE_INTERVAL_HOURS: u32 = 24;
+pub(crate) const DEFAULT_IDEATE_INTERVAL_HOURS: u32 = 24;
 
 /// Reads `[ideate]`: every key is optional, one problem per bad key, whatever the others hold.
 fn parse_ideate(section: Option<&toml::Value>, factory: &Value) -> Result<IdeateConfig, Vec<String>> {
@@ -1508,7 +1542,17 @@ fn parse_workspace_and_products(
                 }
                 site
             });
-            repos.push(ProductRepo { repo, site });
+            let sonar_fields = [("sonar_project_key", r.sonar_project_key.is_some()), ("sonar_pull_requests", r.sonar_pull_requests.is_some())];
+            for (field, set) in sonar_fields {
+                if set && workspace_config.is_none() {
+                    problems.push(format!("{at}.{field} needs [workspace]"));
+                }
+            }
+            // It goes into the query of a Sonar address.
+            if r.sonar_project_key.as_deref().is_some_and(|k| k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))) {
+                problems.push(format!("{at}.sonar_project_key must be letters, digits, -, _, . or :"));
+            }
+            repos.push(ProductRepo { repo, site, sonar_project_key: r.sonar_project_key, sonar_pull_requests: r.sonar_pull_requests });
         }
         products.push(ProductConfig { name, team, paused_projects: p.paused_projects, repos });
     }
@@ -1739,6 +1783,10 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     };
 
     let factory_dir = raw.as_ref().and_then(|raw| factory_dir(raw, root, &mut problems));
+    if raw.as_ref().is_some_and(agents_dir_under_a_table) {
+        problems.push("agents_dir is a top-level setting, one folder for every repository: move it above the first table".to_string());
+    }
+    let agents_dir = raw.as_ref().and_then(|raw| raw.agents_dir.as_deref()).and_then(|value| checked_folder("agents_dir", value, &mut problems));
     let factory: Value = match &factory_dir {
         None => Value::Null,
         Some(dir) => {
@@ -1825,7 +1873,9 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut hooks = Err(Vec::new());
     let mut sandbox = Err(Vec::new());
     if let Some(raw) = raw {
-        runner = parse_runner(raw.runner.as_ref());
+        let paired = paired_repository(&raw, root);
+        let has_sonar = raw.implement.as_ref().is_some_and(|i| i.get("sonar").is_some());
+        runner = parse_runner(raw.runner.as_ref(), paired.as_ref().map(|(dir, repo)| crate::git::repos::source_of(dir, repo)));
         budget = parse_budget(raw.budget.as_ref());
         // The stations read the cap from the runner's settings. A cap that cannot be read must not leave them without one.
         runner = match (runner, &budget) {
@@ -1864,7 +1914,8 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         if !worktrees.is_empty() {
             mounted.push(("the worktrees", worktrees_dir(root, &worktrees)));
         }
-        mounted.extend(runner.as_ref().ok().map(|r| ("runner.source_repo", r.source_repo.clone())));
+        let source = if paired.is_some() { "the source clone" } else { "runner.source_repo" };
+        mounted.extend(runner.as_ref().ok().map(|r| (source, r.source_repo.clone())));
         let gate = implement_section.as_ref().ok().and_then(|i| i.gate_sandbox.as_ref());
         mounted.extend(gate.map(|g| ("implement.gate_sandbox.tiles_dir", g.tiles_dir.clone())));
         sandbox = parse_sandbox(raw.sandbox.as_ref(), std::env::var_os("HOME").map(PathBuf::from).as_deref(), needed, &mounted);
@@ -1914,17 +1965,24 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         if projects.is_empty() && products.is_empty() {
             problems.push("no [[projects]] or [[products]] are configured".to_string());
         }
+        if let Some((_, repo)) = &paired {
+            apply_repository_sonar(&products, repo, has_sonar, &mut implement_section, &mut problems);
+        }
     }
 
     // A folder inside a checkout is only known once `worktrees` has been read.
-    if let Some(dir) = &factory_dir {
+    let folders: Vec<(&str, &PathBuf)> =
+        [("factory_dir", &factory_dir), ("agents_dir", &agents_dir)].into_iter().filter_map(|(key, dir)| Some((key, dir.as_ref()?))).collect();
+    if !folders.is_empty() {
         let mut checkouts = vec![root.to_path_buf(), worktrees_dir(root, BESIDE_MAIN)];
         checkouts.extend(workspace.as_ref().map(|w: &WorkspaceConfig| w.dir.clone()));
         if !worktrees.is_empty() {
             checkouts.push(worktrees_dir(root, &worktrees));
         }
-        if checkouts.iter().any(|c| dir.starts_with(std::fs::canonicalize(c).unwrap_or_else(|_| c.clone()))) {
-            problems.push(format!("factory_dir {} is inside a checkout: a branch could change what Kiln reads and runs", dir.display()));
+        for (key, dir) in folders {
+            if checkouts.iter().any(|c| dir.starts_with(std::fs::canonicalize(c).unwrap_or_else(|_| c.clone()))) {
+                problems.push(format!("{key} {} is inside a checkout: a branch could change what Kiln reads and runs", dir.display()));
+            }
         }
     }
 
@@ -1940,6 +1998,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         rounds_accept,
         worktrees: worktrees_dir(root, &worktrees),
         factory_dir: factory_dir.unwrap_or_default(),
+        agents_dir,
         main_checkout: root.to_path_buf(),
         done_state,
         feasible_label,
@@ -1976,6 +2035,56 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     })
 }
 
+/// Puts the Sonar settings `repo` has of its own over those of `[implement.sonar]`. Without that table they have nothing
+/// to override, which is a problem rather than a setting silently dropped.
+fn apply_repository_sonar(
+    products: &[ProductConfig],
+    repo: &str,
+    has_sonar: bool,
+    implement: &mut Result<ImplementConfig, Vec<String>>,
+    problems: &mut Vec<String>,
+) {
+    let listed =
+        products.iter().enumerate().flat_map(|(n, p)| p.repos.iter().enumerate().map(move |(m, r)| (format!("products[{}].repos[{}]", n + 1, m + 1), r)));
+    let Some((at, entry)) = listed.into_iter().find(|(_, r)| r.repo.eq_ignore_ascii_case(repo)) else {
+        return;
+    };
+    let field = match (&entry.sonar_project_key, entry.sonar_pull_requests) {
+        (None, None) => return,
+        (Some(_), _) => "sonar_project_key",
+        (None, Some(_)) => "sonar_pull_requests",
+    };
+    if !has_sonar {
+        problems.push(format!("{at}.{field} needs [implement.sonar]"));
+    } else if let Ok(ImplementConfig { sonar: Some(sonar), .. }) = implement {
+        sonar.project_key = entry.sonar_project_key.clone().unwrap_or_else(|| sonar.project_key.clone());
+        sonar.pull_requests = entry.sonar_pull_requests.unwrap_or(sonar.pull_requests);
+    }
+}
+
+/// With a `[workspace]`, its directory and the repository `root` is the clone of, spelled as `[[products.repos]]` has it.
+fn paired_repository(raw: &RawToml, root: &Path) -> Option<(PathBuf, String)> {
+    let dir = PathBuf::from(raw.workspace.as_ref()?.dir.as_deref()?);
+    let found = crate::git::repos::repo_of_root(&dir, root)?;
+    let listed = raw.products.iter().flat_map(|p| &p.repos).filter_map(|r| r.repo.as_deref()).find(|r| r.eq_ignore_ascii_case(&found));
+    Some((dir, listed.map_or(found.clone(), str::to_string)))
+}
+
+/// One line for each `[runner]` key that is set but not read because there is a `[workspace]`; the values are not repeated.
+pub fn ignored_runner_keys(kiln_toml: &Path) -> Vec<String> {
+    let Some(raw) = std::fs::read_to_string(kiln_toml).ok().and_then(|s| toml::from_str::<RawToml>(&s).ok()) else {
+        return Vec::new();
+    };
+    let Some(runner) = raw.workspace.as_ref().and(raw.runner.as_ref()) else {
+        return Vec::new();
+    };
+    ["source_repo", "source_remote"]
+        .iter()
+        .filter(|key| runner.get(**key).is_some())
+        .map(|key| format!("runner.{key} is ignored: with a [workspace] each repository has its own source clone"))
+        .collect()
+}
+
 /// The factory folder for the checkout at `root`: the top-level `factory_dir`, or with a `[workspace]` the one of the
 /// `[[products.repos]]` that `root` is a clone of. Canonical; `None` with the problem said.
 fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option<PathBuf> {
@@ -1998,6 +2107,18 @@ fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option
         problems.push(format!("{key} is missing"));
         return None;
     };
+    checked_folder(&key, value, problems)
+}
+
+/// Whether `agents_dir` was written under a table, where it would otherwise be dropped unread.
+fn agents_dir_under_a_table(raw: &RawToml) -> bool {
+    raw.workspace.as_ref().is_some_and(|w| w.agents_dir.is_some())
+        || raw.products.iter().any(|p| p.agents_dir.is_some() || p.repos.iter().any(|r| r.agents_dir.is_some()))
+}
+
+/// The folder a setting names that Kiln reads or runs files from: absolute, existing and with no link in it. Canonical;
+/// `None` with the problem said.
+fn checked_folder(key: &str, value: &str, problems: &mut Vec<String>) -> Option<PathBuf> {
     if !Path::new(value).is_absolute() {
         problems.push(format!("{key} must be an absolute path"));
         return None;
@@ -2006,7 +2127,7 @@ fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option
         Ok(dir) if dir.is_dir() => {
             // A link could lead into a checkout, where a branch could change what is read or run through it.
             let before = problems.len();
-            refuse_links(&dir, problems);
+            refuse_links(&dir, key.split(' ').next().unwrap_or(key), problems);
             (problems.len() == before).then_some(dir)
         }
         _ => {
@@ -2017,15 +2138,15 @@ fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option
 }
 
 /// Says every symbolic link at or below `dir`, and what could not be looked at.
-fn refuse_links(dir: &Path, problems: &mut Vec<String>) {
+fn refuse_links(dir: &Path, key: &str, problems: &mut Vec<String>) {
     let entries = match std::fs::read_dir(dir).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>()) {
         Ok(entries) => entries,
         Err(e) => return problems.push(format!("{} cannot be read: {e}", dir.display())),
     };
     for entry in entries {
         match entry.file_type() {
-            Ok(kind) if kind.is_symlink() => problems.push(format!("{} is a link: factory_dir holds files and folders only", entry.path().display())),
-            Ok(kind) if kind.is_dir() => refuse_links(&entry.path(), problems),
+            Ok(kind) if kind.is_symlink() => problems.push(format!("{} is a link: {key} holds files and folders only", entry.path().display())),
+            Ok(kind) if kind.is_dir() => refuse_links(&entry.path(), key, problems),
             Ok(_) => {}
             Err(e) => problems.push(format!("{} cannot be read: {e}", entry.path().display())),
         }
@@ -2155,13 +2276,15 @@ mod tests {
         let other = factory_of(dir.path()).with_file_name("other");
         fs::create_dir_all(&other).unwrap();
         fs::write(other.join("config.json"), FIXTURE.replace("\"inFlight\": 5", "\"inFlight\": 2")).unwrap();
+        let shared = shared_agents(dir.path());
         let path = dir.path().join("kiln.toml");
         fs::write(
             &path,
             format!(
-                "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n[workspace]\ndir = \"{}\"\n\
+                "agents_dir = \"{}\"\nallowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n[workspace]\ndir = \"{}\"\n\
                  [[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"O/App\"\nfactory_dir = \"{}\"\n\
                  [[products.repos]]\nrepo = \"o/site\"\nfactory_dir = \"{}\"\n[[products.repos]]\nrepo = \"o/none\"\n",
+                shared.display(),
                 token.display(),
                 ws.display(),
                 factory_of(dir.path()).display(),
@@ -2169,8 +2292,10 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(load(&ws.join("o/app/main"), &path).expect("loads").caps_in_flight, 5);
-        assert_eq!(load(&ws.join("o/site/main"), &path).expect("loads").caps_in_flight, 2);
+        let (app, site) = (load(&ws.join("o/app/main"), &path).expect("loads"), load(&ws.join("o/site/main"), &path).expect("loads"));
+        assert_eq!((app.caps_in_flight, site.caps_in_flight), (5, 2));
+        let shared = Some(shared.canonicalize().unwrap());
+        assert_eq!((app.agents_dir, site.agents_dir), (shared.clone(), shared));
         let problems = load(&ws.join("o/none/main"), &path).unwrap_err().join("\n");
         assert!(problems.contains("factory_dir") && problems.contains("o/none") && problems.contains("is missing"), "{problems}");
     }
@@ -2199,6 +2324,65 @@ mod tests {
         assert!(problems.contains("agents/triage.md is a link"), "{problems}");
     }
 
+    /// The shared prompts folder beside the checkout at `root`, made.
+    fn shared_agents(root: &Path) -> PathBuf {
+        let folder = root.with_file_name("shared-agents");
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// `kiln.toml` for `root` with `agents_dir` at `folder`.
+    fn toml_with_agents(root: &Path, token: &Path, folder: &str) -> PathBuf {
+        toml_for(root, &format!("agents_dir = \"{folder}\"\n{}", good_toml(token)))
+    }
+
+    #[test]
+    fn agents_dir_is_optional_and_canonical() {
+        let (dir, token) = setup();
+        assert_eq!(load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads").agents_dir, None);
+        let shared = shared_agents(dir.path());
+        let cfg = load(dir.path(), &toml_with_agents(dir.path(), &token, shared.to_str().unwrap())).expect("loads");
+        assert_eq!(cfg.agents_dir, Some(shared.canonicalize().unwrap()));
+    }
+
+    #[test]
+    fn a_bad_agents_dir_is_refused_by_name() {
+        let (dir, token) = setup();
+        let inside = dir.path().join("agents");
+        fs::create_dir_all(&inside).unwrap();
+        for (value, why) in [
+            ("agents", "agents_dir must be an absolute path"),
+            ("/no/such/folder", "agents_dir /no/such/folder is not a folder"),
+            (inside.to_str().unwrap(), "is inside a checkout"),
+        ] {
+            let problems = refusal(dir.path(), &toml_with_agents(dir.path(), &token, value));
+            assert!(problems.contains("agents_dir") && problems.contains(why), "{value}: {problems}");
+        }
+    }
+
+    #[test]
+    fn agents_dir_under_a_table_is_refused_rather_than_ignored() {
+        let (dir, token) = setup();
+        for tail in [
+            "[workspace]\ndir = \"/srv/ws\"\nagents_dir = \"/srv/agents\"\n",
+            "[[products]]\nname = \"C\"\nteam = \"C\"\nagents_dir = \"/srv/agents\"\n",
+            "[[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"o/app\"\nagents_dir = \"/srv/agents\"\n",
+        ] {
+            let problems = refusal(Path::new("/srv/ws/o/app/main"), &toml_for(dir.path(), &ws_body(&token, tail)));
+            assert!(problems.contains("agents_dir is a top-level setting"), "{tail}: {problems}");
+        }
+    }
+
+    #[test]
+    fn a_link_inside_agents_dir_is_refused() {
+        let (dir, token) = setup();
+        let shared = shared_agents(dir.path());
+        fs::create_dir_all(shared.join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("config.json"), shared.join("sub/triage.md")).unwrap();
+        let problems = refusal(dir.path(), &toml_with_agents(dir.path(), &token, shared.to_str().unwrap()));
+        assert!(problems.contains("triage.md is a link: agents_dir holds files and folders only"), "{problems}");
+    }
+
     #[test]
     fn a_factory_dir_under_a_workspace_or_the_worktrees_folder_is_refused() {
         let (dir, token) = setup();
@@ -2207,6 +2391,8 @@ mod tests {
         fs::write(beside.join("config.json"), FIXTURE).unwrap();
         let problems = refusal(dir.path(), &toml_naming(dir.path(), &token, beside.to_str().unwrap()));
         assert!(problems.contains("is inside a checkout"), "{problems}");
+        let problems = refusal(dir.path(), &toml_with_agents(dir.path(), &token, beside.to_str().unwrap()));
+        assert!(problems.contains("agents_dir") && problems.contains("is inside a checkout"), "{problems}");
         // Under the workspace, in no repository's clone.
         let ws = dir.path().with_file_name("ws");
         fs::create_dir_all(ws.join("factory")).unwrap();
@@ -2284,7 +2470,7 @@ mod tests {
     }
 
     fn repo(repo: &str, site: Option<&str>) -> ProductRepo {
-        ProductRepo { repo: repo.into(), site: site.map(str::to_string) }
+        ProductRepo { repo: repo.into(), site: site.map(str::to_string), sonar_project_key: None, sonar_pull_requests: None }
     }
 
     /// `load`'s problems for `tail` after the three required keys.
@@ -3794,5 +3980,124 @@ mod tests {
         let problems = cfg.sandbox().unwrap_err();
         assert!(problems.len() == 1 && problems[0].starts_with("[sandbox] is missing") && problems[0].contains("[feature]"), "{problems:?}");
         assert_eq!(feature_cfg(Some("enabled = false\n"), true).expect("loads").sandbox().map_err(<[String]>::to_vec), Ok(None));
+    }
+
+    /// A workspace with repositories `O/App` and `o/site`, their clones' folders, and `runner` as the `[runner]` body.
+    fn paired_toml(dir: &Path, token: &Path, runner: &str, app_extra: &str, tail: &str) -> (PathBuf, PathBuf) {
+        let ws = dir.join("ws");
+        for repo in ["O/App", "o/site"] {
+            fs::create_dir_all(ws.join(repo).join("main")).unwrap();
+        }
+        let factory = factory_of(dir).display().to_string();
+        let path = dir.join("kiln.toml");
+        fs::write(
+            &path,
+            format!(
+                "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n[workspace]\ndir = \"{}\"\n\
+                 [[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"O/App\"\nfactory_dir = \"{factory}\"\n{app_extra}\
+                 [[products.repos]]\nrepo = \"o/site\"\nfactory_dir = \"{factory}\"\n[runner]\n{runner}{tail}",
+                token.display(),
+                ws.display(),
+            ),
+        )
+        .unwrap();
+        (ws, path)
+    }
+
+    const PAIRED_RUNNER: &str = "model = \"m\"\ncpus = 2\nmemory = \"4g\"\ntimeout_seconds = 900\nrestricted_uid = 2001\n";
+
+    #[test]
+    fn each_repository_of_a_workspace_has_its_own_source_clone() {
+        let (dir, token) = setup();
+        let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, "", "");
+        for repo in ["O/App", "o/site"] {
+            let cfg = load(&ws.join(repo).join("main"), &path).expect("loads");
+            let runner = cfg.runner().expect("needs no source keys");
+            assert_eq!(runner.source_repo, ws.join(repo).join("source"));
+            assert_eq!(runner.source_remote, format!("https://github.com/{repo}.git"));
+        }
+    }
+
+    #[test]
+    fn a_workspace_ignores_the_source_keys_and_says_so() {
+        let (dir, token) = setup();
+        let set = format!("{PAIRED_RUNNER}source_repo = \"not/absolute\"\nsource_remote = \"https://u:p@example.com/x.git\"\n");
+        let (ws, path) = paired_toml(dir.path(), &token, &set, "", "");
+        let cfg = load(&ws.join("o/site/main"), &path).expect("loads");
+        assert_eq!(cfg.runner().expect("ignored, not checked").source_repo, ws.join("o/site/source"));
+        let warnings = ignored_runner_keys(&path);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("runner.source_repo") && warnings[1].contains("runner.source_remote"), "{warnings:?}");
+        assert!(warnings.iter().all(|w| !w.contains("u:p")), "no value is repeated");
+    }
+
+    #[test]
+    fn without_a_workspace_no_source_key_is_ignored() {
+        let (dir, token) = setup();
+        assert!(ignored_runner_keys(&toml_for(dir.path(), &runner_toml(&token, GOOD_RUNNER))).is_empty());
+    }
+
+    #[test]
+    fn the_source_remote_is_spelled_as_the_configuration_spells_the_repository() {
+        let (dir, token) = setup();
+        let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, "", "");
+        fs::create_dir_all(ws.join("o/app/main")).unwrap();
+        let cfg = load(&ws.join("o/app/main"), &path).expect("loads");
+        let runner = cfg.runner().unwrap();
+        assert_eq!(runner.source_remote, "https://github.com/O/App.git");
+        assert_eq!(runner.source_repo, ws.join("O/App/source"));
+    }
+
+    const SONAR: &str = "[implement.sonar]\nproject_key = \"global\"\n";
+
+    #[test]
+    fn a_repository_overrides_the_sonar_project() {
+        let (dir, token) = setup();
+        let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, "sonar_project_key = \"o_app\"\nsonar_pull_requests = false\n", SONAR);
+        let app = load(&ws.join("O/App/main"), &path).expect("loads");
+        let sonar = app.implement().unwrap().sonar.clone().unwrap();
+        assert_eq!((sonar.project_key.as_str(), sonar.pull_requests, sonar.base_url.as_str()), ("o_app", false, "https://sonarcloud.io"));
+        assert!(!app.pr_analysis());
+        let site = load(&ws.join("o/site/main"), &path).expect("loads");
+        let sonar = site.implement().unwrap().sonar.clone().unwrap();
+        assert_eq!((sonar.project_key.as_str(), sonar.pull_requests), ("global", true));
+    }
+
+    #[test]
+    fn a_sonar_key_without_the_sonar_table_is_refused() {
+        let (dir, token) = setup();
+        let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, "sonar_project_key = \"o_app\"\n", "");
+        let problems = load(&ws.join("O/App/main"), &path).unwrap_err().join("\n");
+        assert!(problems.contains("sonar_project_key") && problems.contains("[implement.sonar]"), "{problems}");
+    }
+
+    #[test]
+    fn a_sonar_key_that_is_blank_or_not_a_key_is_refused() {
+        let (dir, token) = setup();
+        for bad in ["", "a b", "a&component=x"] {
+            let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, &format!("sonar_project_key = \"{bad}\"\n"), SONAR);
+            let problems = load(&ws.join("O/App/main"), &path).unwrap_err().join("\n");
+            assert!(problems.contains("products[1].repos[1].sonar_project_key"), "{bad:?}: {problems}");
+        }
+    }
+
+    #[test]
+    fn a_sonar_key_needs_a_workspace() {
+        let problems = load_problems("[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/a\"\nsonar_project_key = \"k\"\n");
+        assert!(problems.contains("products[1].repos[1].sonar_project_key needs [workspace]"), "{problems}");
+    }
+
+    #[test]
+    fn a_secret_inside_a_workspaces_source_clone_is_named_as_that() {
+        let (dir, token) = setup();
+        let outside = sandbox_files();
+        let ws = dir.path().join("ws");
+        let state = ws.join("O/App/source/state");
+        let sandbox = sandbox_body(outside.path(), &format!("state_dir = \"{}\"\n", state.display()));
+        let tail = format!("[implement]\nenabled = false\n[sandbox]\n{sandbox}");
+        let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, "", &tail);
+        let cfg = load(&ws.join("O/App/main"), &path).expect("loads");
+        let problems = cfg.sandbox().map(|_| ()).unwrap_err().join("\n");
+        assert!(problems.contains("is inside the source clone (") && !problems.contains("runner.source_repo"), "{problems}");
     }
 }

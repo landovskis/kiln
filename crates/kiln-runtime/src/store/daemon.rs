@@ -4,7 +4,7 @@
 
 use kiln_core::hooks::Source;
 use kiln_core::wake::{LoopKind, Merge, Pending, Reason, Wake, Window, merge_into};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, TransactionBehavior, params, params_from_iter};
 
 use crate::store::{Store, StoreError};
 
@@ -15,6 +15,11 @@ pub(crate) fn create_tables(db: &Connection) -> rusqlite::Result<()> {
     let has_restarts = db.prepare("SELECT 1 FROM pragma_table_info('wakeups') WHERE name = 'restarts'")?.exists([])?;
     if !has_restarts {
         db.execute_batch("ALTER TABLE wakeups ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0")?;
+    }
+    // `product` arrived with a worker per product: an older table gains it, its rows keep a NULL product.
+    let has_product = db.prepare("SELECT 1 FROM pragma_table_info('wakeups') WHERE name = 'product'")?.exists([])?;
+    if !has_product {
+        db.execute_batch("ALTER TABLE wakeups ADD COLUMN product TEXT")?;
     }
     Ok(())
 }
@@ -50,15 +55,16 @@ impl Store {
     pub fn enqueue(&self, wake: Wake, now: i64, w: Window) -> Result<Merge, StoreError> {
         let wake = wake.normalised();
         let kind = wake.kind;
+        let product = wake.product.clone();
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         // The queued rows with their ids; `Pending` carries none.
         let mut old: Vec<(i64, Pending)> = Vec::new();
         {
             let mut stmt = tx.prepare(
                 "SELECT id, project, issue, reason, queued_at, not_before FROM wakeups
-                 WHERE kind = ?1 AND taken_at IS NULL AND done_at IS NULL ORDER BY queued_at, id",
+                 WHERE kind = ?1 AND product = ?2 AND taken_at IS NULL AND done_at IS NULL ORDER BY queued_at, id",
             )?;
-            let rows = stmt.query_map([kind.name()], |r| {
+            let rows = stmt.query_map(params![kind.name(), product], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, Option<String>>(1)?,
@@ -70,7 +76,10 @@ impl Store {
             })?;
             for row in rows {
                 let (id, project, issue, reason, queued_at, not_before) = row?;
-                old.push((id, Pending { wake: Wake { kind, project, issue, reason: parse_reason(&reason)? }, queued_at, not_before }));
+                old.push((
+                    id,
+                    Pending { wake: Wake { kind, project, issue, product: product.clone(), reason: parse_reason(&reason)? }, queued_at, not_before },
+                ));
             }
         }
         let before: Vec<Pending> = old.iter().map(|(_, p)| p.clone()).collect();
@@ -90,8 +99,8 @@ impl Store {
                 Some(_) => {}
                 None => {
                     tx.execute(
-                        "INSERT INTO wakeups (kind, project, issue, reason, queued_at, not_before) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![kind.name(), p.wake.project, p.wake.issue, reason_name(p.wake.reason), p.queued_at, p.not_before],
+                        "INSERT INTO wakeups (kind, project, issue, product, reason, queued_at, not_before) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![kind.name(), p.wake.project, p.wake.issue, product, reason_name(p.wake.reason), p.queued_at, p.not_before],
                     )?;
                 }
             }
@@ -103,23 +112,23 @@ impl Store {
         Ok(merge)
     }
 
-    /// Takes the oldest-queued due row of `kind` and marks it taken. One immediate transaction, so two workers
+    /// Takes the oldest-queued due row of `kind` for `product` and marks it taken. One immediate transaction, so two workers
     /// never take the same row.
-    pub fn take_due(&self, kind: LoopKind, now: i64) -> Result<Option<(i64, Wake)>, StoreError> {
+    pub fn take_due(&self, kind: LoopKind, product: &str, now: i64) -> Result<Option<(i64, Wake)>, StoreError> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let row = tx
             .query_row(
                 "SELECT id, project, issue, reason FROM wakeups
-                 WHERE kind = ?1 AND taken_at IS NULL AND done_at IS NULL AND not_before <= ?2
+                 WHERE kind = ?1 AND product = ?2 AND taken_at IS NULL AND done_at IS NULL AND not_before <= ?3
                  ORDER BY queued_at, id LIMIT 1",
-                params![kind.name(), now],
+                params![kind.name(), product, now],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?)),
             )
             .optional()?;
         let Some((id, project, issue, reason)) = row else {
             return Ok(None);
         };
-        let wake = Wake { kind, project, issue, reason: parse_reason(&reason)? };
+        let wake = Wake { kind, project, issue, product: product.to_string(), reason: parse_reason(&reason)? };
         tx.execute("UPDATE wakeups SET taken_at = ?1 WHERE id = ?2", params![now, id])?;
         tx.commit()?;
         Ok(Some((id, wake)))
@@ -171,6 +180,28 @@ impl Store {
         Ok(u32::try_from(retired).unwrap_or(u32::MAX))
     }
 
+    /// At daemon start: marks done every unfinished row (queued or taken) that names a product not in `units`, such as one
+    /// removed from or renamed in `kiln.toml`: no worker would ever take it. A row that names no product is left to
+    /// [`Store::close_wakes_without_product`]. The loop state of those products (`daemon_unit_loops`) is deleted with them,
+    /// or the health page would show it for ever. Returns how many wake-ups were retired.
+    pub fn retire_unserved(&self, units: &[String], now: i64) -> Result<u32, StoreError> {
+        let marks = vec!["?"; units.len()].join(", ");
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let sql = format!("UPDATE wakeups SET done_at = ? WHERE done_at IS NULL AND product IS NOT NULL AND product NOT IN ({marks})");
+        let values = std::iter::once(&now as &dyn ToSql).chain(units.iter().map(|u| u as &dyn ToSql));
+        let retired = tx.execute(&sql, params_from_iter(values))?;
+        tx.execute(&format!("DELETE FROM daemon_unit_loops WHERE product NOT IN ({marks})"), params_from_iter(units))?;
+        tx.commit()?;
+        Ok(u32::try_from(retired).unwrap_or(u32::MAX))
+    }
+
+    /// At daemon start: marks done every unfinished row, queued or taken, that names no product: the rows an older
+    /// daemon wrote, which no worker of a product would ever take. Returns how many were closed; a second call finds none.
+    pub fn close_wakes_without_product(&self, now: i64) -> Result<u32, StoreError> {
+        let closed = self.db.execute("UPDATE wakeups SET done_at = ?1 WHERE product IS NULL AND done_at IS NULL", [now])?;
+        Ok(u32::try_from(closed).unwrap_or(u32::MAX))
+    }
+
     /// Deletes done wake-ups finished, and delivery keys received, before `cutoff`. Returns the rows deleted.
     pub fn purge_older_than(&self, cutoff: i64) -> Result<u32, StoreError> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
@@ -204,6 +235,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    const UNIT: &str = "a";
     use crate::store::Store;
     use rusqlite::Connection;
 
@@ -275,7 +307,7 @@ mod tests {
     const W: Window = Window { delay: 3, cap: 30 };
 
     fn wake(kind: LoopKind, project: Option<&str>, issue: Option<&str>) -> Wake {
-        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason: Reason::Linear }
+        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), product: UNIT.to_string(), reason: Reason::Linear }
     }
 
     fn open() -> (tempfile::TempDir, std::path::PathBuf, Store) {
@@ -350,15 +382,15 @@ mod tests {
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("A")), 10, W).unwrap();
         s.enqueue(wake(LoopKind::Intake, Some("p"), None), 5, W).unwrap();
         // Nothing is due before its delay has passed.
-        assert!(s.take_due(LoopKind::Implement, 12).unwrap().is_none());
-        let (_, first) = s.take_due(LoopKind::Implement, 100).unwrap().unwrap();
+        assert!(s.take_due(LoopKind::Implement, UNIT, 12).unwrap().is_none());
+        let (_, first) = s.take_due(LoopKind::Implement, UNIT, 100).unwrap().unwrap();
         assert_eq!(first.issue.as_deref(), Some("A"));
         assert_eq!(first.reason, Reason::Linear);
-        let (_, second) = s.take_due(LoopKind::Implement, 100).unwrap().unwrap();
+        let (_, second) = s.take_due(LoopKind::Implement, UNIT, 100).unwrap().unwrap();
         assert_eq!(second.issue.as_deref(), Some("B"));
-        assert!(s.take_due(LoopKind::Implement, 100).unwrap().is_none());
-        assert_eq!(s.take_due(LoopKind::Intake, 100).unwrap().unwrap().1.kind, LoopKind::Intake);
-        assert!(s.take_due(LoopKind::Deploy, 100).unwrap().is_none());
+        assert!(s.take_due(LoopKind::Implement, UNIT, 100).unwrap().is_none());
+        assert_eq!(s.take_due(LoopKind::Intake, UNIT, 100).unwrap().unwrap().1.kind, LoopKind::Intake);
+        assert!(s.take_due(LoopKind::Deploy, UNIT, 100).unwrap().is_none());
     }
 
     #[test]
@@ -372,7 +404,7 @@ mod tests {
                 let store = Store::open(&path).unwrap();
                 std::thread::spawn(move || {
                     let mut ids = Vec::new();
-                    while let Some((id, _)) = store.take_due(LoopKind::Implement, 100).unwrap() {
+                    while let Some((id, _)) = store.take_due(LoopKind::Implement, UNIT, 100).unwrap() {
                         ids.push(id);
                     }
                     ids
@@ -390,11 +422,11 @@ mod tests {
     fn finish_marks_done() {
         let (_d, path, s) = open();
         s.enqueue(wake(LoopKind::Merge, None, None), 10, W).unwrap();
-        let (id, _) = s.take_due(LoopKind::Merge, 50).unwrap().unwrap();
+        let (id, _) = s.take_due(LoopKind::Merge, UNIT, 50).unwrap().unwrap();
         s.finish(id, 60).unwrap();
         assert_eq!(count(&path, "SELECT done_at FROM wakeups"), 60);
         // A finished row is neither due again nor merged into.
-        assert!(s.take_due(LoopKind::Merge, 100).unwrap().is_none());
+        assert!(s.take_due(LoopKind::Merge, UNIT, 100).unwrap().is_none());
         assert!(matches!(s.enqueue(wake(LoopKind::Merge, None, None), 100, W).unwrap(), Merge::Added(_)));
     }
 
@@ -403,17 +435,17 @@ mod tests {
         let (_d, path, s) = open();
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("A")), 0, W).unwrap();
         let mut now = 10;
-        let (id, _) = s.take_due(LoopKind::Implement, now).unwrap().unwrap();
+        let (id, _) = s.take_due(LoopKind::Implement, UNIT, now).unwrap().unwrap();
         for n in 1..20 {
             assert!(s.requeue_busy(id, now, 30, 20).unwrap(), "attempt {n} is requeued");
             assert_eq!(count(&path, "SELECT not_before FROM wakeups"), now + 30);
-            assert!(s.take_due(LoopKind::Implement, now + 29).unwrap().is_none());
+            assert!(s.take_due(LoopKind::Implement, UNIT, now + 29).unwrap().is_none());
             now += 30;
-            assert_eq!(s.take_due(LoopKind::Implement, now).unwrap().unwrap().0, id);
+            assert_eq!(s.take_due(LoopKind::Implement, UNIT, now).unwrap().unwrap().0, id);
         }
         assert!(!s.requeue_busy(id, now, 30, 20).unwrap());
         assert_eq!(count(&path, "SELECT done_at FROM wakeups"), now);
-        assert!(s.take_due(LoopKind::Implement, now + 1000).unwrap().is_none());
+        assert!(s.take_due(LoopKind::Implement, UNIT, now + 1000).unwrap().is_none());
     }
 
     #[test]
@@ -421,24 +453,24 @@ mod tests {
         let (_d, path, s) = open();
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("A")), 0, W).unwrap();
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("B")), 1, W).unwrap();
-        s.take_due(LoopKind::Implement, 10).unwrap().unwrap();
+        s.take_due(LoopKind::Implement, UNIT, 10).unwrap().unwrap();
         assert_eq!(s.requeue_taken_at_start(20).unwrap(), 1);
         // The row runs again, and dies again: the next start-up gives up on it.
-        let (_, again) = s.take_due(LoopKind::Implement, 20).unwrap().unwrap();
+        let (_, again) = s.take_due(LoopKind::Implement, UNIT, 20).unwrap().unwrap();
         assert_eq!(again.issue.as_deref(), Some("A"));
         assert_eq!(s.requeue_taken_at_start(30).unwrap(), 0);
         assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups WHERE done_at = 30"), 1);
         // The untouched queued row stays queued.
-        assert_eq!(s.take_due(LoopKind::Implement, 40).unwrap().unwrap().1.issue.as_deref(), Some("B"));
+        assert_eq!(s.take_due(LoopKind::Implement, UNIT, 40).unwrap().unwrap().1.issue.as_deref(), Some("B"));
     }
 
     #[test]
     fn a_busy_requeued_row_is_not_mistaken_for_a_start_up_requeue() {
         let (_d, _p, s) = open();
         s.enqueue(wake(LoopKind::Implement, Some("p"), Some("A")), 0, W).unwrap();
-        let (id, _) = s.take_due(LoopKind::Implement, 10).unwrap().unwrap();
+        let (id, _) = s.take_due(LoopKind::Implement, UNIT, 10).unwrap().unwrap();
         s.requeue_busy(id, 10, 30, 20).unwrap();
-        s.take_due(LoopKind::Implement, 40).unwrap().unwrap();
+        s.take_due(LoopKind::Implement, UNIT, 40).unwrap().unwrap();
         assert_eq!(s.requeue_taken_at_start(50).unwrap(), 1);
     }
 
@@ -454,10 +486,10 @@ mod tests {
     fn purge_removes_only_old_rows() {
         let (_d, path, s) = open();
         s.enqueue(wake(LoopKind::Merge, None, None), 0, W).unwrap();
-        let (old_done, _) = s.take_due(LoopKind::Merge, 5).unwrap().unwrap();
+        let (old_done, _) = s.take_due(LoopKind::Merge, UNIT, 5).unwrap().unwrap();
         s.finish(old_done, 10).unwrap();
         s.enqueue(wake(LoopKind::Deploy, None, None), 0, W).unwrap();
-        let (new_done, _) = s.take_due(LoopKind::Deploy, 5).unwrap().unwrap();
+        let (new_done, _) = s.take_due(LoopKind::Deploy, UNIT, 5).unwrap().unwrap();
         s.finish(new_done, 100).unwrap();
         s.enqueue(wake(LoopKind::Intake, Some("p"), None), 0, W).unwrap(); // queued, never done
         s.record_delivery(Source::Github, "old", 10).unwrap();
@@ -467,5 +499,98 @@ mod tests {
         assert_eq!(count(&path, "SELECT COUNT(*) FROM deliveries"), 1);
         assert!(!s.record_delivery(Source::Github, "new", 101).unwrap());
         assert!(s.record_delivery(Source::Github, "old", 101).unwrap());
+    }
+
+    // --- the product ---
+
+    fn wake_of(product: &str, kind: LoopKind, project: &str, issue: &str) -> Wake {
+        Wake { product: product.to_string(), ..wake(kind, Some(project), Some(issue)) }
+    }
+
+    #[test]
+    fn queued_wakes_of_two_products_are_kept_apart() {
+        let (_d, path, s) = open();
+        // The same key in two products: two rows, not one merged row.
+        s.enqueue(wake_of("alpha", LoopKind::Implement, "p", "CLM-1"), 100, W).unwrap();
+        assert!(matches!(s.enqueue(wake_of("beta", LoopKind::Implement, "p", "CLM-1"), 101, W).unwrap(), Merge::Added(_)));
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups"), 2);
+        // A whole-project wake of one product does not absorb the other's issue wake.
+        let whole = Wake { issue: None, ..wake_of("alpha", LoopKind::Implement, "p", "") };
+        assert!(matches!(s.enqueue(whole, 102, W).unwrap(), Merge::Absorbed));
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups WHERE product = 'beta' AND issue = 'CLM-1'"), 1);
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups WHERE product = 'alpha'"), 1);
+        // The same key in the same product still merges.
+        assert!(matches!(s.enqueue(wake_of("beta", LoopKind::Implement, "p", "CLM-1"), 103, W).unwrap(), Merge::Updated(_)));
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups WHERE product = 'beta'"), 1);
+    }
+
+    #[test]
+    fn take_due_takes_only_the_asked_products_row() {
+        let (_d, _p, s) = open();
+        s.enqueue(wake_of("alpha", LoopKind::Implement, "p", "A"), 10, W).unwrap();
+        s.enqueue(wake_of("beta", LoopKind::Implement, "p", "B"), 11, W).unwrap();
+        assert!(s.take_due(LoopKind::Implement, "gamma", 100).unwrap().is_none());
+        let (_, got) = s.take_due(LoopKind::Implement, "beta", 100).unwrap().unwrap();
+        assert_eq!((got.product.as_str(), got.issue.as_deref()), ("beta", Some("B")));
+        assert!(s.take_due(LoopKind::Implement, "beta", 100).unwrap().is_none(), "beta has no second row");
+        let (_, got) = s.take_due(LoopKind::Implement, "alpha", 100).unwrap().unwrap();
+        assert_eq!((got.product.as_str(), got.issue.as_deref()), ("alpha", Some("A")));
+    }
+
+    #[test]
+    fn rows_without_a_product_are_closed_and_rows_with_one_are_not() {
+        let (_d, path, s) = open();
+        s.enqueue(wake_of("alpha", LoopKind::Implement, "p", "A"), 10, W).unwrap();
+        let db = Connection::open(&path).unwrap();
+        // Rows an older daemon wrote: no product, one queued and one already taken.
+        db.execute_batch(
+            "INSERT INTO wakeups (kind, reason, queued_at, not_before) VALUES ('deploy', 'sweep', 1, 2);
+             INSERT INTO wakeups (kind, reason, queued_at, not_before, taken_at) VALUES ('merge', 'sweep', 1, 2, 3);
+             INSERT INTO wakeups (kind, reason, queued_at, not_before, done_at) VALUES ('intake', 'sweep', 1, 2, 4)",
+        )
+        .unwrap();
+        assert_eq!(s.close_wakes_without_product(50).unwrap(), 2);
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups WHERE product IS NULL AND done_at = 50"), 2);
+        assert_eq!(count(&path, "SELECT done_at FROM wakeups WHERE kind = 'intake'"), 4, "an already finished row keeps its time");
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups WHERE product = 'alpha' AND done_at IS NULL"), 1);
+        assert_eq!(s.close_wakes_without_product(60).unwrap(), 0);
+    }
+
+    #[test]
+    fn retiring_products_not_served_removes_their_loop_state_and_keeps_the_others() {
+        let (_d, path, s) = open();
+        for product in ["kept", "Kept", "old name"] {
+            s.record_sweep(LoopKind::Merge, product, 10).unwrap();
+            s.record_run_end(LoopKind::Deploy, product, 20, crate::store::loops::Recorded::Panic).unwrap();
+        }
+        assert_eq!(s.retire_unserved(&["kept".to_string()], 50).unwrap(), 0, "only wake-ups are counted");
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM daemon_unit_loops WHERE product <> 'kept'"), 0);
+        assert_eq!(s.last_sweep(LoopKind::Merge, "kept").unwrap(), Some(10));
+        assert!(s.loop_state(LoopKind::Deploy, "kept").unwrap().unwrap().backoff_until.is_some(), "a served product's back-off is kept");
+    }
+
+    #[test]
+    fn an_old_wakeups_table_gains_the_product_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE wakeups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, project TEXT, issue TEXT, reason TEXT NOT NULL,
+                    queued_at INTEGER NOT NULL, not_before INTEGER NOT NULL, taken_at INTEGER, done_at INTEGER,
+                    attempts INTEGER NOT NULL DEFAULT 0, restarts INTEGER NOT NULL DEFAULT 0
+                 );
+                 INSERT INTO wakeups (kind, reason, queued_at, not_before) VALUES ('deploy', 'sweep', 1, 2)",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM wakeups WHERE product IS NULL"), 1, "the old row is kept, without a product");
+        s.enqueue(wake_of("alpha", LoopKind::Implement, "p", "A"), 10, W).unwrap();
+        let (_, got) = s.take_due(LoopKind::Implement, "alpha", 100).unwrap().unwrap();
+        assert_eq!(got.product, "alpha");
+        // Opening again is harmless.
+        Store::open(&path).unwrap();
     }
 }

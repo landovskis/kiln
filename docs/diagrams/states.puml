@@ -89,8 +89,8 @@ state "Feature work items (from a human's request)" as Feature {
     SpecApproved --> InDelivery : breakdown has no findings,\ntasks created in To triage
     InDelivery --> FeatureClosed : every task closed: Done if one is Done, else Cancelled
 
-    Ideating --> FeatureHandedBack : question or review limit, a record too long,\nbudget, or three failed steps in a row
-    SpecApproved --> FeatureHandedBack : review limit, budget,\nor three failed steps in a row
+    Ideating --> FeatureHandedBack : question or review limit, budget,\na record or a station's input too long, or three failed steps in a row
+    SpecApproved --> FeatureHandedBack : review limit, budget,\na record or a station's input too long,\na stored breakdown that can no longer be used,\nan earlier specification's task in the way,\nor three failed steps in a row
     InDelivery --> FeatureHandedBack : three failed steps in a row\n(a task cannot be read)
     NeedsAnswers --> FeatureHandedBack : no person configured to be told
     SpecReview --> FeatureHandedBack : no person configured to be told

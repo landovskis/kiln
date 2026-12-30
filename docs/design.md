@@ -4,7 +4,7 @@
   go in a note of their own under `docs/superpowers/specs/`, and this document is updated once they are built.
 - **Owner:** the factory's owner.
 - **Created:** 2026-12-18.
-- **Where it lives:** `docs/design.md` in the Kiln repository. The operator's guide is `docs/coordinator.md`.
+- **Where it lives:** `docs/design.md` in the Kiln repository. The operator's guide is under [`docs/guide/`](guide/running.md).
 
 This document describes Kiln without tying it to one tracker, one code host or one product. It says **the tracker** for the system
 that holds the work, a **work item** for one unit of work in it (an issue, a ticket, a story), **the code host** for
@@ -22,7 +22,7 @@ records and checks, and refuses to act when it cannot tell that acting is safe.
 ## Background
 
 The **software factory** is a line of agents that serves a repository: its settings, prompts and gate scripts
-are in the factory folder, `factory_dir`. It
+are in the factory folder, `factory_dir`, and the station prompts all products share in `agents_dir`. It
 takes a work item through triage, a plan, failing tests, code, review, evidence, a pull request (PR), a merge and a deploy.
 It runs as four Claude Code skills, `/factory-intake`, `/factory-implement`, `/factory-merge` and `/factory-deploy`, each
 kept going by `/loop`.
@@ -53,12 +53,13 @@ Kiln was built in phases, each one switched on separately:
 
 ### Related documents
 
-- `docs/coordinator.md`: how to set up, run and watch the daemon; exit codes; what is still unproven.
+- [The operator's guide](guide/running.md): how to run and watch the daemon; exit codes; what is still unproven.
 - `docs/superpowers/specs/2026-12-17-tasks-gates-guards-design.md`: the model of flows, phases, loops, tasks, gates and
   guards, with its diagrams in the folder of the same name. Status: approved, partly built.
 - `docs/superpowers/specs/2026-12-18-gui-around-the-model-design.md`: the workbench's pipeline, work item and run pages.
 - `docs/superpowers/specs/2026-12-13-cityloom-structure-design.md`: how Kiln reads today's served repository's layout.
-- `factory/cityloom/` in the Kiln repository: CityLoom's factory folder (`config.json`, `agents/`, `scripts/`).
+- `crates/kiln-runtime/factory/cityloom/` in the Kiln repository: CityLoom's factory folder (`config.json`, `scripts/`).
+- `crates/kiln-runtime/factory/agents/`: the station prompts every product shares (`agents_dir`).
 
 ## Goals
 
@@ -80,8 +81,8 @@ Kiln was built in phases, each one switched on separately:
 
 ## Non-goals
 
-- **Replacing the stations.** The prompts in the factory folder's `agents/` and the checks in its `scripts/` are one
-  served repository's own. Kiln runs them; it does not change them.
+- **Replacing the stations.** The station prompts (shared in `agents_dir`, replaced per repository in its factory
+  folder) and the checks in a factory folder's `scripts/` are input to Kiln. Kiln runs them; it does not change them.
 - **Merging on a model's word.** In Kiln, only a person's approval of a PR's current head merges it. The product owner's
   `accepted` record is advice. (The `factory-merge` skill does merge on acceptance; Kiln does not port that.)
 - **A hosted service.** Kiln runs on one machine the owner controls (launchd on a Mac is the documented setup). There is
@@ -106,7 +107,7 @@ Kiln was built in phases, each one switched on separately:
    made twice.
 4. **A batch cannot be merged.** The last deploy is still running, or a check fails. The merge loop records a **stop**,
    which says what step stopped, why, and what state was left. Every later pass reads and records but merges nothing
-   until the person fixes the state and closes the stop in Kiln's database (`docs/coordinator.md`, "Clearing a stop").
+   until the person fixes the state and closes the stop in Kiln's database ([Clearing a stop](guide/loops/merge.md#clearing-a-stop)).
 5. **The owner wants to know where things stand.** They open `kiln-workbench`. It shows each project's pipeline, each work item's
    phase and loop runs, each run's gate and guard checks, and the daemon's health.
 
@@ -238,23 +239,29 @@ Every loop has the same safety rails:
 
 - It refuses to run unless its section of `kiln.toml` says `enabled = true`.
 - A dry run (`--dry-run`) writes nothing, takes no lock and runs no station.
-- A lock file beside the database (for example `merge.lock`) keeps two passes of the same loop apart.
+- A lock file beside the database, `<kind>-<product>.lock` (for example `merge-cityloom.lock`; [how the name is
+  made](guide/products.md#lock-files)), keeps two passes of the same loop for the same unit apart. A unit is a product, or the root repository when
+  `kiln.toml` lists no products.
 - Every live pass writes a row to a pass table, but for the feature loop, whose last run is only in `daemon_loops`.
 
 ### The daemon
 
 `kiln-runtime` is one process with three parts:
 
-- A **queue of wake-ups**.
-- A **sweep** that runs every enabled loop on a timer (every 600 s by default).
+- A **queue of wake-ups**, each naming its product.
+- A **sweep** that runs every enabled loop for every product on a timer (every 600 s by default).
+- A **worker** for each enabled loop and unit (a product, or the root repository when there are no products), so a slow
+  product's pass does not hold up another product's pass of the same loop.
 - An optional **webhook receiver** on 127.0.0.1, which turns code host and tracker events into wake-ups. It is reached
   from outside through a Cloudflare tunnel.
 
 The sweep alone is enough to keep work moving, so the webhooks only make the line faster. The daemon handles failure as
 follows:
 
-- A pass that panics is recorded, and that loop backs off: 60 s at first, doubling to 10 minutes.
-- A pass that runs past its deadline makes the daemon exit with code 70, and launchd restarts it.
+- A pass that panics is recorded, and that product's loop backs off: 60 s at first, doubling to 10 minutes. Other
+  products' runs of the loop go on.
+- A pass that runs past its deadline makes the daemon exit with code 70, and launchd restarts it. That stops every
+  product's runs; the timeout is recorded against that product's loop alone, so only it is backed off afterwards.
 - SIGTERM lets a running pass finish for `grace_secs`, then interrupts it.
 
 After a live loop run, the daemon records where every work item is (a shadow pass), at most every five minutes for each
@@ -273,7 +280,7 @@ Kiln stores everything in one SQLite file at `db_path`. The tables are:
 | Measures | `metrics_months` |
 | Stations | `station_runs`, `station_attempts` |
 | Runs | `loop_runs`, `task_runs`, `task_rounds`, `gate_runs`, `guard_runs` |
-| Daemon | `wakeups`, `deliveries`, `daemon_loops`, `hook_sources`, `daemon_meta` |
+| Daemon | `wakeups`, `deliveries`, `daemon_unit_loops`, `hook_sources`, `daemon_meta` |
 
 A missing table reads as empty, so the workbench works on an older database.
 
@@ -307,7 +314,7 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
 
 - **Command line.** `kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]` starts the daemon. The only
   commands are `kiln-runtime notify once` and `kiln-runtime metrics`. Reports go to stdout; progress and reasons go to
-  stderr. The exit codes are listed in `docs/coordinator.md`.
+  stderr. The exit codes are listed in [the command line reference](reference/cli.md).
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
   loop switches, `[runner]`, `[daemon]`, `[hooks]` and the workbench's `[workbench]`. `[daemon]`, `[hooks]`, `[ideate]`,
   `[feature]`, `[sandbox]`, `[runner.stations.*]`, `[plan]`, `[merge]`, `[deploy]`, `[notify]` and `[budget]` refuse a key they do not
@@ -339,7 +346,7 @@ These are the things that are hard to change:
 | Dependency | Used for |
 | --- | --- |
 | **The tracker** | Work items, their states, labels, relations and comments: the factory's source of truth. Reached through kiln-core's `Tracker` trait (see Shape). |
-| **The served repository's factory folder** (`factory_dir`) | The station prompts (`agents/`), the gate and batch scripts (`scripts/`: `gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from that folder, outside every checkout. CityLoom's is carried in `factory/cityloom/`. |
+| **The served repository's factory folder** (`factory_dir`) | Replaced station prompts (`agents/`), the gate and batch scripts (`scripts/`: `gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from that folder, outside every checkout. CityLoom's is carried in `crates/kiln-runtime/factory/cityloom/`. The shared prompts are in `agents_dir`. |
 | **The code host**, and `git` | Behind kiln-core's `CodeHost` trait: reading PRs, reviews and checks; pushing as the factory's own identity; merging as the person. |
 | **Docker** | The sandboxes stations and gates run in (containers of the toolchain image), and what serves them: the credential proxy, OPA and a shared Postgres. It is behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln-runtime/sandbox/provision.sh`. |
 | **`claude -p`** | Running each station. It reaches the provider through the proxy, which adds the API key. |
@@ -456,7 +463,7 @@ note, and each step is its own PR with its own tests:
 1. The remaining loops move onto the runner: build (one flow at a time), then merge, intake, ideate and feature.
 2. Flow pipelines replace `LoopKind`. The daemon's keys become phases.
 3. The optional plan phase: a flow may leave the phase out. (Planning has already left the intake loop for a loop of its
-   own: `[plan] enabled`, `plan.lock`; and the workbench's pipeline has its Plan column.)
+   own: `[plan] enabled`, `plan-<product>.lock`; and the workbench's pipeline has its Plan column.)
 4. One merge batch per flow.
 5. Blockers: merge and deploy wait for a work item's blockers, and a cancelled blocker hands the work item back.
 6. Products and repositories worked in parallel.
@@ -483,8 +490,10 @@ Every loop's first live pass is a milestone of its own: a dry run, then one watc
 - **A second product.** The host checks and `provision.sh` assume today's product's toolchain, and the deploy probe has
   a built-in default site. *Options:* name the host tools and the provisioning script in the served repository's factory
   settings, and make `site` required. *Next step:* the same decision as above.
-- **No re-plan path in stage 1.** Moving a work item from `Plan Review` back to the intake state returns the same plan to
-  `Plan Review`. A person edits the issue or hands it back. *Next step:* stage 2, with the approved specification.
+- **No re-plan path.** Moving a work item from `Plan Review` back to the intake state returns the same plan to
+  `Plan Review`. A person edits the issue or hands it back. Stage 2 added none:
+  it only exempts the tasks of an approved specification from plan approval. *Next step:* decide, after the first live plan
+  approvals, whether a rejected plan should be written again.
 - **A fix moved to another team is not detected.** A fix work item that is Cancelled or deleted leaves its batch for a
   person, and the pass says so; one moved to another team is not told from one that is still open.
 - **Change failure is over deployed batches.** A batch is a merge sha; its figures are read from its work items'
@@ -496,7 +505,7 @@ Every loop's first live pass is a milestone of its own: a dry run, then one watc
   the bundle import from a real sandbox, Claude through the proxy with the real key, Chromium in an offline sandbox, the code host's command-line client reaching the keychain under
   launchd, the merge loop's Resume path, and `capture-app.sh`; and the stage 1 Linear reads and writes (the issue history,
   mentions, user lookup by email, assignment, a priority on creation, the viewer, the metrics query and Linear's rate-limit
-  answer). `docs/coordinator.md` lists each one under "Unproven".
+  answer). The operator's guide lists each one under "Unproven".
   *Next step:* a watched first live pass of each loop.
 - **The product owner in the sandbox.** The served repository's `product-owner.md` still describes running on the host
   (Docker, a local server), so the product owner may answer `cannot-judge` until that section is adapted. *Next step:* a
