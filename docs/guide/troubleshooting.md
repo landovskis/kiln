@@ -9,7 +9,7 @@ Kiln refuses to act when it cannot tell that acting is safe. It says why on stde
 | The daemon exits 1 | Another daemon holds the database. Run one per Docker host. |
 | The daemon exits 70 | A pass passed its deadline (`[daemon] deadline_<loop>_secs`); launchd restarts it. |
 | `the <loop> loop is not run: ...` | It is not enabled, or its settings are incomplete. |
-| `the <loop> loop was refused: ...` | A switch, the configuration or the host is not ready. |
+| `the <loop> loop (<product>) was refused: ...` | A switch, the configuration or the host is not ready. |
 | `another pass is running` | A pass of that loop holds its lock file beside the database. |
 | A token or secret file is refused | Its mode must be 0600 (`[sandbox]` files may be 0400). `chmod 600 <file>`. |
 | `the team <team> has no state named ...` | Create the state in Linear, or remove it from [`config.json`](../reference/factory-config.md). |

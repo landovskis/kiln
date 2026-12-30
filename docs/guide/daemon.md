@@ -62,7 +62,9 @@ The log (`kiln-daemon.log` in the plist) holds lines that start `kiln-runtime da
 - `the <loop> loop (<product>) ...`: a line about one product's loop, such as `... found its lock busy; its wake-up was dropped
   after N tries` or `... worker hit a store error: ...`.
 - `the <loop> loop is not run: <reason>` (at start-up): it is not enabled, or its settings are incomplete, in `kiln.toml`.
-- `the <loop> loop was refused: ...`: the pass itself refused to run (a switch, the configuration or the host is not ready).
+- `the <loop> loop (<product>) was refused: ...`: the pass itself refused to run (a switch, the configuration or the host is not
+  ready).
+- `the decisions of <product> could not be recorded: ...`: the shadow pass after a run failed; the run itself is not affected.
 - `warning: no GitHub webhook delivery for N min although sweeps found changes; check the webhook and the tunnel`: see below.
 - `info: no Linear webhook delivery ...`: the same for Linear, information only.
 - `panic in thread ...`, `loop <loop> exceeded its deadline; exiting`: see below.

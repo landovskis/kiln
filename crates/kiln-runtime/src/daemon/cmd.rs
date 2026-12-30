@@ -221,6 +221,11 @@ impl Loops {
     };
 }
 
+/// The log line for a product's loop that refused to run: the refusal's first line.
+fn refused_line(kind: LoopKind, product: &str, message: &str) -> String {
+    format!("kiln-runtime daemon: the {} loop ({product}) was refused: {}", kind.name(), message.lines().next().unwrap_or_default())
+}
+
 /// Maps a wake-up to the loop's own entry point (the loop as a plain function), for the wake-up's product alone.
 pub struct RealRunner {
     args: LoopArgs,
@@ -246,7 +251,7 @@ impl Runner for RealRunner {
             LoopKind::Ideate => (self.loops.ideate)(&args, self.mode, &mut out, &mut err),
         };
         if let LoopOutcome::Refused(message) = &outcome {
-            eprintln!("kiln-runtime daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
+            eprintln!("{}", refused_line(kind, &wake.product, message));
         }
         outcome
     }
@@ -290,7 +295,7 @@ impl Runner for InfraFirst {
             }
         {
             let message = format!("the sandboxes' infrastructure is not ready, so no sandbox was made: {why}");
-            eprintln!("kiln-runtime daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
+            eprintln!("{}", refused_line(kind, &wake.product, &message));
             return LoopOutcome::Refused(message);
         }
         self.inner.run(kind, wake)
@@ -475,7 +480,7 @@ impl Runner for RecordingRunner {
                 due
             };
             if due && let Err(e) = (self.record)(&self.args.for_unit(&wake.product)) {
-                eprintln!("kiln-runtime daemon: the decisions could not be recorded: {}", e.lines().next().unwrap_or_default());
+                eprintln!("kiln-runtime daemon: the decisions of {} could not be recorded: {}", wake.product, e.lines().next().unwrap_or_default());
             }
         }
         outcome
@@ -1590,12 +1595,13 @@ mod tests {
 
     // --- the process-wide hook
 
-    /// Runs `body` in a child copy of this test binary (it replaces the process's panic hook).
-    fn in_own_process(name: &str, expect_panic_line: bool, body: impl FnOnce()) {
+    /// Runs `body` in a child copy of this test binary (it replaces the process's panic hook, or its output is read).
+    /// What the child printed, or `None` in the child itself.
+    fn in_own_process(name: &str, expect_panic_line: bool, body: impl FnOnce()) -> Option<String> {
         const CHILD: &str = "KILN_TEST_DAEMON_CMD_OWN_PROCESS";
         if std::env::var_os(CHILD).is_some() {
             body();
-            return;
+            return None;
         }
         let path = format!("daemon::cmd::tests::{name}");
         let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1607,11 +1613,42 @@ mod tests {
         assert!(out.status.success() && text.contains("1 passed"), "child test {path} did not pass:\n{text}");
         assert!(!expect_panic_line || text.contains("panic in thread"), "the daemon's hook line is missing:\n{text}");
         assert!(!text.contains("TOKEN-IN-THE-PAYLOAD"), "the panic payload reached stderr:\n{text}");
+        Some(text)
+    }
+
+    #[test]
+    fn a_refusal_and_a_failed_recording_name_the_product() {
+        let said = in_own_process("a_refusal_and_a_failed_recording_name_the_product", false, || {
+            fn refuse(_: &LoopArgs, _: Mode, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+                LoopOutcome::Refused("switched off\nsecond line".into())
+            }
+            fn refuse_work(a: &LoopArgs, m: Mode, _: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+                refuse(a, m, out, err)
+            }
+            fn refuse_deploy(a: &LoopArgs, m: Mode, _: bool, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+                refuse(a, m, out, err)
+            }
+            let args = LoopArgs::new("c".into(), ".".into());
+            let loops = Loops { deploy: refuse_deploy, merge: refuse, intake: refuse_work, plan: refuse_work, implement: refuse_work, ideate: refuse };
+            let wake = |kind, product: &str| Wake { product: product.into(), ..wake_of(kind, Reason::Sweep) };
+            RealRunner { args: args.clone(), mode: Mode::Live, loops }.run(LoopKind::Merge, &wake(LoopKind::Merge, "Shop"));
+            InfraFirst::new(Recorder::ok(), Arc::new(|| Err("no proxy".into()))).run(LoopKind::Plan, &wake(LoopKind::Plan, "Docs"));
+            RecordingRunner::new(Recorder::ok(), args, Mode::Live, |_| Err("Linear is down".into()), || 1_000)
+                .run(LoopKind::Deploy, &wake(LoopKind::Deploy, "Site"));
+        });
+        let Some(said) = said else { return };
+        for line in [
+            "kiln-runtime daemon: the merge loop (Shop) was refused: switched off\n",
+            "kiln-runtime daemon: the plan loop (Docs) was refused: the sandboxes' infrastructure is not ready, so no sandbox was made: no proxy\n",
+            "kiln-runtime daemon: the decisions of Site could not be recorded: Linear is down\n",
+        ] {
+            assert!(said.contains(line), "missing {line:?} in:\n{said}");
+        }
     }
 
     #[test]
     fn the_daemons_handlers_replace_the_default_panic_hook() {
-        in_own_process("the_daemons_handlers_replace_the_default_panic_hook", true, || {
+        let _ = in_own_process("the_daemons_handlers_replace_the_default_panic_hook", true, || {
             install_process_handlers();
             let result = std::thread::Builder::new().name("worker-x".into()).spawn(|| panic!("TOKEN-IN-THE-PAYLOAD {}", 1)).unwrap().join();
             assert!(result.is_err());
@@ -1620,7 +1657,7 @@ mod tests {
 
     #[test]
     fn the_runner_does_not_reinstall_handlers_after_a_run() {
-        in_own_process("the_runner_does_not_reinstall_handlers_after_a_run", false, || {
+        let _ = in_own_process("the_runner_does_not_reinstall_handlers_after_a_run", false, || {
             fn merge(_: &LoopArgs, _: Mode, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
                 // What every live pass does when it starts.
                 crate::sandbox::install_signal_handlers();
