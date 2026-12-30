@@ -9,7 +9,7 @@
 'use strict';
 
 const MAX_FIELD = 300;
-const plain = (v) => typeof v === 'string' && v.length > 0 && [...v].length <= MAX_FIELD && !/[\u0000-\u001f\u007f]/.test(v);
+const plain = (v) => typeof v === 'string' && v.length > 0 && [...v].length <= MAX_FIELD && !/\p{Cc}/u.test(v);
 
 // The action a line says, or {error}. Same rules as `parse_action` in explore/driver.rs.
 function parseAction(line) {

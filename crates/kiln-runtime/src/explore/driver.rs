@@ -122,6 +122,12 @@ mod tests {
         ] {
             assert!(parse_action(line).is_err(), "{line}");
         }
+        for control in ["\u{85}", "\u{7f}", "\u{0}"] {
+            let line = serde_json::json!({"action": "read_text", "selector": format!("a{control}b")}).to_string();
+            assert!(parse_action(&line).is_err(), "{control:?}");
+        }
+        let emoji = "\u{1F600}".repeat(MAX_FIELD);
+        assert!(parse_action(&serde_json::json!({"action": "read_text", "selector": emoji}).to_string()).is_ok(), "characters, not bytes");
         let long = "a".repeat(MAX_FIELD + 1);
         assert!(parse_action(&serde_json::json!({"action": "read_text", "selector": long}).to_string()).is_err());
         let exact = "a".repeat(MAX_FIELD);

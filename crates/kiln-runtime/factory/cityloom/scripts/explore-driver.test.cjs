@@ -27,6 +27,8 @@ test('a missing, wrong, extra or unreasonable field is refused', () => {
     '{"action":"read_text","selector":"a\\nb"}', '{"action":"screenshot","name":"../x"}', '{"action":"screenshot","name":"a.png"}', '{"action":"screenshot","name":"-a"}']) {
     assert.ok(parseAction(line).error, line);
   }
+  for (const control of ['\u0085', '\u007f', '\u0000']) assert.ok(parseAction(JSON.stringify({ action: 'read_text', selector: `a${control}b` })).error, control);
+  assert.ok(!parseAction(JSON.stringify({ action: 'read_text', selector: '\u{1F600}'.repeat(300) })).error, 'characters, not bytes');
   assert.ok(parseAction(JSON.stringify({ action: 'read_text', selector: 'a'.repeat(301) })).error);
   assert.ok(!parseAction(JSON.stringify({ action: 'read_text', selector: 'a'.repeat(300) })).error);
 });
