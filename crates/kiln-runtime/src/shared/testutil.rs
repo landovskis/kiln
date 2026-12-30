@@ -40,6 +40,7 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
     Config {
         repo: "o/r".to_string(),
         factory_dir: PathBuf::from("/f"),
+        agents_dir: None,
         allowed_authors: vec![],
         place: PlaceConfig {
             intake: "Todo".to_string(),
