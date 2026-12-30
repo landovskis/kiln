@@ -19,6 +19,10 @@ work item from `To triage` on.
   `explore.md` and `dedupe.md`. A pass is refused, saying why, when a status or label is not configured, the team lacks
   `Bug review`, `Bug review` has the name of another status, or `kiln.toml` has **no `[notify]` section**: every bug waits for a
   person, and nobody would be told of one.
+- **The station's timeout must cover the session.** The driver ends a session at `max_minutes`, but the station's own timeout
+  (`[runner] timeout_seconds`, or `[runner.stations.explore]`) kills it wherever it is, and nothing is written when it does, so
+  the next pass would start another. A pass is refused when that timeout is shorter than `max_minutes` (30 minutes: 1800
+  seconds); allow a few minutes more for the app to build inside the session.
 - **A run is a work item.** Kiln makes `Exploratory run <date>` in the done state with the label `exploratoryRun`, and writes
   everything it does to it as `**Factory · …**` records: started, crawl, explore, replay, dedupe, one `bug` record for each bug
   it filed, finished. A pass that is killed continues at the first step with no record, so nothing is crawled, explored,
@@ -48,8 +52,9 @@ work item from `To triage` on.
 - **Judging.** Only a person moves a bug; Kiln never does. Move it to `To triage` and it is an ordinary work item (triage, a
   plan, and a person's approval of the plan, as it is no task of an approved specification), or to `Cancelled` and put the
   reason in a comment, which later runs read. Moves back into `Bug review` leave it waiting.
-- **When a run fails.** A crawl that fails, or a run that is cut short and found open again past its limit, ends the run and
-  counts. After `max_failed_runs` in a row the loop pauses itself and comments on the latest run item, mentioning the owner:
+- **When a run fails.** A crawl that fails, or a run left open for longer than `interval_hours` (the daemon was down, or a step
+  fails on every sweep), ends the run and counts. A run takes one step a sweep, so a full one takes an hour or more. A station
+  refused for the work item's token cap ends the run `cost cap`, which is normal and counts for nothing. After `max_failed_runs` in a row the loop pauses itself and comments on the latest run item, mentioning the owner:
   comment `resume` there, as a person in `allowed_authors`, to go on. A run that stops at a limit (turns, time, bugs) is
   normal and counts for nothing.
 - **Running it.** The daemon runs the loop on its sweep, once per product in the clone of its primary repository; webhooks do not

@@ -511,6 +511,11 @@ fn run_with(
 
 /// How the reason of a station refused because its work item has spent its token cap begins; `budget_hand_back` knows it by this.
 const BUDGET_REFUSED: &str = "REFUSED budget: ";
+/// Whether a station's failure reason says its work item has spent its token cap (and not that the cap could not be read).
+pub(crate) fn is_budget_refusal(why: &str) -> bool {
+    why.starts_with(BUDGET_REFUSED)
+}
+
 /// The text of the hand-back of a work item whose station was refused for its token cap: the reason `budget` alone on the first
 /// line (`metrics` groups hand-backs by it), then what happened and how a person lifts the cap. `None` for any other failure,
 /// the unreadable count included. `what` names the station, as `ask`'s do.

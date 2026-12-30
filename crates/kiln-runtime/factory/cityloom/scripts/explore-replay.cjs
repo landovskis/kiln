@@ -43,7 +43,10 @@ async function shows(page, o, errors, responses) {
     }
     case 'failed_request':
       return responses.some((r) => r.method === String(o.method).toUpperCase() && r.path.toLowerCase() === String(o.path).split('?')[0].toLowerCase() && r.status === o.status);
-    default: return (await page.locator(o.selector).count()) === 0;
+    default:
+      // An element that has not rendered yet is not a missing one: let the page settle first.
+      await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+      return (await page.locator(o.selector).count()) === 0;
   }
 }
 

@@ -106,6 +106,9 @@ paused = false
 # [runner.stations.merge]
 # model = "claude-opus-5"
 # timeout_seconds = 3600
+# The explore station's session may last [explore] max_minutes, plus the app's build: its timeout must be longer than that.
+# [runner.stations.explore]
+# timeout_seconds = 2400
 
 # What a work item may spend. Optional: leave out to cap nothing, and then nothing reads the proxy's counts.
 # [budget]
@@ -188,7 +191,8 @@ paused = false
 # enabled = true
 # A run is due when none was started in this many hours. Default 24.
 # interval_hours = 24
-# The most turns and the most minutes of wall clock the explore station may take. Defaults 60 and 30.
+# The most turns and the most minutes of wall clock the explore station may take. Defaults 60 and 30. The station's timeout
+# (runner timeout_seconds, or [runner.stations.explore]) must be at least max_minutes * 60: a pass is refused otherwise.
 # max_turns = 60
 # max_minutes = 30
 # The most minutes the crawl may take. Default 10.

@@ -33,7 +33,7 @@ test('a step outside the vocabulary, an address, no steps, too many, a bad langu
 });
 
 function page({ text = null, count = 0 } = {}) {
-  return { locator: () => ({ first: () => ({ innerText: async () => { if (text === null) throw new Error('none'); return text; } }), count: async () => count }) };
+  return { waitForLoadState: async () => {}, locator: () => ({ first: () => ({ innerText: async () => { if (text === null) throw new Error('none'); return text; } }), count: async () => count }) };
 }
 
 test('each kind of observation shows only when it is there', async () => {

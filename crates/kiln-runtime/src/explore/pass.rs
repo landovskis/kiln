@@ -245,6 +245,13 @@ fn step(env: &mut dyn ExploreEnv, cfg: &ExploreConfig, opts: PassOpts, run: &Run
             }
             match env.explore(&id, &sha, &map.body, &known) {
                 Ok(record) => record,
+                Err(why) if crate::sandbox::runner::is_budget_refusal(&why) => {
+                    // The work item's token cap is spent: the run ends here, normally (a run is no deliverable, so nothing is handed back).
+                    return match env.post(&id, &text::run_finished(StopReason::CostCap, stats_of(&run.records))) {
+                        Ok(()) => PassOutcome::Stepped(id, RunStep::Finish(StopReason::CostCap)),
+                        Err(e) => PassOutcome::Failed(format!("the token cap of {id} is spent ({why}) and its finish could not be posted: {e}")),
+                    };
+                }
                 Err(why) => return PassOutcome::Failed(format!("the exploring session of {id} gave nothing: {why}")),
             }
         }
@@ -740,6 +747,17 @@ mod tests {
         let mut resumed = Fake { runs: vec![crawled("CLM-7")], ..Fake::default() };
         assert_eq!(go(&mut resumed), PassOutcome::Stepped("CLM-7".into(), RunStep::NeedExplore));
         assert!(resumed.writes.iter().all(|w| !w.starts_with("crawl ")), "no second crawl: {:?}", resumed.writes);
+    }
+
+    #[test]
+    fn a_session_refused_for_the_token_cap_ends_the_run_cost_cap_and_is_no_failed_run() {
+        let mut fake = Fake { runs: vec![crawled("CLM-7")], explore: Err("REFUSED budget: CLM-7 has spent 100 of its 100 tokens".into()), ..Fake::default() };
+        assert_eq!(go(&mut fake), PassOutcome::Stepped("CLM-7".into(), RunStep::Finish(StopReason::CostCap)));
+        assert!(fake.writes.last().unwrap().ends_with("run finished** cost cap"), "{:?}", fake.writes);
+        assert!(!failed(StopReason::CostCap), "a cost cap is a normal end");
+        // Any other refusal stays a failure the next pass retries.
+        let mut other = Fake { runs: vec![crawled("CLM-7")], explore: Err("the sandbox died".into()), ..Fake::default() };
+        assert!(matches!(go(&mut other), PassOutcome::Failed(_)));
     }
 
     #[test]

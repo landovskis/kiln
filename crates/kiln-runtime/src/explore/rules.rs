@@ -89,6 +89,9 @@ pub fn next_step(records: &[RecordKind], cfg: &ExploreConfig, elapsed_minutes: u
     let Some(stopped) = records.iter().find_map(|k| if let RecordKind::Explore { stopped } = k { Some(*stopped) } else { None }) else {
         return if overdue { interrupted } else { RunStep::NeedExplore };
     };
+    // Past the crawl and the session, each step is one pass of a sweep apart and bounded by its own limits: only a run left open for
+    // longer than its interval (when the next is due) is given up.
+    let overdue = elapsed_minutes > u64::from(cfg.interval_hours) * 60;
     if !has(|k| matches!(k, RecordKind::Replay)) {
         return if overdue { interrupted } else { RunStep::NeedReplay };
     }
@@ -301,10 +304,41 @@ mod tests {
     }
 
     #[test]
+    fn a_run_walked_at_the_sweeps_pace_files_every_bug_before_it_is_interrupted() {
+        // One step a sweep of ten minutes: the crawl, the session at its limit, the replay, the duplicate check, then five bugs.
+        let c = cfg();
+        let mut records = vec![started()];
+        let mut minutes = 0;
+        let mut filed = 0;
+        loop {
+            let step = next_step(&records, &c, minutes);
+            match step {
+                RunStep::NeedCrawl => records.push(RecordKind::Crawl),
+                RunStep::NeedExplore => {
+                    records.push(explored(StopReason::Finished));
+                    minutes += u64::from(c.max_minutes);
+                }
+                RunStep::NeedReplay => records.push(RecordKind::Replay),
+                RunStep::NeedDedupe => records.push(RecordKind::Dedupe { selected: 5, left_out: 0 }),
+                RunStep::File => {
+                    filed += 1;
+                    records.push(bug(filed));
+                }
+                RunStep::Finish(reason) => {
+                    assert_eq!((reason, filed), (StopReason::Finished, 5), "at minute {minutes}");
+                    return;
+                }
+                other => panic!("{other:?}"),
+            }
+            minutes += 10;
+        }
+    }
+
+    #[test]
     fn a_run_whose_bugs_are_all_filed_finishes_normally_however_old_it_is() {
         let c = cfg();
         let records = [started(), RecordKind::Crawl, explored(StopReason::Finished), RecordKind::Replay, RecordKind::Dedupe { selected: 1, left_out: 0 }];
-        assert_eq!(next_step(&records, &c, 9999), RunStep::Finish(StopReason::Interrupted), "a bug still to file is cut short");
+        assert_eq!(next_step(&records, &c, 9999), RunStep::Finish(StopReason::Interrupted), "a bug still to file is cut short, but only after the interval");
         let mut done = records.to_vec();
         done.push(bug(1));
         assert_eq!(next_step(&done, &c, 9999), RunStep::Finish(StopReason::Finished));

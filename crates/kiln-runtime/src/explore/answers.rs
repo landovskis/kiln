@@ -79,7 +79,7 @@ pub const EXPLORE_SCHEMA: &str = r#"{
               "selector": { "type": "string" },
               "method": { "type": "string" },
               "path": { "type": "string" },
-              "status": { "type": "integer", "minimum": 100, "maximum": 599 }
+              "status": { "type": "integer", "minimum": 400, "maximum": 599 }
             }
           },
           "steps": {
@@ -139,7 +139,11 @@ fn observation_of(value: Option<&Value>) -> Result<Observation, String> {
         Some("console_error") => Ok(Observation::ConsoleError(text("text")?)),
         Some("visible_text") => Ok(Observation::VisibleText { selector: text("selector")?, text: text("text")? }),
         Some("failed_request") => {
-            let status = o.get("status").and_then(Value::as_u64).filter(|s| (100..600).contains(s)).ok_or("`status` is missing")?;
+            let status = o
+                .get("status")
+                .and_then(Value::as_u64)
+                .filter(|s| (400..600).contains(s))
+                .ok_or("`status` is missing, or is not an error status (400 to 599)")?;
             Ok(Observation::FailedRequest { method: text("method")?, path: text("path")?, status: u16::try_from(status).map_err(|_| "`status` is missing")? })
         }
         Some("missing_element") => Ok(Observation::MissingElement(text("selector")?)),
@@ -367,6 +371,8 @@ mod tests {
             json!({"kind": "visible_text", "text": "NaN"}),
             json!({"kind": "failed_request", "method": "GET", "path": "/api"}),
             json!({"kind": "failed_request", "method": "GET", "path": "/api", "status": 99}),
+            json!({"kind": "failed_request", "method": "GET", "path": "/map.html", "status": 200}),
+            json!({"kind": "failed_request", "method": "GET", "path": "/map.html", "status": 399}),
             json!({"kind": "missing_element"}),
         ] {
             let explored = parse_explore(&answer(vec![with(one(), "observation", observation.clone()), one()]), 10).unwrap();

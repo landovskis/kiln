@@ -6,6 +6,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kiln_core::provider::Station;
 use kiln_core::trust::Trust;
 use kiln_core::wake::LoopKind;
 
@@ -43,6 +44,17 @@ pub(crate) fn settings(cfg: &Config) -> Result<&ExploreConfig, String> {
     }
     if cfg.notify.as_ref().is_ok_and(|n| !n.configured) {
         return Err("kiln.toml has no [notify] section, and every bug an exploratory run files waits for a person: nobody would be told of one".to_string());
+    }
+    // The driver ends a session at `max_minutes`, but the station's timeout kills it wherever it is: a shorter one cuts every session
+    // before the driver's stop, and nothing is written, so the next pass starts another.
+    if let Ok(runner) = cfg.runner() {
+        let timeout = runner.for_station(Station::Explore).timeout_seconds;
+        if timeout < u64::from(explore.max_minutes) * 60 {
+            return Err(format!(
+                "the explore station's timeout_seconds ({timeout}, [runner] or [runner.stations.explore]) is shorter than [explore] max_minutes ({}): a session would be killed before it ends",
+                explore.max_minutes
+            ));
+        }
     }
     Ok(explore)
 }
@@ -324,6 +336,28 @@ mod tests {
         let mut c = cfg(true);
         c.explore = Err(vec!["explore.max_bugz is not a setting".into()]);
         assert!(why(c).contains("max_bugz"));
+    }
+
+    #[test]
+    fn a_station_timeout_shorter_than_the_session_is_refused() {
+        let mut c = cfg(true);
+        let minutes = u64::from(c.explore().unwrap().max_minutes);
+        c.runner = Ok(crate::config::RunnerConfig {
+            model: "m".into(),
+            cpus: 2,
+            memory: "4g".into(),
+            timeout_seconds: minutes * 60 - 1,
+            source_repo: "r".into(),
+            source_remote: "origin".into(),
+            restricted_uid: 1000,
+            claude_allowed_tools: vec![],
+            per_station: Default::default(),
+            max_tokens_per_work_item: None,
+        });
+        let why = explore_refusal(&c).unwrap_err();
+        assert!(why.contains("timeout_seconds") && why.contains("max_minutes"), "{why}");
+        c.runner.as_mut().unwrap().timeout_seconds = minutes * 60;
+        assert_eq!(explore_refusal(&c), Ok(()), "as long as the session is enough");
     }
 
     #[test]

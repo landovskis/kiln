@@ -289,6 +289,10 @@ mod tests {
         cfg.explore = Ok(crate::loops::explore::testkit::settings(enabled));
         crate::loops::explore::testkit::statuses(&mut cfg);
         cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        // The session's thirty minutes fit in the station's timeout.
+        if let Ok(runner) = cfg.runner.as_mut() {
+            runner.timeout_seconds = 3600;
+        }
         cfg
     }
 
