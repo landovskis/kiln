@@ -20,8 +20,8 @@
 //! comment's time in `implement_marks`. Without that reset, an issue handed back for exhausted rounds would be handed back
 //! again by the first pass after the person lifted the label.
 
+use crate::shared::work_item_worker::WorkItemWorker;
 use kiln_core::station::Reply;
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use crate::implement::accept::OwnerInputs;
@@ -55,12 +55,11 @@ use crate::merge::station::PrepOutcome;
 use crate::shared::handback::enter_handed_back;
 use crate::shared::source::{BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts};
 use crate::store::Store;
+use implement_loop::ImplementLoop;
 use kiln_core::faults::FaultsCheck;
 use kiln_core::task::Stop;
 use to_review::ReviewReads;
 
-/// Actions one issue gets in one pass; each is a station, a gate poll or a write, followed by a fresh read.
-const MAX_ACTIONS: usize = 16;
 /// The most characters of external text (a gate report, a gap list) a hand-back carries.
 const SHOWN: usize = 6000;
 /// The author of the station-less hand-back's header.
@@ -85,10 +84,6 @@ pub const GREEN_GUARDED: &str = "green-guarded";
 /// `WASTED_RUNS` the issue is handed back, as each run costs what a good one does and every pass would start another.
 const STATION_WASTED: &str = "station-wasted";
 const WASTED_RUNS: u32 = 3;
-/// Every counter a person's "continue" resets (the merge station's included).
-const COUNTERS: [&str; 13] =
-    [GREEN, EVIDENCE, SITE_SETUP, NO_VERDICT, NOCATCH, RED, ACCEPT, GREEN_GUARDED, STATION_WASTED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
-
 // ------------------------------------------------------------------------------------------------------- the seams
 
 /// A writing station's validated answer and the bundle of its commits (unchecked bytes: the import judges them).
@@ -462,7 +457,7 @@ fn implement_once_run(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
             }
             continue;
         }
-        let (end, actions) = work_issue(env, &raw);
+        let (end, actions) = WorkItemWorker::new(ImplementLoop::new(env, &raw)).run();
         let touched = !actions.is_empty();
         if !matches!(end, End::Skipped(_)) || touched {
             taken += 1;
@@ -571,81 +566,6 @@ fn read_facts(env: &ImplementEnv, raw: &RawIssue) -> Result<(IssueFacts, IssueTe
     Ok((to_facts(&fresh, pr, merged, wt), text))
 }
 
-fn work_issue(env: &ImplementEnv, raw: &RawIssue) -> (End, Vec<String>) {
-    let mut actions = Vec::new();
-    // Whether the pre-implement hooks have run for this issue in this pass: they run once, before its first step that has a workspace.
-    let hooked = Cell::new(false);
-    for round in 0..MAX_ACTIONS {
-        if (env.interrupted)() {
-            return (End::Waiting("the pass was interrupted".to_string()), actions);
-        }
-        let (facts, text) = match read_facts(env, raw) {
-            Ok(read) => read,
-            Err(why) => return (End::Failed(why), actions),
-        };
-        if round == 0
-            && let Err(why) = continue_check(env, &facts, &text)
-        {
-            return (End::Failed(why), actions);
-        }
-        let Some(step) = next_step(&facts, &env.cfg.place, env.trust) else {
-            return (End::Skipped("not the implement loop's".to_string()), actions);
-        };
-        let flow = issue_flow(&facts, env.trust);
-        // A `tests` record that is older than the newest plan was made under other faults: the gate runs again.
-        let step =
-            if flow == Flow::Tests && matches!(step, Step::Review | Step::Evidence | Step::OpenOrEditPr | Step::Prepare) && tests_flow::stale(env, &facts) {
-                Step::Gate
-            } else {
-                step
-            };
-        match act(env, raw, &facts, &text, allowed(step, flow), flow, &hooked) {
-            Next::Again(what) => actions.push(what),
-            Next::Moved(what) => {
-                actions.push(what);
-                return (End::Skipped("the issue is in review".to_string()), actions);
-            }
-            Next::End(end) => return (end, actions),
-        }
-    }
-    (End::Waiting(format!("{MAX_ACTIONS} actions in one pass; the next pass goes on")), actions)
-}
-
-/// A "continue" is a plain comment of an allowed author (the person who runs the factory, who may share Kiln's own account):
-/// not a factory record, which Kiln itself writes, and not a stranger's word, which lifts no bound.
-fn is_continue(env: &ImplementEnv, c: &kiln_core::record::Comment) -> bool {
-    env.cfg.allowed_authors.contains(&c.author) && parse_record(c).is_none() && !c.body.trim_start().starts_with(RECORD_START)
-}
-
-/// A person's comment later than the newest hand-back is a "continue" (see `is_continue`): every counter of the issue starts again, once per such
-/// comment. The counters of the merge station live as long as the PR, so without this an issue handed back for them could never
-/// be taken up again.
-fn continue_check(env: &ImplementEnv, facts: &IssueFacts, text: &IssueText) -> Result<(), String> {
-    let id = &facts.key.identifier;
-    let Some(handed) = facts.records.iter().filter(|r| env.trust.counts(r) && matches!(r.kind, RecordKind::HandedBack { .. })).map(|r| r.created_at).max()
-    else {
-        return Ok(());
-    };
-    let Some(person) = text.comments.iter().filter(|c| c.created_at > handed && is_continue(env, c)).map(|c| c.created_at).max() else {
-        return Ok(());
-    };
-    let seen = env.store.mark(id, "continued").map_err(|e| e.to_string())?;
-    if seen.is_none_or(|at| person > at) {
-        for kind in COUNTERS {
-            env.store.reset_round(id, kind).map_err(|e| e.to_string())?;
-        }
-        env.store.set_mark(id, "continued", person).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-fn act(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &IssueText, step: Step, flow: Flow, hooked: &Cell<bool>) -> Next {
-    match act_inner(env, raw, facts, text, step, flow, hooked) {
-        Ok(next) => next,
-        Err(end) => Next::End(end),
-    }
-}
-
 /// What one action works with.
 struct Ctx<'a> {
     id: &'a str,
@@ -667,72 +587,6 @@ impl Ctx<'_> {
     /// The name of the flow's gate: its lease's step name and its words.
     fn gate_name(&self) -> &'static str {
         if self.flow == Flow::Tests { "tests" } else { "docs" }
-    }
-}
-
-fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &IssueText, step: Step, flow: Flow, hooked: &Cell<bool>) -> Result<Next, End> {
-    let id = raw.key.identifier.as_str();
-    match step {
-        Step::Skip(why) => return Err(End::Skipped(why.to_string())),
-        Step::HandBack(why) => {
-            return hand_back(env, id, &env.cfg.needs_review_label, None, why).map(|()| Next::End(End::HandedBack(why.to_string())));
-        }
-        _ => {}
-    }
-    // The worktree is the first irreversible step: a new plan is checked for a person's approval before it is made.
-    if step == Step::CreateWorkspace {
-        plan_gate(env, id, facts)?;
-    }
-    let work = WorkIssue { key: id.to_string(), branch: raw.branch.clone(), flow };
-    let ws = match env.git.ensure_workspace(&work, (env.now)()) {
-        Ok(ws) => ws,
-        Err(WorkspaceProblem::HandBack(why)) => {
-            return hand_back(env, id, &env.cfg.needs_review_label, None, &why).map(|()| Next::End(End::HandedBack(why)));
-        }
-        Err(WorkspaceProblem::Busy) => {
-            return Err(End::Waiting("the heavy steps are at their limit; the workspace is set up next pass".to_string()));
-        }
-        Err(WorkspaceProblem::Error(why)) => return failed(why),
-    };
-    if step == Step::CreateWorkspace {
-        return Ok(Next::Again(format!("workspace ready at {}", ws.dir.display())));
-    }
-    if !hooked.get() {
-        env.git.pre_implement(&work, &ws.dir).or_else(failed)?;
-        hooked.set(true);
-    }
-    let Some(head) = facts.worktree.as_ref().map(|w| w.head.clone()) else {
-        return failed("the worktree has no head");
-    };
-    let plan = plan_body(facts, text, env.trust).ok_or_else(|| End::Failed("the plan record's comment cannot be found".to_string()))?;
-    let cx = Ctx { id, raw, facts, text, plan, ws, head, work, flow };
-    // A finished gate that nobody needs any more frees its heavy slot. The gate step and Prepare keep theirs: the first collects
-    // its own, and Prepare may be driving one (the merge station's project checks of a fix, or the recheck after a rebase) that
-    // runs until a later pass reads it.
-    if !matches!(step, Step::Gate | Step::Prepare) {
-        env.gates.release(id, cx.gate_name());
-    }
-    // The code flow's steps are its own: none of the docs or tests flows' stations runs for a code issue.
-    if flow == Flow::Code {
-        return code_flow::act_code(env, &cx, step);
-    }
-    match step {
-        Step::Build { findings } => {
-            let problems = if findings { Some(findings_text(env, &cx)?) } else { None };
-            if flow == Flow::Tests {
-                let back = problems.as_deref().map_or(tests_flow::Back::Nothing, tests_flow::Back::Findings);
-                return tests_flow::build_tests(env, &cx, back);
-            }
-            build(env, &cx, problems.as_deref())
-        }
-        Step::Gate => gate(env, &cx),
-        Step::Review => review(env, &cx),
-        Step::Evidence | Step::OpenOrEditPr => evidence(env, &cx),
-        Step::Prepare => prepare(env, &cx),
-        Step::RedBuild | Step::RedGate | Step::ImplementBuild { .. } | Step::GreenGate | Step::Rejection { .. } => {
-            Err(End::Failed("a code-flow step reached a station of another flow".to_string()))
-        }
-        Step::CreateWorkspace | Step::Skip(_) | Step::HandBack(_) => unreachable!("handled above"),
     }
 }
 
@@ -1595,6 +1449,7 @@ pub fn render_report(r: &ImplementReport, dry_run: bool) -> (String, bool) {
 
 mod accept;
 mod code_flow;
+mod implement_loop;
 mod tests_flow;
 pub mod to_review;
 
