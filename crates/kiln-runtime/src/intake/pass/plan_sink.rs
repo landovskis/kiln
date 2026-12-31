@@ -4,7 +4,7 @@ use kiln_core::task::Check;
 use crate::intake::{intake_text, plan_approval};
 use crate::shared::source::IssueText;
 
-use super::{IntakeEnv, PlanEnd, newest_counting, read_again};
+use super::{IntakeEnv, PlanEnd, newest_counting, read_again, write_hand_back};
 
 enum PlanRecord {
     Unread,
@@ -15,22 +15,38 @@ enum PlanRecord {
 }
 
 /// The plan record for one item. The planner uses the first snapshot, and the post uses the second.
-pub(super) struct PlanSink<'a> {
+pub(crate) trait PlanSink {
+    fn identifier(&self) -> &str;
+    /// Refresh the snapshot before planning and before posting. A posted record remains final for this run.
+    fn refresh(&mut self);
+    /// The current issue or the outcome that prevents planning.
+    fn issue(&self) -> Result<&IssueText, PlanEnd>;
+    /// Whether a counting plan record already exists.
+    fn check(&self) -> Check;
+    /// Distinguishes a new post from a record found on the second read.
+    fn outcome(&self) -> PlanEnd;
+    fn post(&mut self, plan: &str) -> Result<(), String>;
+    fn hand_back(&self, label: &str, text: &str) -> PlanEnd;
+}
+
+pub(super) struct TrackerPlanSink<'a> {
     env: &'a IntakeEnv<'a>,
     identifier: &'a str,
     record: PlanRecord,
 }
 
-impl<'a> PlanSink<'a> {
+impl<'a> TrackerPlanSink<'a> {
     pub(super) fn new(env: &'a IntakeEnv<'a>, identifier: &'a str) -> Self {
         Self { env, identifier, record: PlanRecord::Unread }
     }
+}
 
-    pub(super) fn identifier(&self) -> &str {
+impl PlanSink for TrackerPlanSink<'_> {
+    fn identifier(&self) -> &str {
         self.identifier
     }
 
-    pub(super) fn refresh(&mut self) {
+    fn refresh(&mut self) {
         // The runner also requests a reread after posting. A successful write establishes the record.
         if matches!(self.record, PlanRecord::Posted) {
             return;
@@ -42,7 +58,7 @@ impl<'a> PlanSink<'a> {
         };
     }
 
-    pub(super) fn issue(&self) -> Result<&IssueText, PlanEnd> {
+    fn issue(&self) -> Result<&IssueText, PlanEnd> {
         match &self.record {
             PlanRecord::Missing(issue) => Ok(issue),
             PlanRecord::Existing | PlanRecord::Posted => Err(PlanEnd::AlreadyPlanned),
@@ -51,7 +67,7 @@ impl<'a> PlanSink<'a> {
         }
     }
 
-    pub(super) fn check(&self) -> Check {
+    fn check(&self) -> Check {
         match &self.record {
             PlanRecord::Missing(_) => Check::NotPassed("no plan record".into()),
             PlanRecord::Existing | PlanRecord::Posted => Check::Passed,
@@ -60,7 +76,7 @@ impl<'a> PlanSink<'a> {
         }
     }
 
-    pub(super) fn outcome(&self) -> PlanEnd {
+    fn outcome(&self) -> PlanEnd {
         match self.record {
             PlanRecord::Existing => PlanEnd::AlreadyPlanned,
             PlanRecord::Posted => PlanEnd::Posted,
@@ -68,7 +84,7 @@ impl<'a> PlanSink<'a> {
         }
     }
 
-    pub(super) fn post(&mut self, plan: &str) -> Result<(), String> {
+    fn post(&mut self, plan: &str) -> Result<(), String> {
         let PlanRecord::Missing(issue) = &self.record else {
             return Err("no issue ready for a plan".into());
         };
@@ -79,6 +95,15 @@ impl<'a> PlanSink<'a> {
         result
     }
 
+    fn hand_back(&self, label: &str, text: &str) -> PlanEnd {
+        match write_hand_back(self.env, self.identifier, "plan", label, text, false) {
+            Ok(text) => PlanEnd::HandedBack(text),
+            Err(reason) => PlanEnd::Failed(reason),
+        }
+    }
+}
+
+impl TrackerPlanSink<'_> {
     /// Moves the issue whose plan was just posted to Plan Review and tells the person, when plans posted now need a person's
     /// approval (`[plan] require_approval_from` has come and `linear.states.planReview` is set) and the issue is not a task of
     /// an approved specification (`issue` as read just before the plan was posted). A failed move is the pass's

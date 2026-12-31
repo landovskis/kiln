@@ -14,7 +14,7 @@ use crate::sandbox::runner::budget_hand_back;
 use crate::shared::work_item_worker::PhaseLoop;
 
 use super::plan_sink::PlanSink;
-use super::{IntakeEnv, PlanEnd, TriageTexts, write_hand_back};
+use super::{IntakeEnv, PlanEnd, TriageTexts};
 
 /// What the checks found of one reply from the planner.
 enum Checked {
@@ -83,9 +83,9 @@ fn problem_list(problems: &[String]) -> String {
 }
 
 /// A failed check earns one retry, using the same issue text and the failed-checks report.
-pub(super) struct PlanLoop<'a> {
+pub(crate) struct PlanLoop<'a> {
     env: &'a IntakeEnv<'a>,
-    sink: PlanSink<'a>,
+    sink: &'a mut dyn PlanSink,
     flow: Flow,
     texts: &'a TriageTexts,
     checked: Option<Checked>,
@@ -113,7 +113,7 @@ impl PhaseLoop for PlanLoop<'_> {
         self.sink.issue()?;
         // An issue marked before the flow was switched off.
         if self.flow == Flow::Tests {
-            return Err(self.hand_back(&self.env.cfg.needs_review_label, TESTS_FLOW_OFF));
+            return Err(self.sink.hand_back(&self.env.cfg.needs_review_label, TESTS_FLOW_OFF));
         }
         Ok(())
     }
@@ -127,9 +127,9 @@ impl PhaseLoop for PlanLoop<'_> {
             Ended::Finished => self.sink.outcome(),
             Ended::BlockedAt { check: Check::HandBack(why), .. } => {
                 if let Some(Checked::Hand { label, text }) = &self.checked {
-                    self.hand_back(label, text)
+                    self.sink.hand_back(label, text)
                 } else {
-                    self.hand_back(&self.env.cfg.needs_review_label, &format!("The plan failed its checks twice:\n{why}"))
+                    self.sink.hand_back(&self.env.cfg.needs_review_label, &format!("The plan failed its checks twice:\n{why}"))
                 }
             }
             Ended::BlockedAt { check: Check::Running(reason), .. } => PlanEnd::Failed(reason),
@@ -171,7 +171,12 @@ impl<'cx> Task<PlanLoop<'cx>> for WritePlan {
 
     fn run<'a>(&'a self, cx: &mut PlanLoop, problems: Option<&str>, _: &mut GuardLog<'a, '_>) -> Ran {
         let env = cx.env;
-        let issue = cx.sink.issue().expect("the plan phase read the issue");
+        let issue = match cx.sink.issue() {
+            Ok(issue) => issue,
+            Err(PlanEnd::Failed(reason)) => return Ran::Failed(reason),
+            Err(PlanEnd::Stop(stop)) => return Ran::Stop(stop),
+            Err(_) => return Ran::Failed("the issue is no longer available for planning".into()),
+        };
         let checked = match env.stations.plan(issue, cx.texts, cx.flow, problems) {
             Reply::Failed(reason) => match budget_hand_back(&reason, "planner") {
                 Some(text) => Checked::Hand { label: env.cfg.needs_review_label.clone(), text },
@@ -219,14 +224,7 @@ impl<'cx> Task<PlanLoop<'cx>> for PostPlan {
 }
 
 impl<'a> PlanLoop<'a> {
-    pub(super) fn new(env: &'a IntakeEnv<'a>, identifier: &'a str, flow: Flow, texts: &'a TriageTexts) -> Self {
-        Self { env, sink: PlanSink::new(env, identifier), flow, texts, checked: None }
-    }
-
-    fn hand_back(&self, label: &str, text: &str) -> PlanEnd {
-        match write_hand_back(self.env, self.sink.identifier(), "plan", label, text, false) {
-            Ok(text) => PlanEnd::HandedBack(text),
-            Err(reason) => PlanEnd::Failed(reason),
-        }
+    pub(crate) fn new(env: &'a IntakeEnv<'a>, sink: &'a mut dyn PlanSink, flow: Flow, texts: &'a TriageTexts) -> Self {
+        Self { env, sink, flow, texts, checked: None }
     }
 }
