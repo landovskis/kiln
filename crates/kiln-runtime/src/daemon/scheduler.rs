@@ -163,7 +163,8 @@ mod tests {
 
     use super::*;
     use crate::daemon::units::every_loop;
-    use crate::daemon::worker::{InFlight, Runner, new_slots, spawn_workers};
+    use crate::daemon::worker::product_worker::spawn_workers;
+    use crate::daemon::worker::{InFlight, Runner, new_slots};
     use crate::loops::LoopOutcome;
 
     /// The one unit of the tests that need no other.

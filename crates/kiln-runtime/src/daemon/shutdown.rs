@@ -236,7 +236,8 @@ mod tests {
     fn a_clean_stop_waits_for_every_products_run() {
         use crate::config::daemon::DaemonConfig;
         use crate::daemon::units::every_loop;
-        use crate::daemon::worker::{InFlight, Runner, new_slots, spawn_workers};
+        use crate::daemon::worker::product_worker::spawn_workers;
+        use crate::daemon::worker::{InFlight, Runner, new_slots};
         use crate::loops::LoopOutcome;
         use crate::store::Store;
         use kiln_core::wake::{LoopKind, Reason, Wake, Window};
