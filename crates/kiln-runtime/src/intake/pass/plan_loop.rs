@@ -3,7 +3,9 @@ use std::ops::ControlFlow;
 use kiln_core::faults::FaultsOutcome;
 use kiln_core::record::{Record, RecordKind, parse_record};
 use kiln_core::redact::redact;
+use kiln_core::run::{Ended, GuardLog};
 use kiln_core::station::Reply;
+use kiln_core::task::{Check, Context, Gate, Loop, Ran, Task};
 
 use crate::intake::intake_text::{self, TESTS_FLOW_OFF};
 use crate::intake::plan_approval;
@@ -82,58 +84,165 @@ fn problem_list(problems: &[String]) -> String {
     problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")
 }
 
+/// What the second read or the successful write established about the plan record.
+enum PlanRecord {
+    Missing,
+    Existing,
+    Posted,
+    Unreadable(String),
+}
+
 /// A failed check earns one retry, using the same issue text and the failed-checks report.
 pub(super) struct PlanLoop<'a> {
     env: &'a IntakeEnv<'a>,
     identifier: &'a str,
     flow: Flow,
     texts: &'a TriageTexts,
-    retry: Option<(IssueText, String)>,
+    issue: Option<IssueText>,
+    checked: Option<Checked>,
+    record: PlanRecord,
+}
+
+impl Context for PlanLoop<'_> {
+    fn reread(&mut self) -> Result<(), kiln_core::task::Stop> {
+        // Only the write-plan task needs a fresh issue. The post task has already established the record.
+        if matches!(self.record, PlanRecord::Missing) {
+            match read_again(self.env, self.identifier) {
+                Ok(issue) if self.has_plan(&issue) => self.record = PlanRecord::Existing,
+                Ok(issue) => self.issue = Some(issue),
+                Err(reason) => self.record = PlanRecord::Unreadable(reason),
+            }
+        }
+        Ok(())
+    }
 }
 
 impl PhaseLoop for PlanLoop<'_> {
     type Outcome = PlanEnd;
 
-    fn step(&mut self) -> ControlFlow<PlanEnd> {
-        let (issue, returned_with) = match self.retry.take() {
-            Some((issue, problems)) => (issue, Some(problems)),
-            None => match self.read_issue() {
-                Ok(issue) => (issue, None),
-                Err(outcome) => return ControlFlow::Break(outcome),
-            },
-        };
-        let env = self.env;
-        let reply = match env.stations.plan(&issue, self.texts, self.flow, returned_with.as_deref()) {
-            Reply::Failed(reason) => {
-                let outcome = match budget_hand_back(&reason, "planner") {
-                    Some(text) => self.hand_back(&env.cfg.needs_review_label, &text),
-                    None => PlanEnd::Failed(reason),
-                };
-                return ControlFlow::Break(outcome);
+    fn item(&self) -> &str {
+        self.identifier
+    }
+
+    fn start(&mut self) -> Result<(), PlanEnd> {
+        self.issue = Some(self.read_issue()?);
+        Ok(())
+    }
+
+    fn tasks(&self) -> Loop<Self> {
+        Loop { tasks: vec![Box::new(WritePlan), Box::new(PostPlan)] }
+    }
+
+    fn finish(&mut self, ended: Ended) -> ControlFlow<PlanEnd> {
+        let outcome = match ended {
+            Ended::Finished if matches!(self.record, PlanRecord::Existing) => PlanEnd::AlreadyPlanned,
+            Ended::Finished => PlanEnd::Posted,
+            Ended::BlockedAt { check: Check::HandBack(why), .. } => {
+                if let Some(Checked::Hand { label, text }) = &self.checked {
+                    self.hand_back(label, text)
+                } else {
+                    self.hand_back(&self.env.cfg.needs_review_label, &format!("The plan failed its checks twice:\n{why}"))
+                }
             }
-            Reply::Bad(reason) | Reply::Wasted(reason) => return ControlFlow::Break(PlanEnd::Failed(reason)),
-            Reply::Stop(stop) => return ControlFlow::Break(PlanEnd::Stop(stop)),
-            Reply::Done(reply) => redact(&reply, env.secrets),
-        };
-        let outcome = match check_reply(env, self.flow, &reply) {
-            Checked::Passed(plan) => self.post_plan(&plan),
-            Checked::Hand { label, text } => self.hand_back(&label, &text),
-            Checked::Stop(reason) => PlanEnd::Failed(reason),
-            Checked::Problems(problems) if returned_with.is_none() => {
-                self.retry = Some((issue, problem_list(&problems)));
-                return ControlFlow::Continue(());
-            }
-            Checked::Problems(problems) => {
-                self.hand_back(&env.cfg.needs_review_label, &format!("The plan failed its checks twice:\n{}", problem_list(&problems)))
-            }
+            Ended::BlockedAt { check: Check::Running(reason), .. } => PlanEnd::Failed(reason),
+            Ended::Stopped(stop) => PlanEnd::Stop(stop),
+            Ended::FailedAt { why, .. } | Ended::RefusedAt { why, .. } => PlanEnd::Failed(why),
+            Ended::BlockedAt { check, .. } => PlanEnd::Failed(format!("unexpected plan gate: {check:?}")),
         };
         ControlFlow::Break(outcome)
     }
 }
 
+/// The planner sees the same issue on both attempts. Only the failed checks go back to it.
+struct WritePlan;
+
+impl Gate<PlanLoop<'_>> for WritePlan {
+    fn name(&self) -> &'static str {
+        "plan checks"
+    }
+
+    fn check(&self, cx: &PlanLoop) -> Check {
+        match &cx.checked {
+            None => Check::NotPassed("no plan".into()),
+            Some(Checked::Passed(_)) => Check::Passed,
+            Some(Checked::Problems(problems)) => Check::NotPassed(problem_list(problems)),
+            Some(Checked::Hand { text, .. }) => Check::HandBack(text.clone()),
+            Some(Checked::Stop(reason)) => Check::Running(reason.clone()),
+        }
+    }
+}
+
+impl<'cx> Task<PlanLoop<'cx>> for WritePlan {
+    fn name(&self) -> &'static str {
+        "write the plan"
+    }
+
+    fn gates(&self) -> Vec<&dyn Gate<PlanLoop<'cx>>> {
+        vec![self]
+    }
+
+    fn run<'a>(&'a self, cx: &mut PlanLoop, problems: Option<&str>, _: &mut GuardLog<'a, '_>) -> Ran {
+        let env = cx.env;
+        let issue = cx.issue.as_ref().expect("the plan phase read the issue");
+        let checked = match env.stations.plan(issue, cx.texts, cx.flow, problems) {
+            Reply::Failed(reason) => match budget_hand_back(&reason, "planner") {
+                Some(text) => Checked::Hand { label: env.cfg.needs_review_label.clone(), text },
+                None => return Ran::Failed(reason),
+            },
+            Reply::Bad(reason) | Reply::Wasted(reason) => return Ran::Failed(reason),
+            Reply::Stop(stop) => return Ran::Stop(stop),
+            Reply::Done(reply) => check_reply(env, cx.flow, &redact(&reply, env.secrets)),
+        };
+        cx.checked = Some(checked);
+        Ran::Ran("planner answered".into())
+    }
+}
+
+struct PostPlan;
+
+impl Gate<PlanLoop<'_>> for PostPlan {
+    fn name(&self) -> &'static str {
+        "counting plan record"
+    }
+
+    fn check(&self, cx: &PlanLoop) -> Check {
+        match &cx.record {
+            PlanRecord::Missing => Check::NotPassed("no plan record".into()),
+            PlanRecord::Existing | PlanRecord::Posted => Check::Passed,
+            PlanRecord::Unreadable(reason) => Check::Running(reason.clone()),
+        }
+    }
+}
+
+impl<'cx> Task<PlanLoop<'cx>> for PostPlan {
+    fn name(&self) -> &'static str {
+        "post the plan"
+    }
+
+    fn gates(&self) -> Vec<&dyn Gate<PlanLoop<'cx>>> {
+        vec![self]
+    }
+
+    fn run<'a>(&'a self, cx: &mut PlanLoop, _: Option<&str>, _: &mut GuardLog<'a, '_>) -> Ran {
+        let Some(Checked::Passed(plan)) = &cx.checked else {
+            return Ran::Failed("no checked plan to post".into());
+        };
+        let id = cx.identifier;
+        if let Err(e) = cx.env.writer.post_comment(id, &intake_text::plan(plan)) {
+            return Ran::Failed(format!("{id}: the plan could not be posted: {e}"));
+        }
+        cx.record = PlanRecord::Posted;
+        let issue = cx.issue.as_ref().expect("the plan record gate read the issue");
+        match cx.hold_for_approval(issue) {
+            Ok(()) => Ran::Ran("plan posted".into()),
+            Err(reason) => Ran::Failed(reason),
+        }
+    }
+}
+
 impl<'a> PlanLoop<'a> {
     pub(super) fn new(env: &'a IntakeEnv<'a>, identifier: &'a str, flow: Flow, texts: &'a TriageTexts) -> Self {
-        Self { env, identifier, flow, texts, retry: None }
+        Self { env, identifier, flow, texts, issue: None, checked: None, record: PlanRecord::Missing }
     }
 
     fn read_issue(&self) -> Result<IssueText, PlanEnd> {
@@ -142,7 +251,7 @@ impl<'a> PlanLoop<'a> {
             return Err(PlanEnd::Failed("a dry run plans nothing".to_string()));
         }
         let issue = read_again(env, self.identifier).map_err(PlanEnd::Failed)?;
-        if newest_counting(env, &issue, |k| matches!(k, RecordKind::Plan)).is_some() {
+        if self.has_plan(&issue) {
             return Err(PlanEnd::AlreadyPlanned);
         }
         // An issue marked before the flow was switched off.
@@ -159,25 +268,8 @@ impl<'a> PlanLoop<'a> {
         }
     }
 
-    /// Posts the plan unless the issue holds a counting plan record by now (read again: one may have appeared while the
-    /// planner ran).
-    fn post_plan(&self, plan: &str) -> PlanEnd {
-        let env = self.env;
-        let id = self.identifier;
-        let now = match read_again(env, id) {
-            Ok(issue) => issue,
-            Err(reason) => return PlanEnd::Failed(reason),
-        };
-        if newest_counting(env, &now, |k| matches!(k, RecordKind::Plan)).is_some() {
-            return PlanEnd::AlreadyPlanned;
-        }
-        if let Err(e) = env.writer.post_comment(id, &intake_text::plan(plan)) {
-            return PlanEnd::Failed(format!("{id}: the plan could not be posted: {e}"));
-        }
-        match self.hold_for_approval(&now) {
-            Ok(()) => PlanEnd::Posted,
-            Err(reason) => PlanEnd::Failed(reason),
-        }
+    fn has_plan(&self, issue: &IssueText) -> bool {
+        newest_counting(self.env, issue, |k| matches!(k, RecordKind::Plan)).is_some()
     }
 
     /// Moves the issue whose plan was just posted to Plan Review and tells the person, when plans posted now need a person's

@@ -211,8 +211,9 @@ optional: without one the feature is off and the line behaves as before.
 A feature request is the exception: its five states (`Ideating`, `Needs answers`, `Spec review`, `Spec approved` and
 `In delivery`) are all tracker statuses, Kiln's turns too, since a person makes the request in one and moves it between them.
 
-How far this is built: the runner and the run types are built. The deploy loop's writes are tasks. The other loops still
-run as passes with named steps, and they move onto the runner one at a time (see Timeline).
+The deploy loop runs its writes as tasks. For each work item, the plan loop runs the planner and posts the checked plan
+as separate tasks. The implement loop selects tasks from fresh facts after each action and revisits earlier tasks when
+needed. The other loops still run as passes with named steps (see Timeline).
 
 ### The loops
 

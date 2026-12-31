@@ -2,6 +2,8 @@ use std::ops::ControlFlow;
 
 use kiln_core::facts::{IssueFacts, RawIssue};
 use kiln_core::record::{Flow, RecordKind, parse_record};
+use kiln_core::run::{Ended, GuardLog};
+use kiln_core::task::{Check, Context, Gate, Loop, Ran, Task};
 
 use crate::implement::rules::{Step, issue_flow, next_step};
 use crate::implement::workspace::{WorkIssue, WorkspaceProblem};
@@ -19,43 +21,177 @@ const MAX_ACTIONS: usize = 16;
 const COUNTERS: [&str; 13] =
     [GREEN, EVIDENCE, SITE_SETUP, NO_VERDICT, NOCATCH, RED, ACCEPT, GREEN_GUARDED, STATION_WASTED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
 
-/// Advances one item through implementation, reading fresh facts before each action.
+/// A task can be due again with different inputs, for example after a review or a rebase.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImplementTask {
+    Workspace,
+    Build,
+    Gate,
+    RedBuild,
+    RedGate,
+    Implement,
+    GreenGate,
+    Review,
+    Evidence,
+    Prepare,
+    Rejection,
+    HandBack,
+}
+
+impl ImplementTask {
+    fn for_step(step: Step) -> Option<Self> {
+        Some(match step {
+            Step::CreateWorkspace => Self::Workspace,
+            Step::Build { .. } => Self::Build,
+            Step::Gate => Self::Gate,
+            Step::RedBuild => Self::RedBuild,
+            Step::RedGate => Self::RedGate,
+            Step::ImplementBuild { .. } => Self::Implement,
+            Step::GreenGate => Self::GreenGate,
+            Step::Review => Self::Review,
+            Step::Evidence | Step::OpenOrEditPr => Self::Evidence,
+            Step::Prepare => Self::Prepare,
+            Step::Rejection { .. } => Self::Rejection,
+            Step::HandBack(_) => Self::HandBack,
+            Step::Skip(_) => return None,
+        })
+    }
+}
+
+struct Pending {
+    facts: IssueFacts,
+    text: IssueText,
+    flow: Flow,
+    step: Step,
+}
+
+/// The current facts select the next task. Only a task that advances the item triggers another read.
 pub(super) struct ImplementLoop<'a> {
     env: &'a ImplementEnv<'a>,
     raw: &'a RawIssue,
+    pending: Option<Pending>,
+    end: Option<End>,
     actions: Vec<String>,
     /// The pre-implement hooks run once, before the first step that has a workspace.
     hooked: bool,
 }
 
+impl Context for ImplementLoop<'_> {
+    fn reread(&mut self) -> Result<(), kiln_core::task::Stop> {
+        if self.end.is_none() {
+            match self.read_next() {
+                Ok(pending) => self.pending = Some(pending),
+                Err(end) => self.end = Some(end),
+            }
+        }
+        Ok(())
+    }
+}
+
 impl PhaseLoop for ImplementLoop<'_> {
     type Outcome = (End, Vec<String>);
 
-    fn step(&mut self) -> ControlFlow<Self::Outcome> {
-        let end = match self.next_action() {
-            Ok(Next::Again(what)) => {
-                self.actions.push(what);
-                if self.actions.len() < MAX_ACTIONS {
-                    return ControlFlow::Continue(());
-                }
-                End::Waiting(format!("{MAX_ACTIONS} actions in one pass; the next pass goes on"))
-            }
-            Ok(Next::Moved(what)) => {
-                self.actions.push(what);
-                End::Skipped("the issue is in review".to_string())
-            }
-            Ok(Next::End(end)) | Err(end) => end,
+    fn item(&self) -> &str {
+        &self.raw.key.identifier
+    }
+
+    fn start(&mut self) -> Result<(), Self::Outcome> {
+        self.pending = Some(self.read_next().map_err(|end| (end, Vec::new()))?);
+        Ok(())
+    }
+
+    fn tasks(&self) -> Loop<Self> {
+        use ImplementTask::*;
+        let flow = self.pending.as_ref().expect("the first read established the flow").flow;
+        let tasks: &[ImplementTask] = match flow {
+            Flow::Code => &[Workspace, RedBuild, RedGate, Implement, GreenGate, Review, Evidence, Prepare, Rejection, HandBack],
+            Flow::Docs | Flow::Tests => &[Workspace, Build, Gate, Review, Evidence, Prepare, HandBack],
+        };
+        Loop { tasks: tasks.iter().map(|&task| Box::new(task) as Box<dyn Task<Self>>).collect() }
+    }
+
+    fn finish(&mut self, ended: Ended) -> ControlFlow<Self::Outcome> {
+        let end = match ended {
+            Ended::Finished if self.pending.is_some() => return ControlFlow::Continue(()),
+            Ended::Finished | Ended::BlockedAt { .. } => self.end.take().expect("the item stopped"),
+            Ended::Stopped(stop) => End::Stop(stop),
+            Ended::FailedAt { why, .. } | Ended::RefusedAt { why, .. } => End::Failed(why),
         };
         ControlFlow::Break((end, std::mem::take(&mut self.actions)))
     }
 }
 
-impl<'a> ImplementLoop<'a> {
-    pub(super) fn new(env: &'a ImplementEnv<'a>, raw: &'a RawIssue) -> Self {
-        Self { env, raw, actions: Vec::new(), hooked: false }
+impl Gate<ImplementLoop<'_>> for ImplementTask {
+    fn name(&self) -> &'static str {
+        "next step"
     }
 
-    fn next_action(&mut self) -> Result<Next, End> {
+    fn check(&self, cx: &ImplementLoop) -> Check {
+        match &cx.end {
+            Some(End::Waiting(why)) => return Check::Running(why.clone()),
+            Some(End::HandedBack(why)) => return Check::HandBack(why.clone()),
+            _ => {}
+        }
+        if cx.pending.as_ref().and_then(|p| Self::for_step(p.step)) == Some(*self) { Check::NotPassed("step due".into()) } else { Check::Passed }
+    }
+}
+
+impl<'cx> Task<ImplementLoop<'cx>> for ImplementTask {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Workspace => "create workspace",
+            Self::Build => "write changes",
+            Self::Gate => "check changes",
+            Self::RedBuild => "write failing tests",
+            Self::RedGate => "red gate",
+            Self::Implement => "implement",
+            Self::GreenGate => "green gate",
+            Self::Review => "review",
+            Self::Evidence => "evidence and PR",
+            Self::Prepare => "prepare PR",
+            Self::Rejection => "address rejection",
+            Self::HandBack => "hand back",
+        }
+    }
+
+    fn gates(&self) -> Vec<&dyn Gate<ImplementLoop<'cx>>> {
+        vec![self]
+    }
+
+    fn run<'a>(&'a self, cx: &mut ImplementLoop, _: Option<&str>, _: &mut GuardLog<'a, '_>) -> Ran {
+        let pending = cx.pending.take().expect("the next step gate selected this task");
+        match cx.act(&pending.facts, &pending.text, pending.step, pending.flow) {
+            Ok(Next::Again(what)) => {
+                cx.actions.push(what.clone());
+                if cx.actions.len() == MAX_ACTIONS {
+                    cx.end = Some(End::Waiting(format!("{MAX_ACTIONS} actions in one pass; the next pass goes on")));
+                }
+                Ran::Ran(what)
+            }
+            Ok(Next::Moved(what)) => {
+                cx.actions.push(what.clone());
+                cx.end = Some(End::Skipped("the issue is in review".to_string()));
+                Ran::Ran(what)
+            }
+            Ok(Next::End(end)) | Err(end) => match end {
+                End::Failed(why) => Ran::Failed(why),
+                End::Stop(stop) => Ran::Stop(stop),
+                End::Waiting(ref why) | End::HandedBack(ref why) | End::Skipped(ref why) => {
+                    let detail = why.clone();
+                    cx.end = Some(end);
+                    Ran::Ran(detail)
+                }
+            },
+        }
+    }
+}
+
+impl<'a> ImplementLoop<'a> {
+    pub(super) fn new(env: &'a ImplementEnv<'a>, raw: &'a RawIssue) -> Self {
+        Self { env, raw, pending: None, end: None, actions: Vec::new(), hooked: false }
+    }
+
+    fn read_next(&self) -> Result<Pending, End> {
         let env = self.env;
         if (env.interrupted)() {
             return Err(End::Waiting("the pass was interrupted".to_string()));
@@ -75,7 +211,11 @@ impl<'a> ImplementLoop<'a> {
             } else {
                 step
             };
-        self.act(&facts, &text, allowed(step, flow), flow)
+        let step = allowed(step, flow);
+        if let Step::Skip(why) = step {
+            return Err(End::Skipped(why.to_string()));
+        }
+        Ok(Pending { facts, text, flow, step })
     }
 
     fn act(&mut self, facts: &IssueFacts, text: &IssueText, step: Step, flow: Flow) -> Result<Next, End> {

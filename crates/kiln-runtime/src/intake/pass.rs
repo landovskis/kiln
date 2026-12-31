@@ -1937,7 +1937,7 @@ mod tests {
 
     #[test]
     fn a_plan_that_appeared_meanwhile_is_reported_as_already_planned_not_posted() {
-        // Reads of CLM-1: the plan pass's, the worker's first read, then post_plan's, which has a plan.
+        // Reads of CLM-1: the plan pass's, the worker's first read, then the read before posting, which has a plan.
         let recorded = named(1, &["S-feasible"], vec![feasible_record(Flow::Code)]);
         let planned = named(1, &["S-feasible"], vec![feasible_record(Flow::Code), plan_comment(TRUSTED, 50)]);
         let mut q = FakeQueue::new(vec![vec![]]);
