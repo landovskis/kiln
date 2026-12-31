@@ -38,6 +38,7 @@ use crate::shared::work_item_worker::WorkItemWorker;
 use crate::store::Store;
 
 mod plan_loop;
+mod plan_sink;
 
 use plan_loop::PlanLoop;
 
