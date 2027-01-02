@@ -8,17 +8,16 @@
 use kiln_core::station::Reply;
 use kiln_core::task::Stop;
 use std::cell::RefCell;
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use crate::config::prompts::read_prompt;
-use crate::intake::intake_text::{self, TESTS_FLOW_OFF, handed_back, parse_feasible, triage_feasible};
-use crate::intake::plan_approval;
-use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
-use crate::intake::plan_repo::{plan_repo, plan_repo_for};
+use crate::intake::intake_text::{TESTS_FLOW_OFF, handed_back, parse_feasible};
 use crate::intake::queue_rules::QueueConfig;
 use crate::intake::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
 use crate::sandbox::runner::budget_hand_back;
 use kiln_core::facts::{IssueFacts, IssueKey};
+use kiln_core::faults::FaultsCheck;
 use kiln_core::place::{Place, place};
 use kiln_core::provider::{Outcome, Station};
 use kiln_core::record::{Record, RecordKind, parse_record};
@@ -36,8 +35,16 @@ use crate::sandbox::Sandbox;
 use crate::sandbox::runner::{StationJob, run_station};
 use crate::shared::handback::{enter_handed_back, labels_to_clear};
 use crate::shared::source::{IssueReader, IssueText, PrSource, SourceError};
+use crate::shared::work_item_worker::WorkItemWorker;
 use crate::store::Store;
-use kiln_core::faults::{FaultsCheck, FaultsOutcome};
+
+pub(crate) mod plan_loop;
+pub(crate) mod plan_sink;
+pub(crate) mod triage_sink;
+
+use plan_loop::PlanLoop;
+use plan_sink::TrackerPlanSink;
+use triage_sink::{TrackerTriageSink, TriageSink};
 
 pub(crate) const STOP_LOGIN: &str = "Claude login failed";
 pub(crate) const STOP_LIMIT: &str = "Claude limit reached";
@@ -111,21 +118,14 @@ fn is_feature_request(env: &IntakeEnv, issue: &IssueText) -> bool {
 /// Asks the triage station about the issue and records the verdict on it. A dry run reads nothing, calls no station
 /// and writes nothing. An issue that already has a counting feasible record is not triaged again: that record is
 /// reused (its missing label and move are completed).
-pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
+pub(crate) fn triage_issue(env: &IntakeEnv, sink: &dyn TriageSink) -> TriageEnd {
     if env.dry_run {
         return TriageEnd::DryRun;
     }
-    let id = &taken.identifier;
-    let issue = match env.issues.work_item(id) {
-        Ok(issue) => issue,
-        Err(e) => return TriageEnd::Failed(format!("{id} could not be read from Linear: {e}")),
+    let issue = match sink.read() {
+        ControlFlow::Continue(issue) => issue,
+        ControlFlow::Break(end) => return end,
     };
-    if is_feature_request(env, &issue) {
-        return TriageEnd::Skipped("it is a feature request (it has a request record), which the feature loop works".to_string());
-    }
-    if let Some(end) = reuse_record(env, taken, &issue) {
-        return end;
-    }
     // A bad answer is asked again once; a station that failed is not a verdict, and nothing is written for it.
     let mut verdict = None;
     for _ in 0..2 {
@@ -133,7 +133,7 @@ pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
             // A work item over its token cap is handed back, as every other one only a person can move on.
             Reply::Failed(reason) => {
                 return match budget_hand_back(&reason, "triage station") {
-                    Some(text) => hand_back(env, taken, &env.cfg.needs_review_label, &text),
+                    Some(text) => sink.hand_back(&env.cfg.needs_review_label, &text),
                     None => TriageEnd::Failed(reason),
                 };
             }
@@ -150,43 +150,16 @@ pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
         None => (&env.cfg.needs_review_label, NO_VERDICT),
         Some(r) => match r.verdict {
             Verdict::Feasible if r.flow == Flow::Tests => (&env.cfg.needs_review_label, TESTS_FLOW_OFF),
-            Verdict::Feasible => return record_feasible(env, taken, r),
+            Verdict::Feasible => return sink.record_feasible(r),
             Verdict::NeedsReview => (&env.cfg.needs_review_label, r.question.as_deref().unwrap_or(NO_VERDICT)),
             Verdict::NeedsSetup => (&env.cfg.needs_setup_label, r.question.as_deref().unwrap_or(NO_VERDICT)),
         },
     };
-    hand_back(env, taken, label, question)
+    sink.hand_back(label, question)
 }
 
 fn read_again(env: &IntakeEnv, id: &str) -> Result<IssueText, String> {
     env.issues.work_item(id).map_err(|e| format!("{id} could not be read from Linear: {e}"))
-}
-
-/// Adds the feasible label unless the issue has it.
-fn add_feasible_label(env: &IntakeEnv, id: &str, issue: &IssueText) -> Result<(), String> {
-    if !issue.labels.iter().any(|l| l == &env.cfg.feasible_label) {
-        env.writer.add_label(id, &env.cfg.feasible_label).map_err(|e| format!("{id}: the label could not be added: {e}"))?;
-    }
-    Ok(())
-}
-
-fn move_to_working(env: &IntakeEnv, id: &str) -> Result<(), String> {
-    env.writer.set_state(id, &env.cfg.place.working).map_err(|e| format!("{id}: the issue could not be moved: {e}"))
-}
-
-/// When the issue holds a counting feasible record, completes its label and move and answers with what that record
-/// says; `None` when it holds none.
-fn reuse_record(env: &IntakeEnv, taken: &Taken, issue: &IssueText) -> Option<TriageEnd> {
-    let id = &taken.identifier;
-    let (_, body) = newest_counting(env, issue, |k| matches!(k, RecordKind::TriageFeasible { .. }))?;
-    let Some((flow, [how_to_build, how_to_test, how_to_exercise])) = parse_feasible(body) else {
-        return Some(TriageEnd::Failed("the feasible record cannot be read".to_string()));
-    };
-    let done = add_feasible_label(env, id, issue).and_then(|()| move_to_working(env, id));
-    Some(match done {
-        Ok(()) => TriageEnd::Feasible { flow, texts: TriageTexts { how_to_build, how_to_test, how_to_exercise } },
-        Err(reason) => TriageEnd::Failed(reason),
-    })
 }
 
 /// A station's hand-back: adds the label, posts the question and moves the issue to Handed Back (when configured). The issue is read again first: the same question
@@ -217,48 +190,6 @@ fn notify_hand_back(notify: Option<&crate::notify::NotifyEnv>, id: &str) -> Resu
     notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, crate::notify::config::Gate::HandBack))
 }
 
-/// Removes the feasible label, adds the hand-back label and posts the question; the issue stays where it is.
-fn hand_back(env: &IntakeEnv, taken: &Taken, label: &str, question: &str) -> TriageEnd {
-    match write_hand_back(env, &taken.identifier, "triage", label, question, true) {
-        Ok(question) => TriageEnd::HandedBack(question),
-        Err(reason) => TriageEnd::Failed(reason),
-    }
-}
-
-/// Label, then record, then the move to the working state. The issue is read again first: a record or label a
-/// pass cut short left behind is not written twice, while a missing one is still completed.
-fn record_feasible(env: &IntakeEnv, taken: &Taken, r: &TriageResult) -> TriageEnd {
-    let id = &taken.identifier;
-    let now = match read_again(env, id) {
-        Ok(issue) => issue,
-        Err(reason) => return TriageEnd::Failed(reason),
-    };
-    // A record that appeared while the station ran wins: it is the one the rest of the line reads.
-    if let Some(end) = reuse_record(env, taken, &now) {
-        return end;
-    }
-    let clean = TriageResult {
-        how_to_build: redact(&r.how_to_build, env.secrets),
-        how_to_test: redact(&r.how_to_test, env.secrets),
-        how_to_exercise: redact(&r.how_to_exercise, env.secrets),
-        ..r.clone()
-    };
-    let written = (|| {
-        add_feasible_label(env, id, &now)?;
-        env.writer
-            .post_comment(id, &triage_feasible(clean.flow, &taken.from_state, &clean))
-            .map_err(|e| format!("{id}: the record could not be posted: {e}"))?;
-        move_to_working(env, id)
-    })();
-    match written {
-        Ok(()) => TriageEnd::Feasible {
-            flow: clean.flow,
-            texts: TriageTexts { how_to_build: clean.how_to_build, how_to_test: clean.how_to_test, how_to_exercise: clean.how_to_exercise },
-        },
-        Err(reason) => TriageEnd::Failed(reason),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanEnd {
     Posted,
@@ -268,163 +199,6 @@ pub enum PlanEnd {
     Stop(Stop),
     HandedBack(String),
     Failed(String),
-}
-
-/// What the checks found of one reply from the planner.
-enum Checked {
-    /// A plan that passed every check.
-    Passed(String),
-    /// What failed; the planner may be asked again once.
-    Problems(Vec<String>),
-    /// The issue is handed back at once.
-    Hand { label: String, text: String },
-    /// Nothing may be written.
-    Stop(String),
-}
-
-fn check_reply(env: &IntakeEnv, flow: Flow, reply: &str) -> Checked {
-    let plan = match parse_reply(reply) {
-        Err(problem) => return Checked::Problems(vec![problem]),
-        Ok(PlanReply::Question(question)) => {
-            return Checked::Hand { label: env.cfg.needs_review_label.clone(), text: question };
-        }
-        Ok(PlanReply::Plan(plan)) => plan,
-    };
-    let problems = check_plan(flow, &plan);
-    if !problems.is_empty() {
-        return Checked::Problems(problems);
-    }
-    // A product of several repositories needs the plan to name one; with one repository the line is not read.
-    let repos = env.cfg.product_repos();
-    if repos.len() > 1 {
-        match plan_repo(&plan) {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Checked::Problems(vec![format!("the plan must start with a line `Repo: owner/name`, one of: {}", repos.join(", "))]);
-            }
-            Err(problem) => return Checked::Problems(vec![problem]),
-        }
-        if let Err(problem) = plan_repo_for(&plan, &repos) {
-            return Checked::Problems(vec![problem]);
-        }
-    }
-    // Only the tests flow has a `## Faults` section; the code and docs flows skip the gate. The gate runs in the
-    // primary's clone, so a tests-flow plan for another repository cannot be checked yet: retrying cannot help.
-    if flow == Flow::Tests {
-        if repos.len() > 1 && plan_repo_for(&plan, &repos).is_ok_and(|r| Some(&r) != repos.first()) {
-            return Checked::Hand {
-                label: env.cfg.needs_review_label.clone(),
-                text: "tests-flow plans for a secondary repository are not supported yet".to_string(),
-            };
-        }
-        match env.faults.check(&plan, has_browser_test(&plan)) {
-            FaultsOutcome::Passed => {}
-            FaultsOutcome::Failed(report) => return Checked::Problems(vec![report]),
-            FaultsOutcome::NeedsSetup(command) => {
-                return Checked::Hand {
-                    label: env.cfg.needs_setup_label.clone(),
-                    text: format!("The faults check needs cargo-mutants. Install it with: {command}"),
-                };
-            }
-            FaultsOutcome::Unavailable(reason) => return Checked::Stop(reason),
-        }
-    }
-    Checked::Passed(plan)
-}
-
-fn problem_list(problems: &[String]) -> String {
-    problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")
-}
-
-/// Asks the planner for the issue's plan, checks it and posts it. A plan that fails a check goes back to the planner
-/// once in total, whatever the check; failing again hands the issue back. A run that failed writes nothing.
-pub fn plan_issue(env: &IntakeEnv, identifier: &str, flow: Flow, texts: &TriageTexts) -> PlanEnd {
-    if env.dry_run {
-        return PlanEnd::Failed("a dry run plans nothing".to_string());
-    }
-    let issue = match read_again(env, identifier) {
-        Ok(issue) => issue,
-        Err(reason) => return PlanEnd::Failed(reason),
-    };
-    // A plan that is there already is not asked for again.
-    if newest_counting(env, &issue, |k| matches!(k, RecordKind::Plan)).is_some() {
-        return PlanEnd::AlreadyPlanned;
-    }
-    // An issue marked before the flow was switched off. The checks of its plan in `check_reply` stay, unreached.
-    if flow == Flow::Tests {
-        return match write_hand_back(env, identifier, "plan", &env.cfg.needs_review_label, TESTS_FLOW_OFF, false) {
-            Ok(text) => PlanEnd::HandedBack(text),
-            Err(reason) => PlanEnd::Failed(reason),
-        };
-    }
-    let mut returned_with: Option<String> = None;
-    for attempt in 0..2 {
-        let hand = |label: &str, text: &str| match write_hand_back(env, identifier, "plan", label, text, false) {
-            Ok(text) => PlanEnd::HandedBack(text),
-            Err(reason) => PlanEnd::Failed(reason),
-        };
-        let reply = match env.stations.plan(&issue, texts, flow, returned_with.as_deref()) {
-            // A work item over its token cap is handed back, as every other one only a person can move on.
-            Reply::Failed(reason) => {
-                return match budget_hand_back(&reason, "planner") {
-                    Some(text) => hand(&env.cfg.needs_review_label, &text),
-                    None => PlanEnd::Failed(reason),
-                };
-            }
-            Reply::Bad(reason) | Reply::Wasted(reason) => return PlanEnd::Failed(reason),
-            Reply::Stop(stop) => return PlanEnd::Stop(stop),
-            Reply::Done(reply) => redact(&reply, env.secrets),
-        };
-        match check_reply(env, flow, &reply) {
-            Checked::Passed(plan) => return post_plan(env, identifier, &plan),
-            Checked::Hand { label, text } => return hand(&label, &text),
-            Checked::Stop(reason) => return PlanEnd::Failed(reason),
-            Checked::Problems(problems) if attempt == 0 => returned_with = Some(problem_list(&problems)),
-            Checked::Problems(problems) => {
-                return hand(&env.cfg.needs_review_label, &format!("The plan failed its checks twice:\n{}", problem_list(&problems)));
-            }
-        }
-    }
-    PlanEnd::Failed("the planner was asked twice".to_string())
-}
-
-/// Posts the plan unless the issue holds a counting plan record by now (read again: one may have appeared while the
-/// planner ran).
-fn post_plan(env: &IntakeEnv, id: &str, plan: &str) -> PlanEnd {
-    let now = match read_again(env, id) {
-        Ok(issue) => issue,
-        Err(reason) => return PlanEnd::Failed(reason),
-    };
-    if newest_counting(env, &now, |k| matches!(k, RecordKind::Plan)).is_some() {
-        return PlanEnd::AlreadyPlanned;
-    }
-    if let Err(e) = env.writer.post_comment(id, &intake_text::plan(plan)) {
-        return PlanEnd::Failed(format!("{id}: the plan could not be posted: {e}"));
-    }
-    match hold_for_approval(env, id, &now) {
-        Ok(()) => PlanEnd::Posted,
-        Err(reason) => PlanEnd::Failed(reason),
-    }
-}
-
-/// Moves the issue whose plan was just posted to Plan Review and tells the person, when plans posted now need a person's
-/// approval (`[plan] require_approval_from` has come and `linear.states.planReview` is set) and the issue is not a task of
-/// an approved specification (`issue` as read just before the plan was posted). A failed move is the pass's
-/// failure, not swallowed: the plan stays posted, and the implement loop holds an unapproved plan before it builds it.
-fn hold_for_approval(env: &IntakeEnv, id: &str, issue: &IssueText) -> Result<(), String> {
-    let (Ok(plan), Some(review)) = (&env.cfg.plan, env.cfg.place.plan_review.as_deref()) else {
-        return Ok(());
-    };
-    // The plan is posted now, so its record is dated no earlier than this reading of the clock.
-    if plan.require_approval_from.is_none_or(|from| crate::notify::system_ms() < from) {
-        return Ok(());
-    }
-    let records: Vec<Record> = issue.comments.iter().filter_map(parse_record).collect();
-    if plan_approval::is_task(&records, &|who| env.trust.allows(who)) {
-        return Ok(());
-    }
-    env.writer.set_state(id, review).map_err(|e| format!("{id}: the plan was posted but the issue could not be moved to {review}: {e}"))?;
-    env.notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, crate::notify::config::Gate::Plan))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -566,13 +340,18 @@ fn stop_pass(report: &mut IntakeReport, id: &str, stop: Stop) {
     report.stopped = Some(stop.phrase.to_string());
 }
 
-/// Plans a feasible issue and notes the outcome in the report.
-fn plan_and_report(env: &IntakeEnv, report: &mut IntakeReport, taken: &Taken, flow: Flow, texts: &TriageTexts) {
+fn plan_issue(env: &IntakeEnv, id: &str, flow: Flow, texts: &TriageTexts) -> PlanEnd {
+    let mut sink = TrackerPlanSink::new(env, id);
+    WorkItemWorker::new(PlanLoop::new(env, &mut sink, flow, texts)).run()
+}
+
+/// Notes the outcome of planning a feasible issue.
+fn report_plan(report: &mut IntakeReport, taken: &Taken, outcome: PlanEnd) {
     use kiln_core::run::Ended;
     use kiln_core::task::Ran as TaskRan;
     let id = &taken.identifier;
     let run = |task, ran, ended| IssueRun { item: id.clone(), task, ran, ended };
-    match plan_issue(env, id, flow, texts) {
+    match outcome {
         PlanEnd::Posted => {
             report.planned += 1;
             report.lines.push(format!("{id} {}: plan posted", taken.title));
@@ -602,7 +381,7 @@ fn triage_and_report(env: &IntakeEnv, report: &mut IntakeReport, taken: &Taken) 
     use kiln_core::task::Ran as TaskRan;
     let id = &taken.identifier;
     let run = |task, ran, ended| IssueRun { item: id.clone(), task, ran, ended };
-    match triage_issue(env, taken) {
+    match triage_issue(env, &TrackerTriageSink::new(env, taken)) {
         TriageEnd::Feasible { .. } => {
             report.lines.push(format!("{id} {}: feasible, waits for the plan loop", taken.title));
             report.runs.push(run(TRIAGE_TASK, TaskRan::Ran("feasible, waits for the plan loop".into()), Ended::Finished));
@@ -869,7 +648,10 @@ fn plan_once_run(env: &IntakeEnv, queue: &dyn QueueSource, history: &dyn WorkIte
             continue;
         }
         match recorded(env, &issue) {
-            Ok((flow, texts)) => plan_and_report(env, &mut report, &taken, flow, &texts),
+            Ok((flow, texts)) => {
+                let outcome = plan_issue(env, id, flow, &texts);
+                report_plan(&mut report, &taken, outcome);
+            }
             Err(reason) => report.errors.push(format!("{id}: {reason}")),
         }
     }
@@ -1312,7 +1094,7 @@ mod tests {
             secrets,
             dry_run,
         };
-        let end = triage_issue(&env, &taken(from));
+        let end = triage_issue(&env, &TrackerTriageSink::new(&env, &taken(from)));
         assert!(stations.plan_calls.borrow().is_empty(), "triage must not plan");
         let writes = writer.calls.borrow().clone();
         let station_calls = stations.calls.borrow().len();
@@ -2089,7 +1871,7 @@ mod tests {
 
     #[test]
     fn a_plan_that_appeared_meanwhile_is_reported_as_already_planned_not_posted() {
-        // Reads of CLM-1: the plan pass's, plan_issue's first read, then post_plan's, which has a plan.
+        // Reads of CLM-1: the plan pass's, the worker's first read, then the read before posting, which has a plan.
         let recorded = named(1, &["S-feasible"], vec![feasible_record(Flow::Code)]);
         let planned = named(1, &["S-feasible"], vec![feasible_record(Flow::Code), plan_comment(TRUSTED, 50)]);
         let mut q = FakeQueue::new(vec![vec![]]);
@@ -3313,7 +3095,7 @@ mod tests {
         assert_eq!(report.stopped.as_deref(), Some("Claude login failed"), "{report:?}");
         assert_eq!(refused.prompts.borrow().len(), 1, "the second issue is never tried");
         assert!(writer.calls.borrow().is_empty(), "{:?}", writer.calls.borrow());
-        // The whole path: the text it answered is checked and posted by `plan_issue`.
+        // The whole path: the text it answered is checked and posted by the worker.
         let trust = Trust::new([TRUSTED.to_string()]);
         let reader = SeqReader::one(issue(vec![]));
         let writer = FakeWriter::default();

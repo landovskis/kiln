@@ -99,7 +99,7 @@ fn Head(head: Memo<Option<ActivityHead>>) -> impl IntoView {
             {move || last_action.get().map(|text| view! { <span class="muted">{show(&text)}</span> })}
         </p>
         {move || notes.get().into_iter().map(|note| view! { <p class="note">{show(&note)}</p> }).collect_view()}
-        <p class="muted">{strings::TIMES_UTC.en}</p>
+        <p class="muted">{strings::TIMES_LOCAL.en}</p>
         {move || empty.get().map(|text| view! { <Empty text=text /> })}
     }
 }
@@ -145,8 +145,7 @@ mod tests {
     fn the_page_is_titled_activity_and_lists_the_actions_in_order() {
         let h = render(&feed(&sample::activity()));
         let text = said(&h);
-        for want in ["Activity", "CLM-12", "implement", "running", "last action 6 s ago", "Started 2024-02-29 14:00 UTC", "Times are UTC.", "14:02:11", "Read"]
-        {
+        for want in ["Activity", "CLM-12", "implement", "running", "last action 6 s ago", "Started 2024-02-29 14:00", "Times are local.", "14:02:11", "Read"] {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert_eq!(tags(&h, "h1").len(), 1);

@@ -6,7 +6,7 @@ use super::freshness;
 use crate::server::reader::ReadError;
 use crate::server::router::App;
 
-const RECORDS_NOTE: &str = "Linear records and logs are not stored; only places, runs, attempts and deploy actions are shown here.";
+const RECORDS_NOTE: &str = "Kiln does not store tracker records or logs. This history covers places, attempts and deploy actions.";
 
 /// A station row's outcome. Anything unrecognised is a failure, never "no result".
 pub(crate) fn outcome(text: &str) -> AttemptOutcome {
@@ -33,9 +33,11 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
     history.retain(|r| repos.contains(&r.repo) && r.project_id == latest.project_id);
     let place_history = history.iter().map(|r| PlacePoint { at: r.at, place: r.place.clone(), owner: r.owner }).collect();
     let repos = repos.as_slice();
-    let attempts = app
-        .reader
-        .attempts(repos, key)?
+    let attempts = app.reader.attempts(repos, key)?;
+    let mut tasks = super::running_tasks(app, repos)?;
+    let last = attempts.iter().enumerate().filter(|(_, a)| a.repo == latest.repo).max_by_key(|(_, a)| (a.ended_at, a.id));
+    let stalled_attempt = last.filter(|(_, a)| super::stalled(&latest, entry.is_some_and(|e| e.paused), &tasks, Some(a))).map(|(index, _)| index);
+    let attempts = attempts
         .into_iter()
         .map(|a| Attempt {
             station: a.station,
@@ -49,6 +51,9 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
         .collect();
     let deploy_actions = app.reader.deploy_actions(repos, key)?.into_iter().map(|d| DeployStep { at: d.at, action: d.action, detail: d.detail }).collect();
     Ok(Some(Issue {
+        stalled: stalled_attempt.is_some(),
+        stalled_attempt,
+        running: tasks.remove(key),
         fresh: freshness(app, &catalog, repos),
         key: key.to_string(),
         project,
@@ -156,7 +161,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         assert_eq!(
             issue(&app(&dir), "CLM-1").records_note,
-            "Linear records and logs are not stored; only places, runs, attempts and deploy actions are shown here."
+            "Kiln does not store tracker records or logs. This history covers places, attempts and deploy actions."
         );
     }
 

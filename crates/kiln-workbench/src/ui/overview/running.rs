@@ -55,8 +55,8 @@ fn row(item: &RunningItem) -> RunningRow {
     RunningRow {
         issue: item.issue.clone(),
         name: match item.kind {
-            RunningKind::Gate => strings::GATE_NAME.fill("name", &item.name),
-            RunningKind::Agent | RunningKind::Command => item.name.clone(),
+            RunningKind::Gate => strings::GATE_NAME.fill("name", crate::display_name(&item.name)),
+            RunningKind::Agent | RunningKind::Command => crate::display_name(&item.name).into(),
         },
         started_at: item.started_at,
         href: (item.kind == RunningKind::Agent)
@@ -233,7 +233,7 @@ mod tests {
         assert!(!render(&feed).contains("notice"));
         feed.apply(Err(ApiFailure::Busy), 1_709_214_725);
         let text = said(&render(&feed));
-        assert!(text.contains("Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
+        assert!(text.contains("Showing the last data from 2024-02-29 13:52."), "{text}");
         assert!(text.contains("CLM-12"), "{text}");
     }
 

@@ -13,7 +13,7 @@ pub const AGED_WARNING: &str = "This page has not refreshed for a while. What yo
 /// What the banner says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Freshness {
-    /// "Last recorded 2024-02-29 13:52 UTC" (UTC) or "Not fully recorded yet".
+    /// "Last recorded 2024-02-29 13:52" (local time) or "Not fully recorded yet".
     pub text: String,
     /// Present when the data is stale.
     pub warning: Option<&'static str>,
@@ -31,7 +31,7 @@ impl Freshness {
 
 pub fn freshness(fresh: &Fresh) -> Freshness {
     let text = match fresh.as_of {
-        Some(at) => format!("Last recorded {}", time::utc_text(at)),
+        Some(at) => format!("Last recorded {}", time::date_hhmm(at)),
         None => "Not fully recorded yet".to_string(),
     };
     Freshness { text, warning: fresh.stale.then_some(STALE_WARNING) }
@@ -44,13 +44,13 @@ mod tests {
     #[test]
     fn fresh_data_says_when_it_was_last_recorded() {
         let f = freshness(&Fresh { as_of: Some(1_709_214_720), stale: false });
-        assert_eq!(f, Freshness { text: "Last recorded 2024-02-29 13:52 UTC".into(), warning: None });
+        assert_eq!(f, Freshness { text: "Last recorded 2024-02-29 13:52".into(), warning: None });
     }
 
     #[test]
     fn stale_data_adds_the_warning() {
         let f = freshness(&Fresh { as_of: Some(1_709_214_720), stale: true });
-        assert_eq!(f.text, "Last recorded 2024-02-29 13:52 UTC");
+        assert_eq!(f.text, "Last recorded 2024-02-29 13:52");
         assert_eq!(f.warning, Some(STALE_WARNING));
     }
 

@@ -6,6 +6,13 @@ use crate::{Fresh, Owner, PlaceName, RunSummary};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Issue {
+    #[serde(default)]
+    pub stalled: bool,
+    /// Index in attempts of the failure blocking this issue in its current repository.
+    #[serde(default)]
+    pub stalled_attempt: Option<usize>,
+    #[serde(default)]
+    pub running: Option<String>,
     pub fresh: Fresh,
     pub key: String,
     pub project: String,

@@ -12,6 +12,7 @@ pub mod running;
 
 use chrono::DateTime;
 use kiln_api::{Counted, Fresh, Limits, MergingNote, Owner, PlaceName, ProductLimits, ProjectSummary, Waiting, fresh};
+use std::collections::BTreeMap;
 
 use crate::server::catalog::Catalog;
 use crate::server::reader::{DecisionRow, ReadError};
@@ -34,6 +35,39 @@ pub(crate) fn waiting_detail(what: Waiting) -> &'static str {
 /// An issue being worked on: someone owns it and it is neither closed nor handed back.
 pub(crate) fn in_flight(row: &DecisionRow) -> bool {
     row.owner != Owner::None && !matches!(row.place, PlaceName::Closed | PlaceName::WaitingForPerson)
+}
+
+/// Index once per poll. Keep each issue's product history in descending completion order.
+fn active_history(app: &App, repos: &[String], rows: &[DecisionRow]) -> Result<BTreeMap<String, Vec<crate::server::reader::AttemptRow>>, ReadError> {
+    let active: Vec<_> = rows.iter().filter(|r| in_flight(r)).map(|r| r.identifier.as_str()).collect();
+    let mut history = BTreeMap::new();
+    if !active.is_empty() {
+        for attempt in app.reader.active_attempts(repos, &active)? {
+            history.entry(attempt.issue.clone()).or_insert_with(Vec::new).push(attempt);
+        }
+    }
+    Ok(history)
+}
+
+/// A running retry takes precedence over a previous station failure.
+fn running_tasks(app: &App, repos: &[String]) -> Result<BTreeMap<String, String>, ReadError> {
+    let now = app.now();
+    let mut tasks = BTreeMap::new();
+    for gate in app.reader.running_steps(now)? {
+        tasks.insert(gate.issue, format!("{} gate running", gate.step));
+    }
+    for run in app.reader.running_stations(repos, now)? {
+        tasks.insert(run.issue, format!("{} running", crate::display_name(&run.station)));
+    }
+    Ok(tasks)
+}
+
+fn stalled(row: &DecisionRow, paused: bool, running: &BTreeMap<String, String>, latest: Option<&crate::server::reader::AttemptRow>) -> bool {
+    in_flight(row)
+        && !paused
+        && !running.contains_key(&row.identifier)
+        && kiln_api::waits_for_person(&row.place, row.owner).is_none()
+        && latest.is_some_and(|a| a.outcome == "failed")
 }
 
 /// The limits shown on the overview: each product's counts against its caps.
@@ -84,7 +118,7 @@ pub(crate) fn plan_summary(p: &crate::server::reader::PlanPassRow) -> String {
 }
 
 pub(crate) fn merge_summary(p: &crate::server::reader::MergePassRow) -> String {
-    format!("Merge pass: {} merged, {} handed back, {} errors.", p.merged, p.handed_back, p.errors)
+    format!("Integrate pass: {} integrated, {} handed back, {} errors.", p.merged, p.handed_back, p.errors)
 }
 
 #[cfg(test)]

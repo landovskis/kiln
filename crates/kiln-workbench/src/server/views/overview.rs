@@ -17,18 +17,15 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let catalog = app.reader.catalog()?;
     let repos = catalog.repos();
     let rows = app.reader.latest_decisions(&repos)?;
-    let running = app.reader.running_steps(app.now())?;
-    let stations = app.reader.running_stations(&repos, app.now())?;
-    let attempts = app.reader.recent_attempts(&repos, 500)?;
-    // The task within the phase: the gate running now, else the issue's last station run (the attempts are newest first).
-    let task_of = |key: &str| -> Option<String> {
-        if let Some(run) = stations.iter().find(|s| s.issue == key) {
-            return Some(format!("{} running", run.station));
-        }
-        if let Some(gate) = running.iter().find(|s| s.issue == key) {
-            return Some(format!("{} gate running", gate.step));
-        }
-        attempts.iter().find(|a| a.issue == key).map(|a| format!("{} {}", a.station, a.outcome))
+    let running = super::running_tasks(app, &repos)?;
+    let attempts = super::active_history(app, &repos, &rows)?;
+    let meta = app.reader.daemon_meta()?;
+    let mut progress = kiln_api::Progress {
+        heartbeat_age_s: meta.heartbeat_at.and_then(|at| app.now().checked_sub(at)).filter(|age| *age >= 0),
+        stopped_at: meta.stopped_at,
+        last_sweep: app.reader.daemon_loops()?.iter().filter_map(|l| l.last_sweep).max(),
+        implementation: app.reader.last_implementation()?,
+        stalled: Vec::new(),
     };
     let listed = catalog.listed_projects();
     let mut projects: Vec<ProjectSummary> = listed
@@ -54,7 +51,30 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         if in_flight(row) {
             // The product's limit on work in progress is on what is built: a feature request has none of its own.
             summary.in_flight += u32::from(row.owner != Owner::Feature);
-            summary.now.push(NowItem { key: row.identifier.clone(), title: row.title.clone(), what: row.place.phrase(), task: task_of(&row.identifier) });
+            let task = running.get(&row.identifier).cloned().or_else(|| {
+                let all = attempts.get(&row.identifier)?;
+                let mut history = all.iter().filter(|a| a.repo == row.repo);
+                let latest = history.next()?;
+                if super::stalled(row, summary.paused, &running, Some(latest)) {
+                    let failures = 1 + history.clone().take_while(|a| a.station == latest.station && a.outcome == "failed").count();
+                    progress.stalled.push(kiln_api::StalledIssue {
+                        key: row.identifier.clone(),
+                        title: row.title.clone(),
+                        project: summary.name.clone(),
+                        phase: row.place.phrase(),
+                        last_success: all
+                            .iter()
+                            .find(|a| a.outcome == "succeeded" && catalog.repos_of(&summary.product).contains(&a.repo))
+                            .map(|a| (a.station.clone(), a.ended_at)),
+                        station: latest.station.clone(),
+                        failures: failures as u32,
+                        detail: latest.detail.clone(),
+                        ended_at: latest.ended_at,
+                    });
+                }
+                Some(format!("{} {}", crate::display_name(&latest.station), latest.outcome))
+            });
+            summary.now.push(NowItem { key: row.identifier.clone(), title: row.title.clone(), what: row.place.phrase(), task });
         }
         if row.place == PlaceName::InReview {
             summary.prs_awaiting += 1;
@@ -78,14 +98,26 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let no_action = no_action_rows(app, &catalog, &configured)?;
     let completed = completed(app, &catalog, &repos, &rows)?;
     let metrics = app.reader.metrics_months(&repos)?;
-    Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, check, no_action, completed, metrics, unlisted_issues })
+    progress.stalled.sort_by_key(|r| std::cmp::Reverse(r.ended_at));
+    Ok(Overview {
+        progress: Some(progress),
+        fresh: freshness(app, &catalog, &repos),
+        projects,
+        limits,
+        waiting,
+        check,
+        no_action,
+        completed,
+        metrics,
+        unlisted_issues,
+    })
 }
 
 /// The row for one of the merge loop's open stops. No page shows more of it, so it links nowhere and says where the way to close it is.
 fn merge_stop_row(stop: &StopRow) -> AttentionRow {
     AttentionRow {
         key: None,
-        title: if stop.repo.is_empty() { "Merging is stopped".into() } else { format!("Merging is stopped in {}", stop.repo) },
+        title: if stop.repo.is_empty() { "Integration is stopped".into() } else { format!("Integration is stopped in {}", stop.repo) },
         detail: format!("Stopped at {}: {}", stop.step, stop.reason),
         link: Link {
             label: r#"Put it right, then close the stop in Kiln's database (docs/guide/loops/merge.md, "Clearing a stop")"#.into(),
@@ -187,10 +219,69 @@ mod tests {
         )
         .unwrap();
         let o = body(&app(&dir));
+        assert!(o.progress.as_ref().unwrap().stalled.is_empty());
         let task = |k: &str| o.projects[0].now.iter().find(|n| n.key == k).unwrap().task.clone();
         assert_eq!(task("CLM-1").as_deref(), Some("testwriter running"), "a running station wins over the last run");
         assert_eq!(task("CLM-2").as_deref(), Some("green gate running"), "a running gate wins");
         assert_eq!(task("CLM-3"), None, "an expired lease is not running");
+    }
+
+    #[test]
+    fn stalled_work_counts_only_the_current_streak_and_clears_on_recovery() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "BuildImplement", "implement", 10, Some("a"));
+        put(&db, "p2", "CLM-2", "BuildImplement", "implement", 10, Some("paused"));
+        put_attempt(&db, "CLM-2", "failed", 50);
+        for (at, outcome) in [(15, "failed"), (20, "succeeded"), (30, "failed"), (40, "failed")] {
+            put_attempt(&db, "CLM-1", outcome, at);
+        }
+        db.execute("INSERT INTO daemon_meta VALUES ('heartbeat_at', ?1)", [(NOW - 120).to_string()]).unwrap();
+        let p = body(&app(&dir)).progress.unwrap();
+        assert_eq!(p.heartbeat_age_s, Some(120));
+        assert_eq!(p.stalled.len(), 1);
+        let row = &p.stalled[0];
+        assert_eq!((row.failures, row.ended_at), (2, 40));
+        assert_eq!(row.last_success, Some(("build".into(), 20)));
+        let check_status = |expected| {
+            let app = app(&dir);
+            let (_, issue) = get(&app, "/api/issue/CLM-1");
+            assert_eq!(issue["stalled"], serde_json::Value::Bool(expected));
+            let pipeline = crate::server::views::pipeline::pipeline(&app, None).unwrap().unwrap();
+            let card = pipeline.columns.iter().flat_map(|c| &c.cards).find(|c| c.key == "CLM-1").unwrap();
+            assert_eq!(card.stalled, expected);
+        };
+        check_status(true);
+        db.execute("INSERT INTO station_runs VALUES (?1, 'CLM-1', 'build', 55, ?2)", rusqlite::params![REPO, NOW + 60]).unwrap();
+        check_status(false);
+        db.execute("DELETE FROM station_runs", []).unwrap();
+        put_attempt(&db, "CLM-1", "succeeded", 60);
+        check_status(false);
+        assert!(body(&app(&dir)).progress.unwrap().stalled.is_empty());
+    }
+
+    #[test]
+    fn a_handoff_keeps_the_planning_milestone_and_uses_the_current_repository_failure() {
+        use crate::server::testdb;
+        let dir = TempDir::new();
+        let db = db(&dir);
+        testdb::catalog_repo(&db, "o/second", false, (5, 5), None);
+        testdb::catalog_project(&db, "o/second", "p1", "Cityloom", "cityloom", false);
+        put(&db, "p1", "CLM-1", "BuildImplement", "implement", 10, None);
+        db.execute("UPDATE decisions SET repo = 'o/second'", []).unwrap();
+        put_attempt(&db, "CLM-1", "succeeded", 20);
+        db.execute(
+            "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at)
+            VALUES ('o/second','CLM-1','testwriter','p','x','failed','blocked',25,30)",
+            [],
+        )
+        .unwrap();
+        put_attempt(&db, "CLM-1", "failed", 30);
+        let app = app(&dir);
+        let p = body(&app).progress.unwrap();
+        assert_eq!(p.stalled[0].last_success, Some(("build".into(), 20)));
+        let (_, i) = get(&app, "/api/issue/CLM-1");
+        assert_eq!(i["attempts"][i["stalled_attempt"].as_u64().unwrap() as usize]["detail"], "blocked");
     }
 
     #[test]
@@ -257,7 +348,7 @@ mod tests {
         assert_eq!(check.len(), 1);
         assert_eq!(
             (check[0].key.as_deref(), check[0].title.as_str(), check[0].detail.as_str()),
-            (None, "Merging is stopped", "Stopped at deploy: deploy pending")
+            (None, "Integration is stopped", "Stopped at deploy: deploy pending")
         );
         assert_eq!(
             (check[0].link.label.as_str(), check[0].link.href.as_str()),
@@ -278,7 +369,7 @@ mod tests {
         let o = body(&app(&dir));
         assert_eq!(
             o.check.iter().map(|r| (r.title.as_str(), r.detail.as_str())).collect::<Vec<_>>(),
-            [("Merging is stopped in o/two", "Stopped at deploy: second"), ("Merging is stopped in o/r", "Stopped at deploy: first")]
+            [("Integration is stopped in o/two", "Stopped at deploy: second"), ("Integration is stopped in o/r", "Stopped at deploy: first")]
         );
         assert_eq!(o.limits.merging.map(|m| (m.held, m.reason)), Some((true, "second".to_string())));
     }

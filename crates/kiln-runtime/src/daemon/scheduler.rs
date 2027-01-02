@@ -91,6 +91,7 @@ fn schedule(db_path: &Path, loops: &[UnitLoop], cfg: &DaemonConfig, clock: &dyn 
     let mut store: Option<Store> = None;
     let mut started = false;
     let mut prev = clock.now_pair();
+    let mut heartbeat = None;
     while !stop.load(Ordering::SeqCst) {
         let Some(s) = &store else {
             match Store::open(db_path) {
@@ -103,11 +104,17 @@ fn schedule(db_path: &Path, loops: &[UnitLoop], cfg: &DaemonConfig, clock: &dyn 
         let result = if started { tick(s, loops, cfg, now, prev, window) } else { sweep(s, loops, now.0, window, Reason::Start).map(|()| true) };
         match result {
             Ok(swept) => {
-                started = true;
-                prev = now; // a failed tick leaves it, so the next one still sees the sleep
                 if swept {
                     notify.notify();
                 }
+                if heartbeat.is_none_or(|last| now.0.abs_diff(last) >= 15) {
+                    match s.set_daemon_meta("heartbeat_at", &now.0.to_string()) {
+                        Ok(()) => heartbeat = Some(now.0),
+                        Err(e) => eprintln!("kiln: could not record heartbeat: {e}"),
+                    }
+                }
+                started = true;
+                prev = now; // a failed tick leaves it, so the next one still sees the sleep
                 pause(stop, TICK);
             }
             Err(e) => {
@@ -163,7 +170,8 @@ mod tests {
 
     use super::*;
     use crate::daemon::units::every_loop;
-    use crate::daemon::worker::{InFlight, Runner, new_slots, spawn_workers};
+    use crate::daemon::worker::product_worker::spawn_workers;
+    use crate::daemon::worker::{InFlight, Runner, new_slots};
     use crate::loops::LoopOutcome;
 
     /// The one unit of the tests that need no other.
@@ -312,7 +320,7 @@ mod tests {
         let r = Running::start(&path, &[LoopKind::Merge, LoopKind::Intake], clock);
         wait_until("the start-up sweep", || s.last_sweep(LoopKind::Intake, UNIT).unwrap().is_some() && s.last_sweep(LoopKind::Merge, UNIT).unwrap().is_some());
         assert_eq!(s.last_sweep(LoopKind::Merge, UNIT).unwrap(), Some(5000));
-        assert!(r.notify.epoch() >= 1, "the workers were told");
+        wait_until("the workers were told", || r.notify.epoch() >= 1);
         r.stop();
         let (_, wake) = s.take_due(LoopKind::Intake, UNIT, 5000).unwrap().unwrap();
         assert_eq!(wake.reason, Reason::Start);
@@ -330,6 +338,19 @@ mod tests {
             assert!(s.take_due(kind, UNIT, 1_000_000).unwrap().is_none(), "{} was enqueued", kind.name());
             assert_eq!(s.last_sweep(kind, UNIT).unwrap(), None);
         }
+    }
+
+    #[test]
+    fn the_heartbeat_advances_between_sweeps() {
+        let (_d, path, s) = open();
+        let clock = FakeClock::new(1000);
+        let r = Running::start(&path, &[LoopKind::Merge], clock.clone());
+        let beat = || s.get_daemon_meta("heartbeat_at").unwrap();
+        wait_until("initial heartbeat", || beat().as_deref() == Some("1000"));
+        clock.advance(15);
+        wait_until("next heartbeat", || beat().as_deref() == Some("1015"));
+        assert_eq!(s.last_sweep(LoopKind::Merge, UNIT).unwrap(), Some(1000));
+        r.stop();
     }
 
     #[test]

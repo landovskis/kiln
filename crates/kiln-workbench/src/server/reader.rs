@@ -427,15 +427,24 @@ impl Reader {
         })
     }
 
-    /// The newest `limit` attempts of any issue of `repo`, newest first.
-    pub fn recent_attempts(&self, repos: &[String], limit: usize) -> Result<Vec<AttemptRow>, ReadError> {
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    pub fn last_implementation(&self) -> Result<Option<kiln_api::ImplementationPass>, ReadError> {
+        self.read(|db| {
+            db.query_row("SELECT ended_at, advanced, handed_back, stopped_on FROM implement_passes ORDER BY ended_at DESC, id DESC LIMIT 1", [], |r| {
+                Ok(kiln_api::ImplementationPass { ended_at: r.get(0)?, advanced: r.get(1)?, handed_back: r.get(2)?, stopped_on: r.get(3)? })
+            })
+            .optional()
+        })
+    }
+
+    /// Scope history to active issues so a busy neighbour cannot truncate a failure streak.
+    pub fn active_attempts(&self, repos: &[String], issues: &[&str]) -> Result<Vec<AttemptRow>, ReadError> {
         self.read(|db| {
             let mut stmt = db.prepare(
                 "SELECT id, repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at \
-                 FROM station_attempts WHERE repo IN (SELECT value FROM json_each(?1)) ORDER BY ended_at DESC, id DESC LIMIT ?2",
+                 FROM station_attempts WHERE repo IN (SELECT value FROM json_each(?1)) AND issue IN (SELECT value FROM json_each(?2)) \
+                 ORDER BY ended_at DESC, id DESC",
             )?;
-            let rows = stmt.query_map(params![repo_list(repos), limit], |r| {
+            let rows = stmt.query_map(params![repo_list(repos), serde_json::to_string(issues).unwrap_or_default()], |r| {
                 Ok(AttemptRow {
                     id: r.get(0)?,
                     repo: r.get(1)?,
@@ -673,7 +682,7 @@ mod tests {
         assert_eq!(reader.decision_history(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
         assert_eq!(reader.attempts(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
         assert_eq!(reader.deploy_actions(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
-        assert_eq!(reader.recent_attempts(&["o/r".to_string()], 5), Ok(vec![]));
+        assert_eq!(reader.active_attempts(&["o/r".to_string()], &["CLM-1"]), Ok(vec![]));
         assert_eq!(reader.intake_passes(5), Ok(vec![]));
         assert_eq!(reader.plan_passes(5), Ok(vec![]));
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
@@ -821,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn recent_attempts_are_newest_first_limited_and_of_one_repo() {
+    fn active_attempts_are_newest_first_and_scoped_to_issues_and_repos() {
         let dir = TempDir::new();
         let db = testdb::full(&dir.db());
         for (repo, issue, ended) in [("o/r", "CLM-1", 10), ("o/r", "CLM-2", 30), ("o/r", "CLM-1", 20), ("o/other", "CLM-9", 99)] {
@@ -832,8 +841,8 @@ mod tests {
             .unwrap();
         }
         let reader = Reader::open(&dir.db());
-        let attempts = reader.recent_attempts(&["o/r".to_string()], 2).unwrap();
-        assert_eq!(attempts.iter().map(|a| a.ended_at).collect::<Vec<_>>(), vec![30, 20]);
+        let attempts = reader.active_attempts(&["o/r".to_string()], &["CLM-1", "CLM-9"]).unwrap();
+        assert_eq!(attempts.iter().map(|a| a.ended_at).collect::<Vec<_>>(), vec![20, 10]);
     }
 
     /// A poll holds the writers' lock out while it reads, so the newest actions must come straight off the key's index:
@@ -960,7 +969,7 @@ mod tests {
         assert_eq!(reader.decision_history(&both, "CLM-1").unwrap().iter().map(|r| r.at).collect::<Vec<_>>(), [100, 200]);
         assert_eq!(reader.attempts(&both, "CLM-1").unwrap().iter().map(|r| r.started_at).collect::<Vec<_>>(), [100, 200]);
         assert_eq!(reader.deploy_actions(&both, "CLM-1").unwrap().iter().map(|r| r.at).collect::<Vec<_>>(), [100, 200]);
-        assert_eq!(reader.recent_attempts(&both, 9).unwrap().iter().map(|r| r.started_at).collect::<Vec<_>>(), [200, 100]);
+        assert_eq!(reader.active_attempts(&both, &["CLM-1"]).unwrap().iter().map(|r| r.started_at).collect::<Vec<_>>(), [200, 100]);
         assert_eq!(reader.latest_decisions(&[]), Ok(vec![]));
     }
 

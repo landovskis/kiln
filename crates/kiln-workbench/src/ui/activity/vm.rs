@@ -5,7 +5,7 @@ use kiln_api::{ActionRow, Activity, AgentState, AttemptOutcome};
 use crate::ui::shared::feed::Feed;
 use crate::ui::shared::router::{Route, encode};
 use crate::ui::shared::strings;
-use crate::ui::shared::time::{duration, hhmmss, utc_text};
+use crate::ui::shared::time::{date_hhmm, duration, hhmmss};
 
 /// What the activity screen shows for its feed's current state. The actions are kept apart from the rest so that their
 /// list can be updated row by row.
@@ -51,7 +51,7 @@ pub struct ActionLine {
     /// With `at`, what tells this action from the run's others.
     pub seq: u32,
     pub at: i64,
-    /// "14:02:11" (UTC).
+    /// "14:02:11" (local time).
     pub time: String,
     pub tool: String,
     /// Empty for a tool that is only named.
@@ -94,9 +94,9 @@ fn head(activity: &Activity, started_at: i64) -> ActivityHead {
     }
     ActivityHead {
         issue: activity.issue.clone(),
-        station: activity.station.clone(),
+        station: crate::display_name(&activity.station).into(),
         state: state_word(activity.state),
-        started: strings::STARTED.fill("time", &utc_text(started_at)),
+        started: strings::STARTED.fill("time", &date_hhmm(started_at)),
         last_action: activity.last_action_age_secs.map(|secs| strings::LAST_ACTION.fill("time", &duration(secs))),
         empty: (activity.actions.is_empty() && notes.is_empty()).then_some(strings::NO_ACTIONS.en),
         notes,
@@ -151,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn actions_show_oldest_first_with_utc_time_tool_and_text() {
+    fn actions_show_oldest_first_with_local_time_tool_and_text() {
         let page = page(&feed(&sample::activity()), STARTED);
         let lines: Vec<_> = page.actions.iter().map(|a| (a.time.as_str(), a.tool.as_str(), a.text.as_str())).collect();
         assert_eq!(lines, [("14:02:11", "Read", "crates/kiln-runtime/src/store/mod.rs"), ("14:02:19", "Bash", "cargo test -p kiln-runtime store::")]);
@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn the_head_says_when_the_run_started_with_its_date() {
-        assert_eq!(head(&page(&feed(&sample::activity()), STARTED)).started, "Started 2024-02-29 14:00 UTC");
+        assert_eq!(head(&page(&feed(&sample::activity()), STARTED)).started, "Started 2024-02-29 14:00");
     }
 
     #[test]

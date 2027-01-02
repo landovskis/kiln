@@ -10,3 +10,4 @@ pub(crate) mod states;
 #[cfg(test)]
 pub(crate) mod testutil;
 pub(crate) mod tls;
+pub(crate) mod work_item_worker;

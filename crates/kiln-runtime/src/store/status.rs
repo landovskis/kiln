@@ -71,9 +71,14 @@ impl Store {
 
     /// Notes that a daemon started: when (epoch seconds), which version, and its process id.
     pub fn record_daemon_start(&self, started_at: i64, version: &str, pid: u32) -> Result<(), StoreError> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("DELETE FROM daemon_meta WHERE k = 'stopped_at'", [])?;
+        self.set_daemon_meta("heartbeat_at", &started_at.to_string())?;
         self.set_daemon_meta("started_at", &started_at.to_string())?;
         self.set_daemon_meta("version", version)?;
-        self.set_daemon_meta("pid", &pid.to_string())
+        self.set_daemon_meta("pid", &pid.to_string())?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// How many wake-ups of `kind` are not finished: queued, or taken and still running.

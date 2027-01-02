@@ -36,6 +36,27 @@ macro_rules! catalogue {
 }
 
 catalogue! {
+    DAEMON_STALE = "daemon_stale": "Daemon status out of date", "État du démon périmé";
+    DAEMON_UNKNOWN = "daemon_unknown": "Daemon status unknown · No heartbeat recorded", "État du démon inconnu · Aucun signal enregistré";
+    DAEMON_STOPPED = "daemon_stopped": "Daemon stopped at {time}", "Démon arrêté à {time}";
+    DAEMON_OK = "daemon_ok": "Daemon heartbeat received within the last minute", "Signal du démon reçu dans la dernière minute";
+    DAEMON_LATE = "daemon_late": "No daemon heartbeat for {age}", "Aucun signal du démon depuis {age}";
+    DAEMON_HEALTH = "daemon_health": "Daemon health", "État du démon";
+    LAST_SWEEP = "last_sweep": "Last sweep started at {time}", "Dernier balayage lancé à {time}";
+    LAST_IMPLEMENTATION = "last_implementation": "Implementation ended at {time} · {advanced} advanced · {back} handed back", "Implémentation terminée à {time} · {advanced} en progrès · {back} renvoyés";
+    STALLED_ONE = "stalled_one": "1 issue stalled", "1 ticket bloqué";
+    STALLED_MANY = "stalled_many": "{count} issues stalled", "{count} tickets bloqués";
+    NO_FAILURES = "no_failures": "No unresolved station failures in active work", "Aucun échec de poste non résolu dans les travaux en cours";
+    STATION_SUCCESS = "station_success": "{station} succeeded at {time}", "{station} a réussi à {time}";
+    UNTITLED_WORK_ITEM = "untitled_work_item": "Untitled work item", "Élément de travail sans titre";
+    STALLED = "stalled": "Stalled", "Bloqué";
+    STALL_REASON = "stall_reason": "Why stalled? {reason}", "Pourquoi ce blocage? {reason}";
+    NO_REASON = "no_reason": "Kiln recorded no failure details.", "Kiln n’a enregistré aucun détail sur l’échec.";
+    SANDBOX_CREATE = "sandbox_create": "Kiln could not create the sandbox for {station}.", "Kiln n’a pas pu créer le bac à sable pour {station}.";
+    NO_CAUSE = "no_cause": "The underlying error was not recorded.", "L’erreur sous-jacente n’a pas été enregistrée.";
+    LAST_FAILURE = "last_failure": "Last attempt failed · {station} · {time} — {reason}", "Dernière tentative échouée · {station} · {time} — {reason}";
+    FAILED_ONCE = "failed_once": "{station} failed at {time}", "Échec de {station} à {time}";
+    FAILED_MANY = "failed_many": "{station} failed {count} times in a row · Last attempt at {time}", "{station} a échoué {count} fois de suite · Dernière tentative à {time}";
     RUNNING_NOW = "running_now": "Running", "En cours";
     RECENTLY_COMPLETED = "recently_completed": "Recently Completed", "Termin\u{e9}s r\u{e9}cemment";
     NEEDS_ATTENTION = "needs_attention": "Needs Attention", "\u{c0} traiter";
@@ -52,13 +73,12 @@ catalogue! {
     LAST_ACTION = "last_action": "last action {time} ago", "derni\u{e8}re action il y a {time}";
     FINISHED_WAITING = "finished_waiting": "finished, waiting to be collected", "termin\u{e9}, en attente de collecte";
     ACTIVITY = "activity": "Activity", "Activit\u{e9}";
-    ACTIONS_LINK = "actions_link": "Actions", "Actions";
     READING_ACTIVITY = "reading_activity": "Waiting for the first reading of this run.", "En attente du premier relev\u{e9} de cette ex\u{e9}cution.";
     NO_SUCH_RUN = "no_such_run": "No such run is recorded.", "Aucune ex\u{e9}cution de ce type n\u{2019}est enregistr\u{e9}e.";
     BACK_TO_OVERVIEW = "back_to_overview": "Back to the overview", "Retour \u{e0} la vue d\u{2019}ensemble";
     ACTIVITY_OLD = "activity_old": "This page has not updated for a while. It may be old.", "Cette page n\u{2019}a pas \u{e9}t\u{e9} actualis\u{e9}e depuis un moment. Elle est peut-\u{ea}tre p\u{e9}rim\u{e9}e.";
     STARTED = "started": "Started {time}", "D\u{e9}marr\u{e9}e le {time}";
-    TIMES_UTC = "times_utc": "Times are UTC.", "Les heures sont en UTC.";
+    TIMES_LOCAL = "times_local": "Times are local.", "Les heures sont locales.";
     WITHHELD = "withheld": "The credential scan refused this run\u{2019}s output, so its actions were removed.", "L\u{2019}analyse des identifiants a refus\u{e9} la sortie de cette ex\u{e9}cution\u{a0}; ses actions ont donc \u{e9}t\u{e9} supprim\u{e9}es.";
     CAPPED = "capped": "This run did more than is kept. Its later actions were not recorded.", "Cette ex\u{e9}cution a d\u{e9}pass\u{e9} ce qui est conserv\u{e9}. Ses derni\u{e8}res actions n\u{2019}ont pas \u{e9}t\u{e9} enregistr\u{e9}es.";
     EARLIER_ONE_NOT_SHOWN = "earlier_one_not_shown": "{count} earlier action not shown", "{count} action ant\u{e9}rieure non affich\u{e9}e";
@@ -133,7 +153,6 @@ mod tests {
             "earlier_not_shown",
             "no_actions",
             "no_such_run",
-            "actions_link",
             "started",
         ]) {
             assert!(keys.contains(&key), "{key}");

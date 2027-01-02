@@ -151,6 +151,7 @@ fn CardView(card: CardVm) -> impl IntoView {
     let run = card.run.map(|run| view! { <p class="detail"><RunLine run=run /></p> });
     view! {
         <li class="card">
+            {card.stalled.then(|| view! { <StatusTag tone=kiln_ui::StatusTone::Stopped>{crate::ui::shared::strings::STALLED.en}</StatusTag> })}
             {title}
             <a class="issue-link mono key" href=card.href>
                 {show(&card.key)}
@@ -187,12 +188,29 @@ mod tests {
     }
 
     #[test]
+    fn only_stalled_cards_get_the_error_badge() {
+        let mut p = sample::pipeline();
+        p.columns[2].cards[0].stalled = true;
+        let h = render(&p);
+        assert_eq!(h.matches("status-tag--stopped\">Stalled").count(), 1);
+    }
+
+    #[test]
     fn eight_columns_each_with_a_heading_and_a_count() {
         let h = render(&sample::pipeline());
         let headings: Vec<_> = h.split("<h3").skip(1).map(|part| said(&format!("<h3{}", &part[..part.find("</h3>").unwrap()]))).collect();
         assert_eq!(
             headings,
-            ["Intake 1 issue", "Plan 1 issue", "Build 3 issues", "Merge 1 issue", "Deploy 1 issue", "Handed back 1 issue", "Done 0 issues", "Other 0 issues"]
+            [
+                "Intake 1 issue",
+                "Plan 1 issue",
+                "Build 3 issues",
+                "Integrate 1 issue",
+                "Deploy 1 issue",
+                "Handed back 1 issue",
+                "Done 0 issues",
+                "Other 0 issues"
+            ]
         );
         assert_eq!(said(&h).matches("Nothing waiting here.").count(), 2);
     }
@@ -227,7 +245,7 @@ mod tests {
     fn each_phase_names_its_loop_and_its_last_run() {
         let h = render(&sample::pipeline());
         let text = said(&h);
-        for want in ["Intake loop: no run recorded yet", "Build loop: no run recorded yet", "Merge loop: no run recorded yet", "Deploy loop: Deploy run:"] {
+        for want in ["Intake loop: no run recorded yet", "Build loop: no run recorded yet", "Integrate loop: no run recorded yet", "Deploy loop: Deploy run:"] {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert_eq!(text.matches("Handed back loop").count() + text.matches("Done loop").count(), 0, "{text}");
@@ -292,8 +310,8 @@ mod tests {
         feed.apply(Err(ApiFailure::Unreachable), 1_709_214_725);
         let page = page(&feed);
         let text = said(&html(move || view! { <PipelineView page=page /> }.into_any()));
-        assert!(text.contains("Last recorded 2024-02-29 13:52 UTC"), "{text}");
-        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
+        assert!(text.contains("Last recorded 2024-02-29 13:52"), "{text}");
+        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52."), "{text}");
         assert!(text.contains("Widen the street editor"));
         let mut stale = sample::pipeline();
         stale.fresh.stale = true;

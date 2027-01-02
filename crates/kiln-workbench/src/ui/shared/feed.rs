@@ -54,6 +54,11 @@ impl<T: DeserializeOwned> Feed<T> {
 }
 
 impl<T> Feed<T> {
+    /// Browser time of the latest successful poll, for relative times in that snapshot.
+    pub fn fetched_at(&self) -> Option<i64> {
+        self.fetched_at
+    }
+
     pub fn data(&self) -> Option<&T> {
         self.data.as_ref()
     }
@@ -83,7 +88,7 @@ impl<T> Feed<T> {
     pub fn notice(&self) -> Option<String> {
         self.failure.as_ref()?;
         Some(match self.fetched_at {
-            Some(at) => format!("{UNREACHABLE} Showing the last data from {}.", time::utc_text(at)),
+            Some(at) => format!("{UNREACHABLE} Showing the last data from {}.", time::date_hhmm(at)),
             None => format!("{UNREACHABLE} Nothing has loaded yet."),
         })
     }
@@ -177,7 +182,7 @@ mod tests {
         for failure in [ApiFailure::Unreachable, ApiFailure::Busy, ApiFailure::Status(500), ApiFailure::Malformed] {
             feed.apply(Err(failure), 1_709_214_800);
             assert_eq!(feed.data(), Some(&Sample { n: 1 }));
-            assert_eq!(feed.notice().as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."));
+            assert_eq!(feed.notice().as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:52."));
         }
     }
 

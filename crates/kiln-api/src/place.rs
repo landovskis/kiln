@@ -139,7 +139,7 @@ impl PlaceName {
     pub fn phrase(&self) -> String {
         match self {
             PlaceName::Closed => "closed".to_string(),
-            PlaceName::WatchDeploy => "merged, deploy to watch".to_string(),
+            PlaceName::WatchDeploy => "integrated, deploy to watch".to_string(),
             PlaceName::WaitingForPerson => "handed back".to_string(),
             PlaceName::AwaitPlanApproval => "plan awaits approval".to_string(),
             PlaceName::BugReview => "bug awaits judging".to_string(),
@@ -295,7 +295,7 @@ mod tests {
         use PlaceName::*;
         let cases = [
             (Closed, "closed"),
-            (WatchDeploy, "merged, deploy to watch"),
+            (WatchDeploy, "integrated, deploy to watch"),
             (WaitingForPerson, "handed back"),
             (AwaitPlanApproval, "plan awaits approval"),
             (InReview, "PR in review"),

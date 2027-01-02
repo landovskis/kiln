@@ -6,6 +6,7 @@ pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
 
 pub fn card(key: &str, title: Option<&str>, place: PlaceName, owner: Owner) -> IssueCard {
     IssueCard {
+        stalled: false,
         product: "Cityloom".into(),
         project: "web".into(),
         key: key.into(),

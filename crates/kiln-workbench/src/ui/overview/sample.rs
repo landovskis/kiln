@@ -19,6 +19,7 @@ pub fn row(key: Option<&str>, title: &str, href: &str) -> AttentionRow {
 /// Three projects, one paused; a decide row, an approve row, and a row with no title.
 pub fn overview() -> Overview {
     Overview {
+        progress: None,
         fresh: Fresh { as_of: Some(1_709_214_720), stale: false },
         projects: vec![
             ProjectSummary {

@@ -3,10 +3,25 @@
 use kiln_api::{CheckKind, Column, Owner, RunEnd, RunSummary};
 
 use crate::ui::shared::router::Route;
-use crate::ui::shared::time::utc_text;
+use crate::ui::shared::time::date_hhmm;
 
 /// The phases every flow has, in order, as the pipeline's and the issue's strips show them.
 pub const PHASES: [Column; 5] = [Column::Intake, Column::Plan, Column::Build, Column::Merge, Column::Deploy];
+
+/// Keep the safe diagnostic when a newer runner supplied one.
+pub fn failure_reason(station: &str, detail: &str) -> String {
+    use crate::ui::shared::strings;
+    let (step, cause) = detail.split_once(" · ").unwrap_or((detail, ""));
+    match step {
+        "provisioning failed at create" => {
+            let cause = if cause.is_empty() { strings::NO_CAUSE.en } else { cause };
+            let name = if station == "testwriter" { "the test writer" } else { crate::display_name(station) };
+            format!("{} {cause}", strings::SANDBOX_CREATE.fill("station", name))
+        }
+        _ if detail.trim().is_empty() => strings::NO_REASON.en.into(),
+        _ => detail.into(),
+    }
+}
 
 /// A pipeline column's heading.
 pub fn column_heading(column: Column) -> &'static str {
@@ -14,7 +29,7 @@ pub fn column_heading(column: Column) -> &'static str {
         Column::Intake => "Intake",
         Column::Plan => "Plan",
         Column::Build => "Build",
-        Column::Merge => "Merge",
+        Column::Merge => "Integrate",
         Column::Deploy => "Deploy",
         Column::HandedBack => "Handed back",
         Column::Done => "Done",
@@ -28,7 +43,7 @@ pub fn phase_loop(column: Column) -> Option<&'static str> {
         Column::Intake => Some("Intake loop"),
         Column::Plan => Some("Plan loop"),
         Column::Build => Some("Build loop"),
-        Column::Merge => Some("Merge loop"),
+        Column::Merge => Some("Integrate loop"),
         Column::Deploy => Some("Deploy loop"),
         Column::HandedBack | Column::Done | Column::Other => None,
     }
@@ -40,7 +55,7 @@ pub fn owner(owner: Owner) -> &'static str {
         Owner::Intake => "Intake loop",
         Owner::Plan => "Plan loop",
         Owner::Implement => "Build loop",
-        Owner::Merge => "Merge loop",
+        Owner::Merge => "Integrate loop",
         Owner::Deploy => "Deploy loop",
         Owner::Feature => "Feature loop",
         Owner::None => "No owner",
@@ -130,7 +145,7 @@ impl RunLineVm {
     pub fn from_api(run: &RunSummary) -> RunLineVm {
         RunLineVm {
             text: format!("{} run: {}", phase_word(&run.phase), end_text(&run.end)),
-            at: utc_text(run.at),
+            at: date_hhmm(run.at),
             tone: end_tone(&run.end),
             href: Route::Run(run.id).href(),
         }
@@ -175,12 +190,13 @@ mod tests {
     fn a_run_line_names_its_phase_and_links_to_the_run() {
         let line = RunLineVm::from_api(&run(RunEnd::Finished));
         assert_eq!(line.text, "Deploy run: finished");
-        assert_eq!(line.at, "2024-02-29 13:52 UTC");
+        assert_eq!(line.at, "2024-02-29 13:52");
         assert_eq!(line.href, "#/run/12");
         assert_eq!(line.tone, EndTone::Done);
         let odd = RunLineVm::from_api(&RunSummary { phase: "ideate".into(), ..run(RunEnd::Finished) });
         assert_eq!(odd.text, "ideate run: finished");
         assert_eq!(phase_word("implement"), "Build");
+        assert_eq!(phase_word("merge"), "Integrate");
     }
 
     #[test]

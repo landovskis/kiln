@@ -6,7 +6,7 @@ use kiln_ui::{Record, RecordList, StatusTag};
 use leptos::prelude::*;
 
 use crate::ui::overview::running::{self, RunningView};
-use crate::ui::overview::vm::{CompletedItem, MetricsMonth, OverviewPage, WaitingItem, page};
+use crate::ui::overview::vm::{CompletedItem, MetricsMonth, OverviewPage, ProgressVm, WaitingItem, page};
 use crate::ui::shared::banner::Freshness;
 use crate::ui::shared::browser::use_feed;
 use crate::ui::shared::rows::{RowView, RowVm};
@@ -28,7 +28,7 @@ pub fn OverviewScreen() -> impl IntoView {
     }
 }
 
-/// The page: three cards, "Recently Completed", "Needs Attention" and "Running". Its children are the "Running" card's
+/// Progress and the overview cards. Its children are the "Running" card's
 /// section, which has its own feed. They are drawn once: a new reading of the overview changes what is around them and
 /// leaves them, and a reader's focus among them, alone.
 #[component]
@@ -37,6 +37,7 @@ pub fn OverviewView(#[prop(into)] page: Signal<OverviewPage>, children: Children
     let overview = Memo::new(move |_| page.with(|p| p.overview.clone()));
     let recorded = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| (vm.freshness.clone(), vm.unlisted.clone(), vm.no_projects))));
     // A memo for each card's rows: a new reading that leaves them alone leaves their elements, and a reader's focus.
+    let progress = Memo::new(move |_| overview.with(|o| o.as_ref().and_then(|vm| vm.progress.clone())));
     let completed_rows = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| vm.completed.clone())));
     let attention_rows = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| (vm.waiting.clone(), vm.check.clone()))));
     let completed = move || match completed_rows.get() {
@@ -61,6 +62,7 @@ pub fn OverviewView(#[prop(into)] page: Signal<OverviewPage>, children: Children
                     .get()
                     .map(|(freshness, unlisted, no_projects)| view! { <Recorded freshness=freshness unlisted=unlisted no_projects=no_projects /> })
             }}
+            {move || progress.get().map(|data| view! { <ProgressPanel data=data /> }.into_any())}
             <ul class="cards">
                 <li class="card">
                     <h2>{strings::RECENTLY_COMPLETED.en}</h2>
@@ -76,6 +78,33 @@ pub fn OverviewView(#[prop(into)] page: Signal<OverviewPage>, children: Children
                 </li>
                 <li class="card">{children()}</li>
             </ul>
+        </section>
+    }
+}
+
+#[component]
+fn ProgressPanel(data: ProgressVm) -> impl IntoView {
+    view! {
+        <section class="card" aria-labelledby="progress-title" style:margin-bottom="var(--space-3)">
+            <h2 id="progress-title" style:color=(!data.stalled.is_empty()).then_some("var(--notice-error-text)")>{show(&data.heading)}</h2>
+            <div class="stack">
+                <div>
+                    <div>{show(&data.daemon)}" · "<a href="#/health">{strings::DAEMON_HEALTH.en}</a></div>
+                    {data.sweep.map(|line| view! { <div class="muted">{show(&line)}</div> })}
+                    {data.implementation.map(|line| view! { <div class="record__detail">{show(&line)}</div> })}
+                </div>
+                {(!data.stalled.is_empty()).then(|| view! {
+                    <RecordList>{data.stalled.into_iter().map(|item| {
+                        let detail = move || view! {
+                            <div class="muted">{show(&item.milestone)}</div>
+                            <div>{show(&item.failure)}</div>
+                            <strong style:color="var(--notice-error-text)">{show(&item.reason)}</strong>
+                        };
+                        let aside = move || view! { <span class="muted mono">{show(&item.project)}</span> };
+                        view! { <Record code=item.key title=item.title href=item.href detail=detail aside=aside /> }
+                    }).collect_view()}</RecordList>
+                })}
+            </div>
         </section>
     }
 }
@@ -265,7 +294,7 @@ mod tests {
         let mut o = sample::overview();
         o.fresh.stale = true;
         let text = said(&render(&o));
-        assert!(text.contains("Last recorded 2024-02-29 13:52 UTC"));
+        assert!(text.contains("Last recorded 2024-02-29 13:52"));
         assert!(text.contains("Not all of the line has been recorded lately. What you see may be old; Health says which repository."));
         let fresh = said(&render(&sample::overview()));
         assert!(!fresh.contains("may be old"));
@@ -278,7 +307,7 @@ mod tests {
         feed.apply(Err(crate::ui::shared::api::ApiFailure::Busy), 1_709_214_725);
         let page = page(&feed);
         let text = said(&html(move || view! { <OverviewView page=Signal::stored(page)>""</OverviewView> }.into_any()));
-        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
+        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52."), "{text}");
         assert!(text.contains("Widen the street editor"));
     }
 
@@ -402,7 +431,40 @@ mod tests {
     }
 
     #[test]
-    fn the_page_is_four_cards_in_order_and_nothing_else() {
+    fn progress_precedes_completions_and_distinguishes_silence_from_shutdown() {
+        let mut o = sample::overview();
+        o.progress = Some(kiln_api::Progress {
+            stalled: vec![kiln_api::StalledIssue {
+                key: "CLM-152".into(),
+                title: None,
+                project: "Cycling".into(),
+                phase: "planned, to build".into(),
+                last_success: Some(("planner".into(), 10)),
+                station: "testwriter".into(),
+                failures: 6,
+                detail: sample::HOSTILE.into(),
+                ended_at: 120,
+            }],
+            ..Default::default()
+        });
+        let h = render(&o);
+        assert!(h.contains("var(--notice-error-text)"));
+        assert!(h.contains("#/issue/CLM-152") && h.contains("#/health") && !h.contains("<img"));
+        let text = said(&h);
+        assert!(text.find("1 issue stalled").unwrap() < text.find("Recently Completed").unwrap());
+        for phrase in ["Why stalled?", "No heartbeat recorded", "planner succeeded", "testwriter failed 6 times in a row", "Last attempt at 1970-01-01 00:02"] {
+            assert!(text.contains(phrase), "{text}");
+        }
+        for (age, expected) in [(15, "heartbeat received"), (60, "No daemon heartbeat for 1 min")] {
+            o.progress.as_mut().unwrap().heartbeat_age_s = Some(age);
+            assert!(said(&render(&o)).contains(expected));
+        }
+        o.progress.as_mut().unwrap().stopped_at = Some(180);
+        assert!(said(&render(&o)).contains("Daemon stopped at 1970-01-01 00:03"));
+    }
+
+    #[test]
+    fn older_readings_keep_the_four_cards_in_order() {
         let mut feed = Feed::<Overview>::default();
         feed.apply(Ok(serde_json::to_string(&with_rows()).unwrap()), 1_709_214_800);
         for page in [page(&feed), OverviewPage { notice: None, overview: None }] {
@@ -432,7 +494,7 @@ mod tests {
         let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).collect();
         assert_eq!(hrefs, ["#/issue/CLM-890", "#/issue/TOOLS-2", "#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6"]);
         let text = said(&h);
-        for want in ["CLM-890 Done thing", "TOOLS-2 TOOLS-2", "completed 2024-02-29 13:40 UTC", "CLM-904 Widen the street editor", "CLM-901 CLM-901"] {
+        for want in ["CLM-890 Done thing", "TOOLS-2 TOOLS-2", "completed 2024-02-29 13:40", "CLM-904 Widen the street editor", "CLM-901 CLM-901"] {
             assert!(text.contains(want), "{want}: {text}");
         }
     }

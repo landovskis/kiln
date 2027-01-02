@@ -13,19 +13,18 @@ use crate::ui::issue::vm::{
     StateCell, hidden_access, issue_path, page, panel, submit,
 };
 use crate::ui::shared::browser::{BrowserApi, use_feed};
-use crate::ui::shared::runs::RunLineVm;
 use crate::ui::shared::strings;
 use crate::ui::shared::text::show;
-use crate::ui::shared::widgets::{Empty, FreshnessLine, Notice, RunLine, Waiting, Warning};
+use crate::ui::shared::widgets::{Empty, FreshnessLine, Notice, Waiting, Warning};
 
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
-const NO_RUNS: &str = "No runs recorded yet.";
 const NO_HISTORY: &str = "No place history yet.";
 const NO_DEPLOY: &str = "No deploy actions yet.";
 const NO_ATTEMPTS: &str = "No attempts recorded.";
 
 #[component]
 pub fn IssueScreen(key: String) -> impl IntoView {
+    provide_context(StoredValue::new(std::collections::BTreeSet::<String>::new()));
     let feed = use_feed::<Issue>(issue_path(&key));
     let current = Memo::new(move |_| feed.with(page));
     let access = Memo::new(move |_| feed.with(hidden_access));
@@ -61,41 +60,85 @@ pub fn IssueView(page: IssuePage) -> AnyView {
 
 #[component]
 fn IssueBody(vm: IssueVm) -> impl IntoView {
-    // With no title the key is the heading and is not said again.
-    let (heading, key_line) = match vm.title {
-        Some(title) => (title, Some(vm.key)),
-        None => (vm.key, None),
-    };
-    let key_line = key_line.map(|key| view! { <p class="mono key">{show(&key)}</p> });
+    let stalled_phase = vm.stalled && vm.phases.iter().any(|phase| phase.step == crate::ui::issue::vm::Step::Here);
+    let status_tone = if vm.stalled { kiln_ui::StatusTone::Stopped } else { kiln_ui::StatusTone::Neutral };
+    let failure_tone = if vm.stalled { kiln_ui::NoticeTone::Error } else { kiln_ui::NoticeTone::Warning };
+    let heading = vm.title.as_deref().unwrap_or(strings::UNTITLED_WORK_ITEM.en);
     view! {
-        <h1 id="issue-title" class="title">
-            {show(&heading)}
-        </h1>
-        {key_line}
-        <p class="row">
-            <a class="issue-link title" href=vm.project_href>
-                {show(&vm.project)}
-            </a>
-            <StatusTag>{show(&vm.state)}</StatusTag>
-        </p>
-        <FreshnessLine freshness=vm.freshness />
-        <PhaseStrip steps=vm.phases aside=vm.aside />
-        <h2>"Runs"</h2>
-        <RunList runs=vm.runs />
-        <h2>"Place history"</h2>
-        <p class="muted">"Times are UTC."</p>
-        <HistoryList items=vm.history empty=NO_HISTORY />
-        <h2>"Attempts"</h2>
-        <AttemptsTable rows=vm.attempts />
-        <h2>"Deploy actions"</h2>
-        <HistoryList items=vm.deploy empty=NO_DEPLOY />
-        <p class="note">{show(&vm.records_note)}</p>
+        <div class="work-item">
+            <h1 id="issue-title" class="title">{show(heading)}</h1>
+            {(!stalled_phase && !vm.state.eq_ignore_ascii_case("In Progress")).then(|| view! {
+                <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
+            })}
+            <PhaseStrip steps=vm.phases aside=vm.aside stalled=stalled_phase />
+            {vm.tasks.map(|tasks| view! { <TaskStrip tasks=tasks stalled=vm.stalled /> })}
+            {vm.last_failure.map(|text| view! { <kiln_ui::Notice tone=failure_tone>{show(&text)}</kiln_ui::Notice> })}
+            {vm.running.map(|task| view! { <p class="work-active">{show(&task)}</p> })}
+            <FreshnessLine freshness=vm.freshness />
+            <div class="work-section">
+                <h2>"Attempts"</h2>
+                <span class="muted">"Newest first · Times are local."</span>
+            </div>
+            <AttemptsTable rows=vm.attempts />
+            <WorkLog id="places".to_string()>
+                <summary>"Place history"<span class="mono muted">{vm.history.len()}</span></summary>
+                <PlaceHistory items=vm.history />
+            </WorkLog>
+            <WorkLog id="deploy".to_string()>
+                <summary>"Deploy actions"<span class="mono muted">{vm.deploy.len()}</span></summary>
+                <HistoryList items=vm.deploy empty=NO_DEPLOY />
+            </WorkLog>
+            <p class="note">{show(&vm.records_note)}</p>
+        </div>
     }
+    .into_any()
+}
+
+/// Remember expanded sections across feed updates, scoped to this issue screen.
+#[component]
+fn WorkLog(id: String, children: Children) -> impl IntoView {
+    let expanded = use_context::<StoredValue<std::collections::BTreeSet<String>>>();
+    let open = expanded.is_some_and(|value| value.with_value(|ids| ids.contains(&id)));
+    let toggle = move |event: web_sys::Event| {
+        if let Some(value) = expanded {
+            let is_open = event_target::<web_sys::Element>(&event).has_attribute("open");
+            value.update_value(|ids| {
+                if is_open {
+                    ids.insert(id.clone());
+                } else {
+                    ids.remove(&id);
+                }
+            });
+        }
+    };
+    view! { <details class="work-log" open=open on:toggle=toggle>{children()}</details> }
+}
+
+/// Keep every timestamp accessible without treating repeated observations as progress.
+#[component]
+fn PlaceHistory(items: Vec<PastEvent>) -> impl IntoView {
+    if items.is_empty() {
+        return view! { <Empty text=NO_HISTORY /> }.into_any();
+    }
+    let groups = items
+        .chunk_by(|a, b| a.what == b.what)
+        .map(|group| {
+            let event = group[0].clone();
+            let repeats = (group.len() > 1).then(|| {
+                let times = group[1..].iter().map(|e| view! { <div class="mono muted">{e.at_text()}</div> }).collect_view();
+                let label = if group.len() == 2 { "1 earlier observation".into() } else { format!("{} earlier observations", group.len() - 1) };
+                let id = format!("place-{}", group.last().unwrap().at);
+                view! { <WorkLog id=id><summary>{label}</summary>{times}</WorkLog> }
+            });
+            view! { <EventItem date=event.at_text() datetime=event.at_machine()>{show(&event.what)}{repeats}</EventItem> }
+        })
+        .collect_view();
+    view! { <EventList>{groups}</EventList> }.into_any()
 }
 
 /// The phases in order; the one the issue is in is `aria-current` and strong, so it is told apart without colour.
 #[component]
-fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>) -> impl IntoView {
+fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>, stalled: bool) -> impl IntoView {
     let aside = aside.map(|text| view! { <p class="note">{text}</p> });
     view! {
         <ol class="row phases" aria-label="Phases">
@@ -110,6 +153,18 @@ fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>) -> impl IntoVi
                     view! {
                         <li class=step.step.class() aria-current=here>
                             {name}
+                            {step.completion.map(|completion| {
+                                let title = format!("Completed {}", crate::ui::shared::time::date_hhmm(completion.at));
+                                let label = completion.label();
+                                view! {
+                                    <time datetime=crate::ui::shared::time::machine_time(completion.at) title=title>
+                                        <StatusTag tone=kiln_ui::StatusTone::Good>{label}</StatusTag>
+                                    </time>
+                                }
+                            })}
+                            {(stalled && here.is_some()).then(|| view! {
+                                <StatusTag tone=kiln_ui::StatusTone::Stopped>{strings::STALLED.en}</StatusTag>
+                            })}
                         </li>
                     }
                 })
@@ -120,16 +175,29 @@ fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>) -> impl IntoVi
 }
 
 #[component]
-fn RunList(runs: Vec<RunLineVm>) -> impl IntoView {
-    if runs.is_empty() {
-        return view! { <Empty text=NO_RUNS /> }.into_any();
-    }
+fn TaskStrip(tasks: super::tasks::Tasks, stalled: bool) -> impl IntoView {
+    let label = format!("{} tasks", tasks.phase);
+    let steps = tasks
+        .names
+        .iter()
+        .enumerate()
+        .map(|(index, &name)| {
+            let current = tasks.current == Some(name);
+            let marker = if current && stalled { "!".to_string() } else { (index + 1).to_string() };
+            view! {
+                <li aria-current=current.then_some("step") class:task-stalled=current && stalled>
+                    <span aria-hidden="true">{marker}</span>
+                    {name}
+                </li>
+            }
+        })
+        .collect_view();
     view! {
-        <ul class="stack">
-            {runs.into_iter().map(|run| view! { <li class="detail"><RunLine run=run /></li> }).collect_view()}
-        </ul>
+        <div class="work-tasks">
+            <div class="task-heading" id="task-heading">{label}</div>
+            <ol aria-labelledby="task-heading">{steps}</ol>
+        </div>
     }
-    .into_any()
 }
 
 #[component]
@@ -156,7 +224,7 @@ fn AttemptsTable(rows: Vec<AttemptRow>) -> impl IntoView {
             <thead>
                 <tr>{ATTEMPT_COLUMNS.into_iter().map(|name| view! { <th scope="col">{name}</th> }).collect_view()}</tr>
             </thead>
-            <tbody>{rows.into_iter().map(|row| view! { <AttemptRowView row=row /> }).collect_view()}</tbody>
+            <tbody>{rows.into_iter().rev().map(|row| view! { <AttemptRowView row=row /> }).collect_view()}</tbody>
         </DataTable>
     }
     .into_any()
@@ -164,23 +232,23 @@ fn AttemptsTable(rows: Vec<AttemptRow>) -> impl IntoView {
 
 #[component]
 fn AttemptRowView(row: AttemptRow) -> impl IntoView {
+    let tone = match row.outcome {
+        "Succeeded" => kiln_ui::StatusTone::Good,
+        "Failed" | "Login error" => kiln_ui::StatusTone::Stopped,
+        _ => kiln_ui::StatusTone::Warning,
+    };
     let note = row.note.map(|note| view! { " " <span class="note">{note}</span> });
-    let activity = row.activity.map(|href| {
-        view! {
-            <a class="issue-link" href=href>
-                {strings::ACTIONS_LINK.en}
-            </a>
-        }
-    });
+    let station = match row.activity {
+        Some(href) => view! { <a class="issue-link" href=href>{show(&row.station)}</a> }.into_any(),
+        None => show(&row.station).into_any(),
+    };
     view! {
         <tr>
             <td class="mono">{show(&row.time)}</td>
-            <td class="key">{show(&row.station)}</td>
-            <td class="key">{show(&row.provider)}</td>
-            <td class="key">{show(&row.model)}</td>
-            <td>{row.outcome}</td>
+            <td class="key">{station}</td>
+            <td class="key">{show(&row.provider)}" "<small class="muted attempt-model">{show(&row.model)}</small></td>
+            <td><StatusTag tone=tone>{row.outcome}</StatusTag></td>
             <td class="detail">{show(&row.detail)} {note}</td>
-            <td>{activity}</td>
         </tr>
     }
 }
@@ -338,24 +406,74 @@ mod tests {
     }
 
     #[test]
-    fn the_header_shows_title_key_project_link_state_chip_and_freshness() {
+    fn latest_failure_explains_sandbox_creation_before_attempts_and_clears_on_success() {
+        let mut i = sample::issue();
+        i.stalled = true;
+        i.stalled_attempt = Some(i.attempts.len() - 1);
+        i.state = Some("In Progress".into());
+        let latest = i.attempts.last_mut().unwrap();
+        latest.station = "testwriter".into();
+        latest.outcome = kiln_api::AttemptOutcome::Failed;
+        latest.detail = "provisioning failed at create".into();
+        let h = render(&i);
+        assert!(h.contains("status-tag--stopped") && h.contains("notice--error"));
+        let text = said(&h);
+        assert_eq!(text.matches("Stalled").count(), 1);
+        let phase = h.split_once("aria-current=\"step\"").unwrap().1.split_once("</li>").unwrap().0;
+        assert!(phase.contains("Build") && phase.contains("Stalled"), "{phase}");
+        let tasks = h.split_once("Build tasks").unwrap().1.split_once("</ol>").unwrap().0;
+        let active = tasks.split_once("aria-current=\"step\"").unwrap().1.split_once("</li>").unwrap().0;
+        assert!(active.contains("Write failing tests") && tasks.contains("task-stalled"), "{tasks}");
+        assert!(tasks.contains("Green gate") && tasks.contains("Prepare PR"));
+        assert!(!text.contains("Linear") && !text.contains("In Progress"));
+        let why = "Kiln could not create the sandbox for the test writer.";
+        assert!(text.find(why).unwrap() < text.find("Attempts").unwrap());
+        assert!(text.contains("The underlying error was not recorded."));
+        i.attempts.last_mut().unwrap().detail.push_str(" · warm image build · npm ci exited 1");
+        let text = said(&render(&i));
+        assert!(text.contains(&format!("{why} warm image build · npm ci exited 1")));
+        assert!(!text.contains("underlying error"));
+        i.stalled = false;
+        i.stalled_attempt = None;
+        i.attempts.last_mut().unwrap().outcome = kiln_api::AttemptOutcome::Succeeded;
+        let text = said(&render(&i));
+        assert!(!text.contains("Last attempt failed") && !text.contains("Stalled"));
+        assert!(!text.contains("In Progress"));
+    }
+
+    #[test]
+    fn the_header_omits_the_project_and_key() {
         let h = render(&sample::issue());
         let text = said(&h);
-        for want in ["Widen the street editor", "CLM-904", "cityloom", "implementing", "Last recorded 2024-02-29 13:52 UTC"] {
+        for want in ["Widen the street editor", "implementing", "Last recorded 2024-02-29 13:52"] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        assert!(hrefs(&h).contains(&"#/pipeline/Cityloom"), "{h}");
+        assert!(!text.contains("CLM-904") && !text.to_lowercase().contains("cityloom"));
+        assert!(!hrefs(&h).contains(&"#/pipeline/Cityloom"), "{h}");
         assert!(tags(&h, "span").iter().any(|t| attr(t, "class").is_some_and(|c| c == "status-tag")), "{h}");
     }
 
     #[test]
-    fn an_untitled_issue_shows_its_key_once_and_an_unknown_state_says_so() {
+    fn an_untitled_issue_has_a_generic_heading() {
         let mut i = sample::issue();
         i.title = None;
         i.state = None;
         let text = said(&render(&i));
-        assert_eq!(text.matches("CLM-904").count(), 1, "{text}");
+        assert!(text.contains("Untitled work item") && !text.contains("CLM-904"), "{text}");
         assert!(text.contains("unknown"));
+    }
+
+    #[test]
+    fn repeated_placements_keep_their_timestamps_in_one_disclosure() {
+        let mut issue = sample::issue();
+        let mut repeat = issue.place_history[1].clone();
+        repeat.at += 60;
+        issue.place_history.push(repeat);
+        let text = said(&render(&issue));
+        assert_eq!(text.matches("Build loop - to build").count(), 1);
+        assert!(text.contains("1 earlier observation"));
+        assert!(text.contains("13:41") && text.contains("13:40"));
+        assert!(text.find("Attempts").unwrap() < text.find("Place history").unwrap());
     }
 
     #[test]
@@ -364,36 +482,42 @@ mod tests {
         let items = cells(h.split("Place history").nth(1).unwrap().split("</ol>").next().unwrap(), "li");
         assert_eq!(
             items,
-            ["2024-02-29 13:40 UTCBuild loop - to build", "2024-02-29 13:06 UTCIntake loop - triaged, to plan", "2024-02-29 12:33 UTCIntake loop - to triage"]
+            ["2024-02-29 13:40Build loop - to build", "2024-02-29 13:06Intake loop - triaged, to plan", "2024-02-29 12:33Intake loop - to triage"]
         );
-        assert!(said(&h).contains("Times are UTC."));
+        assert!(said(&h).contains("Times are local."));
     }
 
     #[test]
     fn attempts_table_has_time_station_provider_model_outcome() {
         let h = render(&sample::issue());
-        assert_eq!(cells(&h, "th"), ["Time", "Station", "Provider", "Model", "Outcome", "Detail", "Activity"]);
+        let text = said(&h);
+        assert!(!text.contains("Last success") && !text.contains("Latest attempt"));
+        assert!(!cells(&h, "dt").iter().any(|label| label == "Attempts"));
+        assert_eq!(cells(&h, "th"), ["Finished", "Station", "Provider / Model", "Outcome", "Detail"]);
         assert!(tags(&h, "th").iter().all(|t| attr(t, "scope") == Some("col")));
         let body = cells(&h, "td");
-        assert_eq!(body.len(), 5 * 7);
-        assert_eq!(&body[..7], ["2024-02-29 13:40 UTC", "implement", "claude", "sonnet", "Succeeded", "built", "Actions"]);
-        assert_eq!(&body[7..13], ["2024-02-29 13:41 UTC", "implement", "codex", "not recorded", "Limit reached", "weekly limit"]);
-        assert_eq!(body[18], "Login error");
-        assert_eq!(body[25], "Failed");
+        assert_eq!(body.len(), 5 * 5);
+        assert_eq!(&body[20..], ["2024-02-29 13:41", "implement", "claude sonnet", "Succeeded", "built"]);
+        assert_eq!(&body[15..20], ["2024-02-29 13:42", "implement", "codex not recorded", "Limit reached", "weekly limit"]);
+        assert_eq!(body[13], "Login error");
+        assert_eq!(body[8], "Failed");
+        assert_eq!(body[3], "No result");
     }
 
     #[test]
-    fn each_attempt_links_to_its_activity() {
+    fn station_names_link_to_available_activity() {
         let h = render(&sample::issue());
         let links: Vec<_> = hrefs(&h).into_iter().filter(|h| h.starts_with("#/agent/")).collect();
+        let attempts = h.split_once("<tbody").unwrap().1.split_once("</tbody>").unwrap().0;
+        assert_eq!(cells(attempts, "a"), ["implement", "review", "implement", "implement"]);
         // A "No result" row is the judging source's: it has no station run to show.
         assert_eq!(
             links,
             [
-                "#/agent/CLM-904/implement/1709214000",
-                "#/agent/CLM-904/implement/1709214100",
-                "#/agent/CLM-904/review/1709214200",
                 "#/agent/CLM-904/implement/1709214300",
+                "#/agent/CLM-904/review/1709214200",
+                "#/agent/CLM-904/implement/1709214100",
+                "#/agent/CLM-904/implement/1709214000",
             ]
         );
     }
@@ -415,8 +539,8 @@ mod tests {
         let h = render(&i);
         let text = said(&h);
         let row = cells(&h, "td");
-        assert_eq!(row[4], "No result");
-        assert_eq!(row[5], "the judge gave no result (timed out), try 2 of 3 Not counted as a failed test.");
+        assert_eq!(row[3], "No result");
+        assert_eq!(row[4], "the judge gave no result (timed out), try 2 of 3 Not counted as a failed test.");
         assert!(!text.contains("Failed"), "{text}");
         assert!(!text.to_lowercase().contains("failed test") || text.contains("Not counted as a failed test."));
     }
@@ -440,8 +564,8 @@ mod tests {
     fn deploy_actions_are_listed() {
         let h = render(&sample::issue());
         let items = cells(h.split("Deploy actions").nth(1).unwrap().split("</ol>").next().unwrap(), "li");
-        assert_eq!(items, ["2024-02-29 13:48 UTCwatch - deploy to staging"]);
-        assert!(tags(&h, "time").iter().any(|t| attr(t, "datetime") == Some("2024-02-29T13:48Z")), "{h}");
+        assert_eq!(items, ["2024-02-29 13:48watch - deploy to staging"]);
+        assert!(tags(&h, "time").iter().any(|t| attr(t, "datetime") == Some("2024-02-29T13:48:20Z")), "{h}");
         let mut i = sample::issue();
         i.deploy_actions.clear();
         assert!(said(&render(&i)).contains("No deploy actions yet."));
@@ -463,7 +587,7 @@ mod tests {
         feed.apply(Ok(serde_json::to_string(&sample::issue()).unwrap()), 1_709_214_720);
         feed.apply(Err(ApiFailure::Unreachable), 1_709_214_725);
         let text = said(&render_page(&feed));
-        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
+        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52."), "{text}");
         assert!(text.contains("Widen the street editor"));
     }
 
@@ -488,21 +612,20 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_marks_the_current_phase_and_the_runs_link_to_theirs() {
+    fn the_strip_shows_completion_times_without_a_runs_list() {
         let h = render(&sample::issue());
-        let steps = tags(&h, "li");
+        let steps = tags(h.split_once("</ol>").unwrap().0, "li");
         let current: Vec<_> = steps.iter().filter(|t| attr(t, "aria-current") == Some("step")).collect();
         assert_eq!(current.len(), 1, "{h}");
         assert_eq!(attr(current[0], "class"), Some("chip phase here"));
         assert_eq!(tags(&h, "strong").len(), 1, "{h}");
         let text = said(&h);
-        assert!(text.contains("IntakePlanBuildMergeDeploy"), "{text}");
-        assert!(text.contains("Build run: blocked at review: reviewed not passed (two findings)"), "{text}");
-        let runs: Vec<_> = hrefs(&h).into_iter().filter(|h| h.starts_with("#/run/")).collect();
-        assert_eq!(runs, ["#/run/8", "#/run/5"]);
+        assert!(text.contains("Intake46m agoPlanBuildIntegrateDeploy"), "{text}");
+        assert!(h.contains("Completed 2024-02-29 13:06"), "{h}");
+        assert!(!text.contains("Runs") && !hrefs(&h).iter().any(|href| href.starts_with("#/run/")));
         let mut i = sample::issue();
         i.runs.clear();
-        assert!(said(&render(&i)).contains("No runs recorded yet."));
+        assert!(!said(&render(&i)).contains(" ago"));
     }
 
     #[test]

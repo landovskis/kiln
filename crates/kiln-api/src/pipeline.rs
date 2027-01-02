@@ -24,6 +24,8 @@ pub struct PipelineColumn {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IssueCard {
+    #[serde(default)]
+    pub stalled: bool,
     pub key: String,
     pub product: String,
     pub project: String,
