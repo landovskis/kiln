@@ -73,7 +73,6 @@ catalogue! {
     LAST_ACTION = "last_action": "last action {time} ago", "derni\u{e8}re action il y a {time}";
     FINISHED_WAITING = "finished_waiting": "finished, waiting to be collected", "termin\u{e9}, en attente de collecte";
     ACTIVITY = "activity": "Activity", "Activit\u{e9}";
-    ACTIONS_LINK = "actions_link": "Actions", "Actions";
     READING_ACTIVITY = "reading_activity": "Waiting for the first reading of this run.", "En attente du premier relev\u{e9} de cette ex\u{e9}cution.";
     NO_SUCH_RUN = "no_such_run": "No such run is recorded.", "Aucune ex\u{e9}cution de ce type n\u{2019}est enregistr\u{e9}e.";
     BACK_TO_OVERVIEW = "back_to_overview": "Back to the overview", "Retour \u{e0} la vue d\u{2019}ensemble";
@@ -154,7 +153,6 @@ mod tests {
             "earlier_not_shown",
             "no_actions",
             "no_such_run",
-            "actions_link",
             "started",
         ]) {
             assert!(keys.contains(&key), "{key}");

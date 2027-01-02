@@ -25,6 +25,7 @@ const APP_CSS: &str = "
 .work-item td.mono { font-size: .85rem; white-space: nowrap; }
 .work-item td.key, .work-item td a { overflow-wrap: normal; word-break: normal; }
 .work-item td a { white-space: nowrap; }
+.work-item .attempt-model { display: block; }
 .work-item td.key { max-width: 16rem; overflow-wrap: break-word; }
 :root[data-brand='kiln'] .work-item td.detail { min-width: 11em; }
 .work-log { border-block-start: 1px solid var(--line); padding: var(--space-1) 0; }

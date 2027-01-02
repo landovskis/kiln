@@ -220,22 +220,17 @@ fn AttemptRowView(row: AttemptRow) -> impl IntoView {
         _ => kiln_ui::StatusTone::Warning,
     };
     let note = row.note.map(|note| view! { " " <span class="note">{note}</span> });
-    let activity = row.activity.map(|href| {
-        view! {
-            <a class="issue-link" href=href>
-                {strings::ACTIONS_LINK.en}
-            </a>
-        }
-    });
+    let station = match row.activity {
+        Some(href) => view! { <a class="issue-link" href=href>{show(&row.station)}</a> }.into_any(),
+        None => show(&row.station).into_any(),
+    };
     view! {
         <tr>
             <td class="mono">{show(&row.time)}</td>
-            <td class="key">{show(&row.station)}</td>
-            <td class="key">{show(&row.provider)}</td>
-            <td class="key">{show(&row.model)}</td>
+            <td class="key">{station}</td>
+            <td class="key">{show(&row.provider)}" "<small class="muted attempt-model">{show(&row.model)}</small></td>
             <td><StatusTag tone=tone>{row.outcome}</StatusTag></td>
             <td class="detail">{show(&row.detail)} {note}</td>
-            <td>{activity}</td>
         </tr>
     }
 }
@@ -476,21 +471,23 @@ mod tests {
         let text = said(&h);
         assert!(!text.contains("Last success") && !text.contains("Latest attempt"));
         assert!(!cells(&h, "dt").iter().any(|label| label == "Attempts"));
-        assert_eq!(cells(&h, "th"), ["Finished", "Station", "Provider", "Model", "Outcome", "Detail", "Activity"]);
+        assert_eq!(cells(&h, "th"), ["Finished", "Station", "Provider / Model", "Outcome", "Detail"]);
         assert!(tags(&h, "th").iter().all(|t| attr(t, "scope") == Some("col")));
         let body = cells(&h, "td");
-        assert_eq!(body.len(), 5 * 7);
-        assert_eq!(&body[28..], ["2024-02-29 13:41", "implement", "claude", "sonnet", "Succeeded", "built", "Actions"]);
-        assert_eq!(&body[21..27], ["2024-02-29 13:42", "implement", "codex", "not recorded", "Limit reached", "weekly limit"]);
-        assert_eq!(body[18], "Login error");
-        assert_eq!(body[11], "Failed");
-        assert_eq!(body[4], "No result");
+        assert_eq!(body.len(), 5 * 5);
+        assert_eq!(&body[20..], ["2024-02-29 13:41", "implement", "claude sonnet", "Succeeded", "built"]);
+        assert_eq!(&body[15..20], ["2024-02-29 13:42", "implement", "codex not recorded", "Limit reached", "weekly limit"]);
+        assert_eq!(body[13], "Login error");
+        assert_eq!(body[8], "Failed");
+        assert_eq!(body[3], "No result");
     }
 
     #[test]
-    fn each_attempt_links_to_its_activity() {
+    fn station_names_link_to_available_activity() {
         let h = render(&sample::issue());
         let links: Vec<_> = hrefs(&h).into_iter().filter(|h| h.starts_with("#/agent/")).collect();
+        let attempts = h.split_once("<tbody").unwrap().1.split_once("</tbody>").unwrap().0;
+        assert_eq!(cells(attempts, "a"), ["implement", "review", "implement", "implement"]);
         // A "No result" row is the judging source's: it has no station run to show.
         assert_eq!(
             links,
@@ -520,8 +517,8 @@ mod tests {
         let h = render(&i);
         let text = said(&h);
         let row = cells(&h, "td");
-        assert_eq!(row[4], "No result");
-        assert_eq!(row[5], "the judge gave no result (timed out), try 2 of 3 Not counted as a failed test.");
+        assert_eq!(row[3], "No result");
+        assert_eq!(row[4], "the judge gave no result (timed out), try 2 of 3 Not counted as a failed test.");
         assert!(!text.contains("Failed"), "{text}");
         assert!(!text.to_lowercase().contains("failed test") || text.contains("Not counted as a failed test."));
     }

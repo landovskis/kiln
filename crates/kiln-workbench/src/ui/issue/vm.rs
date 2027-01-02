@@ -20,7 +20,7 @@ pub const NOT_RECORDED: &str = "not recorded";
 pub const UNKNOWN_STATE: &str = "unknown";
 pub const NO_RESULT_NOTE: &str = "Not counted as a failed test.";
 pub const HANDED_BACK: &str = "Handed back to a person.";
-pub const ATTEMPT_COLUMNS: [&str; 7] = ["Finished", "Station", "Provider", "Model", "Outcome", "Detail", strings::ACTIVITY.en];
+pub const ATTEMPT_COLUMNS: [&str; 5] = ["Finished", "Station", "Provider / Model", "Outcome", "Detail"];
 
 pub const SHOW_DETAILS: &str = "Show hidden-test details";
 pub const HIDE_DETAILS: &str = "Hide hidden-test details";
