@@ -5,7 +5,7 @@
 # Built by build-image.sh; its tag goes in [sandbox] image.
 #
 #   docker build --build-arg BAZEL_VERSION=<the main checkout's .bazelversion> \
-#     --build-arg PLAYWRIGHT_VERSION=<its tests/e2e/package-lock.json> -t kiln-toolchain:<n> .
+#     --build-arg PLAYWRIGHT_VERSION=<its pnpm-lock.yaml> -t kiln-toolchain:<n> .
 FROM debian:trixie-slim
 
 ARG BAZEL_VERSION

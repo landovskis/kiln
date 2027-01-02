@@ -3,7 +3,7 @@
 #
 #   build-image.sh <main-checkout> <tag>      e.g. build-image.sh ~/src/cityloom/main kiln-toolchain:3
 #
-# Bazel's version is read from the main checkout's .bazelversion and Playwright's from its tests/e2e/package-lock.json, as
+# Bazel's version is read from the main checkout's .bazelversion and Playwright's from its pnpm-lock.yaml, as
 # provision.sh checks them. The Dockerfile refuses a Bazel release it has no sha256 of.
 set -euo pipefail
 if [ "$#" -ne 2 ]; then
@@ -21,11 +21,11 @@ case "$bazel" in
         exit 65
         ;;
 esac
-playwright="$(awk '/^ *"node_modules\/playwright-core": \{$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' "$main/tests/e2e/package-lock.json" 2>/dev/null || true)"
+playwright="$(awk '/^  playwright-core@[0-9]+[.][0-9]+[.][0-9]+:$/ {sub(/^  playwright-core@/, ""); sub(/:$/, ""); print; exit}' "$main/pnpm-lock.yaml" 2>/dev/null || true)"
 case "$playwright" in
     [0-9]*.[0-9]*.[0-9]*) ;;
     *)
-        echo "build-image.sh: no Playwright version in $main/tests/e2e/package-lock.json" >&2
+        echo "build-image.sh: no Playwright version in $main/pnpm-lock.yaml" >&2
         exit 65
         ;;
 esac

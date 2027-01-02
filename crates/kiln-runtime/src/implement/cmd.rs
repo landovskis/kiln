@@ -955,6 +955,7 @@ mod tests {
             }
         }
         let mut f = Fixture::new();
+        f.cfg.factory_dir = crate::shared::testutil::committed_factory();
         f.cfg.sandbox = Ok(Some(crate::sandbox::runner_testkit::sandbox_settings(&f.base())));
         std::fs::create_dir_all(f.cfg.db_path.parent().unwrap()).unwrap();
         let url = crate::shared::states::testkit::a_team_without_the_feature_statuses(&mut f.cfg);

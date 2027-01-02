@@ -168,7 +168,7 @@ pub struct SandboxExplorer<'a> {
     pub factory: &'a Path,
     /// The shared folder of station prompts, for one the factory folder has none of.
     pub agents_dir: Option<&'a Path>,
-    pub(crate) warm: &'a dyn crate::gates::warm_image::WarmImages,
+    pub(crate) warm: &'a dyn crate::gates::verification::VerificationService,
     pub api_key_file: &'a Path,
     /// The port a run's app serves on.
     pub port_of: &'a dyn Fn(&str) -> Result<u16, String>,

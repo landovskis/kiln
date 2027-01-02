@@ -383,6 +383,7 @@ pub(crate) fn clip(text: &str, secrets: &[String]) -> String {
 /// Removes the sandbox when dropped, unless `remove` already did. This is the net under a panic that gets past
 /// `run_with`'s own handling; `remove` is the normal path and reports its error.
 pub(crate) struct Guard<'a> {
+    verification: Option<&'a dyn crate::gates::verification::VerificationService>,
     sandbox: &'a dyn Sandbox,
     name: String,
     armed: bool,
@@ -391,12 +392,16 @@ pub(crate) struct Guard<'a> {
 impl<'a> Guard<'a> {
     /// Armed from the start: build it before `create`, as a create that failed half-way may have left a sandbox.
     pub(crate) fn new(sandbox: &'a dyn Sandbox, name: String) -> Guard<'a> {
-        Guard { sandbox, name, armed: true }
+        Guard { verification: None, sandbox, name, armed: true }
     }
 
     pub(crate) fn remove(&mut self) -> Option<String> {
         self.armed = false;
-        self.sandbox.remove(&self.name).err().map(|e| describe(&e))
+        let result = match self.verification {
+            Some(service) => service.release(self.sandbox, &self.name),
+            None => self.sandbox.remove(&self.name),
+        };
+        result.err().map(|e| describe(&e))
     }
 }
 
@@ -404,7 +409,7 @@ impl Drop for Guard<'_> {
     fn drop(&mut self) {
         if self.armed {
             // Reached only while unwinding: there is no caller to tell, and the next start-up sweep removes a leftover.
-            let _ = self.sandbox.remove(&self.name);
+            let _ = self.remove();
         }
     }
 }
@@ -490,6 +495,7 @@ fn run_with(
         Ok((name, command, check)) => {
             // Armed before `create`: a create that failed half-way may have left a sandbox behind.
             let mut guard = Guard::new(sandbox, name.clone());
+            guard.verification = job.provisioning.map(|p| p.warm);
             let mut body = catch_unwind(AssertUnwindSafe(|| execute(sandbox, cfg, job, &name, &command, check, parse, &mut recorder)))
                 // The panic's text may quote the model's output, so it is not kept.
                 .unwrap_or_else(|_| Body::failed("internal error while running the station", "internal error"));
@@ -1887,11 +1893,11 @@ mod tests {
     #[test]
     fn the_drop_net_removes_an_armed_guard_once_and_leaves_a_disarmed_one_alone() {
         let fake = Fake::answering(done(String::new()));
-        drop(Guard { sandbox: &fake, name: "kiln-x-1-aa".into(), armed: true });
+        drop(Guard { verification: None, sandbox: &fake, name: "kiln-x-1-aa".into(), armed: true });
         assert_eq!(fake.removed(), vec!["kiln-x-1-aa".to_string()]);
 
         let other = Fake::answering(done(String::new()));
-        let mut guard = Guard { sandbox: &other, name: "kiln-y-1-bb".into(), armed: true };
+        let mut guard = Guard { verification: None, sandbox: &other, name: "kiln-y-1-bb".into(), armed: true };
         assert!(guard.remove().is_none());
         drop(guard);
         assert_eq!(other.removed(), vec!["kiln-y-1-bb".to_string()]);

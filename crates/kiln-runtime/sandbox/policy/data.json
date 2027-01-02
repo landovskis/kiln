@@ -12,7 +12,8 @@
     "static.rust-lang.org",
     "github.com",
     "release-assets.githubusercontent.com",
-    "objects.githubusercontent.com"
+    "objects.githubusercontent.com",
+    "cdn.playwright.dev"
   ],
   "crate_hosts": [
     "index.crates.io",

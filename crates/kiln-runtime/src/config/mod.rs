@@ -1439,7 +1439,7 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
 }
 
 /// An image name: letters, digits and `. _ - : /`, not starting with `-`.
-fn valid_image(name: &str) -> bool {
+pub(crate) fn valid_image(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && !name.starts_with('-')

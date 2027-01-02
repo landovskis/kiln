@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::gates::warm_image::WarmImages;
+use crate::gates::verification::VerificationService;
 use crate::intake::triage;
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
@@ -410,12 +410,15 @@ pub(crate) const TAG: &str = "kiln-warm:one";
 #[derive(Debug)]
 pub(crate) struct OneImage;
 
-impl WarmImages for OneImage {
+impl VerificationService for OneImage {
+    fn environment(&self) -> &crate::gates::verification::Environment {
+        &crate::gates::verification::CITYLOOM
+    }
     fn base_of(&self, _: &Path, _: &Path, head: Option<&str>) -> Result<String, String> {
         assert_eq!(head, None, "a station's base is of the workspace's own head");
         Ok("5".repeat(40))
     }
-    fn image(&self, _: &dyn Sandbox, _: &Path, base: &str, _: u32, _: &str, _: u32) -> Result<String, String> {
+    fn build(&self, _: &dyn Sandbox, _: &Path, base: &str, _: u32, _: &str, _: u32) -> Result<String, String> {
         assert_eq!(base, "5".repeat(40));
         Ok(TAG.into())
     }
