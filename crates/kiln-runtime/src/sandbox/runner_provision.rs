@@ -20,7 +20,7 @@ use crate::gates::sandbox::{
     BROWSERS, CLONE, MAIN_MOUNT, NOFETCH, PROVISION_PATH, SETUP_TIMEOUT, Stop, TILES_MOUNT, add_to_bazelrc, argv, checker_mount, fetch_dependencies, must,
     must_provision, must_reach_database, place_fetched_lock, place_workspace,
 };
-use crate::gates::warm_image::{WarmImages, create_warm};
+use crate::gates::verification::VerificationService;
 use crate::proxy::DEFAULT_TUNNEL_PORT;
 use crate::sandbox::Caller;
 use crate::sandbox::docker_net::PROXY_CONTAINER;
@@ -57,7 +57,7 @@ pub struct Provisioning<'a> {
     /// The factory folder: `check_fetch.py` is in it.
     pub factory: &'a Path,
     /// The warm images the sandbox is made from.
-    pub(crate) warm: &'a dyn WarmImages,
+    pub(crate) warm: &'a dyn VerificationService,
     /// `[sandbox] api_key_file`: what the credential scan looks for is read from it, on the host. Neither the file nor its value goes
     /// into the sandbox.
     pub api_key_file: &'a Path,
@@ -111,6 +111,7 @@ fn provisioning_cause(reason: &str) -> Option<String> {
         return Some("warm image build failed".into());
     }
     [
+        "verification cache input unavailable",
         "the warm build's sandbox could not be created",
         "the sandbox could not be created",
         "the warm image could not be committed",
@@ -138,8 +139,9 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     };
     let secrets = job.secrets;
     // Everything read from the host is read before the sandbox exists.
-    let script =
-        std::fs::read(&provisioning.gate.provision_script).map_err(|e| refuse("the script", &format!("the provision script cannot be read: {e}"), secrets))?;
+    let profile = provisioning.warm.environment();
+    let script = std::fs::read(profile.provision_script.as_ref().unwrap_or(&provisioning.gate.provision_script))
+        .map_err(|e| refuse("the script", &format!("the provision script cannot be read: {e}"), secrets))?;
     let keys = KeyForms::read(provisioning.api_key_file).map_err(|refusal| refused_run(&refusal))?;
     let uid = cfg.restricted_uid;
     let base = provisioning.warm.base_of(provisioning.main, workspace, None).map_err(|why| refuse("the base", &why, secrets))?;
@@ -148,18 +150,17 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
         source_repo: workspace.to_path_buf(),
         cpus: cfg.cpus,
         memory: cfg.memory.clone(),
-        network: Network::Registries(provisioning.gate.registries.clone()),
-        read_only_mounts: vec![
-            (provisioning.main.to_path_buf(), MAIN_MOUNT.to_string()),
-            (provisioning.gate.tiles_dir.clone(), TILES_MOUNT.to_string()),
-            checker_mount(provisioning.factory),
-        ],
+        network: profile.job_network(&provisioning.gate.registries),
+        read_only_mounts: vec![(provisioning.main.to_path_buf(), MAIN_MOUNT.to_string()), (provisioning.gate.tiles_dir.clone(), TILES_MOUNT.to_string())],
         image: None,
         caller: Caller::station(work_item(job), station_key(job.station)),
         database: true,
     };
     let stopped = |e: &SandboxError| (*e == SandboxError::Interrupted).then(interrupted_run);
-    create_warm(sandbox, provisioning.warm, provisioning.main, &base, uid, &mut spec).map_err(|why| stopped_or_refused("create", why, secrets))?;
+    if profile.checked_bazel.is_some() {
+        spec.read_only_mounts.push(checker_mount(provisioning.factory));
+    }
+    provisioning.warm.provision(sandbox, provisioning.main, &base, uid, &mut spec).map_err(|why| stopped_or_refused("create", why, secrets))?;
     // The sandbox's own database on the shared Postgres, made by `create` and dropped when the caller removes the sandbox.
     let url = sandbox.database_url(name).map_err(|e| refuse("the database", &format!("the sandbox's database cannot be had: {}", describe(&e)), secrets))?;
     // Only the registries, while the tools and the locked dependencies are fetched.
@@ -187,10 +188,10 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     must_provision(sandbox, name, role.arg()).map_err(|why| stopped_or_refused("provision.sh", why, secrets))?;
     // The clone belongs to the restricted user from here (links are not followed).
     root("the clone's owner", &["chown".to_string(), "-R".into(), "-h".into(), owner, CLONE.to_string()], SETUP_TIMEOUT)?;
-    fetch_dependencies(sandbox, name, uid, &base).map_err(|why| stopped_or_refused("the fetch", why, secrets))?;
+    fetch_dependencies(profile, sandbox, name, uid, &base).map_err(|why| stopped_or_refused("the fetch", why, secrets))?;
     // The product owner builds and runs the app and exports no commits, so it is given the lock the fetch wrote. A writer's
     // commits come from its clone, which stays as the branch has it.
-    if matches!(job.station, Station::ProductOwner | Station::Explore) {
+    if profile.checked_bazel.is_some() && matches!(job.station, Station::ProductOwner | Station::Explore) {
         place_fetched_lock(sandbox, name, uid).map_err(|why| stopped_or_refused("the fetched lock", why, secrets))?;
     }
     if interrupted() {
@@ -199,7 +200,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     // From here the provider is the only site reachable, and for the implementer the two crates.io download hosts as well.
     // No plan names a new crate now (a crate change is a person's), and `just repin` cannot run here, since it also needs
     // GitHub; whether the implementer keeps these hosts is undecided. If the network cannot be limited, the model never runs.
-    let crates = job.station == Station::Implement;
+    let crates = profile.checked_bazel.is_some() && job.station == Station::Implement;
     let network = if crates { Network::ProviderAndCrates } else { Network::Provider };
     if let Err(e) = sandbox.set_network(name, &network) {
         return Err(
@@ -212,7 +213,9 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     let (host, port) =
         (format!("startup --host_jvm_args=-Dhttps.proxyHost={PROXY_CONTAINER}"), format!("startup --host_jvm_args=-Dhttps.proxyPort={DEFAULT_TUNNEL_PORT}"));
     let rc: &[&str] = if crates { &[&proxy, &host, &port] } else { &[NOFETCH] };
-    add_to_bazelrc(sandbox, name, uid, rc).map_err(|why| stopped_or_refused("the bazelrc", why, secrets))?;
+    if profile.checked_bazel.is_some() {
+        add_to_bazelrc(sandbox, name, uid, rc).map_err(|why| stopped_or_refused("the bazelrc", why, secrets))?;
+    }
     // The station's environment gets the database and the port, in-sandbox constants and nothing from the host.
     let env = vec![
         ("E2E_PORT".to_string(), provisioning.port.to_string()),
@@ -398,7 +401,6 @@ mod tests {
             "root find".into(),
             "user python3".into(),
             "user bazel".into(),
-            "user npm".into(),
             "network provider and crates".into(),
             "user sh unknown".into(),
             "root pg_isready".into(),
@@ -486,7 +488,6 @@ mod tests {
             ("find", Box::new(|f| f.exec_fails = Some(("find".into(), 1)))),
             ("the checker", Box::new(|f| f.exec_fails = Some(("python3".into(), 2)))),
             ("bazel", Box::new(|f| f.exec_fails = Some(("bazel".into(), 1)))),
-            ("npm ci", Box::new(|f| f.exec_fails = Some(("npm".into(), 1)))),
             ("the provider-only network", Box::new(|f| f.network_fails = vec![Network::ProviderAndCrates])),
             ("the database is not reached", Box::new(|f| f.exec_fails = Some(("pg_isready".into(), 2)))),
         ];
@@ -717,9 +718,8 @@ mod tests {
         // way back.
         assert_eq!(networks, [Network::Registries(REGISTRIES.iter().map(|h| h.to_string()).collect()), Network::ProviderAndCrates]);
         let list = labels(&fake);
-        let (bazel, npm, provider, claude) =
-            (position(&list, "user bazel"), position(&list, "user npm"), position(&list, "network provider and crates"), position(&list, "user claude"));
-        assert!(bazel < npm && npm < provider && provider < claude, "{list:#?}");
+        let (bazel, provider, claude) = (position(&list, "user bazel"), position(&list, "network provider and crates"), position(&list, "user claude"));
+        assert!(bazel < provider && provider < claude, "{list:#?}");
         // The names the transition is asked about are the sandbox's own.
         let names: std::collections::HashSet<String> =
             fake.calls().into_iter().filter_map(|c| if let Call::SetNetwork(n, _) = c { Some(n) } else { None }).collect();
@@ -863,7 +863,7 @@ mod tests {
     #[test]
     fn an_interrupt_during_provisioning_is_the_interrupted_outcome_not_a_refusal() {
         let (_dir, store) = new_store();
-        for command in ["mv", "bash", "python3", "bazel", "npm", "chown", "chmod"] {
+        for command in ["mv", "bash", "python3", "bazel", "chown", "chmod"] {
             let mut fake = implementer_fake();
             fake.exec_error = Some((command.into(), SandboxError::Interrupted));
             let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);

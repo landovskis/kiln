@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::prompts::read_prompt;
-use crate::gates::warm_image::WarmImages;
+use crate::gates::verification::VerificationService;
 use crate::implement::accept::OwnerInputs;
 use crate::implement::answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WalkthroughAnswer, WriterAnswer};
 use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
@@ -179,7 +179,7 @@ pub struct ClaudeImplementStations<'a> {
     pub root: &'a Path,
     pub sandbox: &'a dyn Sandbox,
     /// The warm images the provisioned stations' sandboxes are made from.
-    pub(crate) warm: &'a dyn WarmImages,
+    pub(crate) warm: &'a dyn VerificationService,
     pub store: &'a Store,
     pub now: &'a dyn Fn() -> i64,
     pub secrets: &'a [String],

@@ -25,7 +25,7 @@ use kiln_core::record::Flow;
 use crate::config::GateSandboxConfig;
 use crate::gates::cmd::GateCmd;
 use crate::gates::sandbox::{GateSandboxJob, JobResult, lease_for, run_job};
-use crate::gates::warm_image::WarmImages;
+use crate::gates::verification::VerificationService;
 use crate::implement::evidence::{
     self, Capture, Facts, Gap, Plan, TextSource, file_name, new_evidence_dir, plain_segment, plan_capture, spec, sweep, write_new,
 };
@@ -292,7 +292,7 @@ pub struct SandboxRunner<'a> {
     pub infra: &'a dyn StaleInfra,
     pub cfg: &'a GateSandboxConfig,
     /// The warm images its sandboxes are made from.
-    pub(crate) warm: &'a dyn WarmImages,
+    pub(crate) warm: &'a dyn VerificationService,
     pub now: &'a dyn Fn() -> i64,
 }
 

@@ -16,7 +16,7 @@ use kiln_core::record::Flow;
 
 use super::{Brief, ClaudeImplementStations, RedCtx, Written, agent_name, brief_block, brief_block_for, ran};
 use crate::config::GateSandboxConfig;
-use crate::gates::warm_image::WarmImages;
+use crate::gates::verification::VerificationService;
 use crate::sandbox::runner::{StationJob, StationMode};
 use crate::sandbox::runner_provision::{Provisioning, Role};
 
@@ -104,7 +104,7 @@ fn implement_job<'a>(
     gate: &'a GateSandboxConfig,
     main: &'a Path,
     factory: &'a Path,
-    warm: &'a dyn WarmImages,
+    warm: &'a dyn VerificationService,
     api_key_file: &'a Path,
     max_bundle_bytes: u64,
     secrets: &'a [String],
@@ -137,7 +137,7 @@ fn red_job<'a>(
     gate: &'a GateSandboxConfig,
     main: &'a Path,
     factory: &'a Path,
-    warm: &'a dyn WarmImages,
+    warm: &'a dyn VerificationService,
     api_key_file: &'a Path,
     max_bundle_bytes: u64,
     secrets: &'a [String],

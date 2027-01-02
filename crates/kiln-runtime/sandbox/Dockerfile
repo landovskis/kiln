@@ -4,8 +4,8 @@
 # user: Kiln creates uid 2001 at run time and picks the user per `docker exec --user`, so the default user stays root.
 # Built by build-image.sh; its tag goes in [sandbox] image.
 #
-#   docker build --build-arg BAZEL_VERSION=<the main checkout's .bazelversion> \
-#     --build-arg PLAYWRIGHT_VERSION=<its tests/e2e/package-lock.json> -t kiln-toolchain:<n> .
+#   docker build --platform linux/amd64 --build-arg BAZEL_VERSION=<the main checkout's .bazelversion> \
+#     --build-arg PLAYWRIGHT_VERSION=<its pnpm-lock.yaml> -t kiln-toolchain:<n> .
 FROM debian:trixie-slim
 
 ARG BAZEL_VERSION
@@ -21,6 +21,7 @@ RUN apt-get update -qq \
 # with a hash checked against the release's own. provision.sh compares the version with main's .bazelversion.
 RUN arch="$(dpkg --print-architecture)" \
  && case "$arch/$BAZEL_VERSION" in \
+      amd64/9.4.0) release=bazel-9.4.0-linux-x86_64 sum=f7d70d1e2a3d34957b5dfe9c6af5951d86067c3ae0da424bbd8418c01fad7685 ;; \
       arm64/9.4.0) release=bazel-9.4.0-linux-arm64 sum=5d9b8944bccfe51e6de6926299f3f66a7032d02fd8c946a91caf9f3969ed18f1 ;; \
       *) echo "Dockerfile: no pinned sha256 of Bazel '$BAZEL_VERSION' for $arch; add one" >&2; exit 1 ;; \
     esac \

@@ -58,7 +58,7 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # of those names (that table is still needed). Left out, the table's apply.
 # sonar_project_key = "alandovskis_cityloom"
 # sonar_pull_requests = true
-# The folder with this repository's factory: config.json, the gates and merge scripts (scripts/) and any station prompt
+# The folder with this repository's factory: config.json, verification.toml, the gates and merge scripts (scripts/) and any station prompt
 # it replaces (agents/). Absolute, and outside every checkout. This repository carries CityLoom's in
 # crates/kiln-runtime/factory/cityloom.
 # factory_dir = "/srv/kiln/factory/cityloom"

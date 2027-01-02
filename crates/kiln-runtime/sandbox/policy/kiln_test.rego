@@ -255,6 +255,7 @@ warm_hosts := [
 	"github.com",
 	"release-assets.githubusercontent.com",
 	"objects.githubusercontent.com",
+	"cdn.playwright.dev",
 ]
 
 test_the_warm_build_reaches_its_hosts_and_the_gate_registries if {
@@ -265,7 +266,7 @@ test_the_warm_build_reaches_its_hosts_and_the_gate_registries if {
 }
 
 test_a_gate_is_refused_the_warm_hosts if {
-	every host in ["bcr.bazel.build", "releases.bazel.build", "static.rust-lang.org", "release-assets.githubusercontent.com", "objects.githubusercontent.com"] {
+	every host in ["bcr.bazel.build", "releases.bazel.build", "static.rust-lang.org", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "cdn.playwright.dev"] {
 		d := kiln.decision with input as fetch(host)
 		d == {"allow": false, "reason": "host not in registries"}
 	}

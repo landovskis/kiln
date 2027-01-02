@@ -1,0 +1,29 @@
+# Trusted factory inputs, resolved at the job's mainline base.
+cache_inputs = [
+  ".bazelversion", ".bazelrc", "MODULE.bazel", "MODULE.bazel.lock", "bazel", "third_party",
+  "pnpm-lock.yaml", "pnpm-workspace.yaml", "package.json", "tests/e2e/package.json",
+]
+registries = [
+  "bcr.bazel.build", "releases.bazel.build", "static.rust-lang.org", "github.com",
+  "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+  "index.crates.io", "static.crates.io", "registry.npmjs.org", "gitlab.com", "cdn.playwright.dev",
+]
+fetch = [
+  ["bazel", "fetch", "//...", "@crates//...", "@crates_web//...", "@crates_server//..."],
+  ["bazel", "build", "--nobuild", "--config=rustfmt", "//..."],
+  ["bazel", "build", "--nobuild", "--platforms=//bazel/triples:wasm", "//crates/editor/cityloom_editor:web", "//crates/reporting/formats/pdf:web", "//crates/cycling/cityloom_cyclemodel:web", "//crates/transit/cityloom_transitmodel:web"],
+  ["bazel", "build", "--nobuild", "--config=erase", "--//bazel:site_quick", "//tests/e2e:ui", "//tests/e2e:integration"],
+]
+build = [
+  ["bazel", "build", "--nofetch", "--config=erase", "//crates/...", "//bazel:all"],
+  ["bazel", "build", "--nofetch", "--config=ci", "--config=erase", "//crates/...", "//bazel:all"],
+  ["bazel", "build", "--nofetch", "--config=ci", "--platforms=//bazel/triples:wasm", "//crates/editor/cityloom_editor:web", "//crates/reporting/formats/pdf:web", "//crates/cycling/cityloom_cyclemodel:web", "//crates/transit/cityloom_transitmodel:web"],
+  ["bazel", "build", "--nofetch", "--config=rustfmt", "//..."],
+  ["bazel", "build", "--nofetch", "--config=erase", "--//bazel:site_quick", "//tests/e2e:ui", "//tests/e2e:integration"],
+]
+test = ["python3", "/opt/kiln/factory/scripts/gate.py"]
+verify = ["python3", "/opt/kiln/factory/scripts/gate.py"]
+
+[checked_bazel]
+hubs = ["crates", "crates_web", "crates_server"]
+web_platform = "--platforms=//bazel/triples:wasm"

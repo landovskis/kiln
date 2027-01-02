@@ -1,14 +1,14 @@
 //! The warm image: the toolchain image with a main commit's dependencies fetched and every configuration the gates use
 //! compiled. Every gate and station sandbox starts from one, each with its own copy.
 //!
-//! A warm build runs the commit's repository rules and npm's download while the registries are open, and compiles
+//! A warm build runs the commit's repository rules while the registries are open, and compiles
 //! nothing. The network is then closed, so that no build script or macro of any crate runs with it, and the container is
 //! committed only when every build has passed. Any failure or interrupt before that leaves no image: the next call builds
 //! again. An image is named by `image_key`, built once however many ask (a file lock per key in the state folder), and
 //! the two last used are kept.
 //!
-//! A job takes its image through `WarmImages` (`create_warm`): the base commit is found on main, never taken from the
-//! branch. `bazel_fetch` is the fetch of the warm build and of a job's checked fetch alike.
+//! A job takes its image through `VerificationService` (`provision`): the base commit is found on main, never taken from the
+//! branch. `fetch_recipe` is the fetch of the warm build and of a job's checked fetch alike.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,24 +27,9 @@ use crate::shared::lock::{PassLock, try_lock};
 use crate::shared::shell::RealShell;
 use kiln_core::sandbox::CallerRole;
 
-/// What of a commit decides its dependencies and toolchains: files and folders of the served repository.
-pub const KEY_PATHS: &[&str] = &[".bazelversion", ".bazelrc", "MODULE.bazel", "bazel", "third_party", "package-lock.json", "tests/e2e/package-lock.json"];
-
-/// The hosts a warm build fetches from: the policy's `warm_image_hosts` and `registries` (`sandbox/policy/data.json`),
-/// which decide; the sandbox is only proven to reach the first.
-pub(crate) const REGISTRIES: &[&str] = &[
-    "bcr.bazel.build",
-    "releases.bazel.build",
-    "static.rust-lang.org",
-    "github.com",
-    "release-assets.githubusercontent.com",
-    "objects.githubusercontent.com",
-    "index.crates.io",
-    "static.crates.io",
-    "registry.npmjs.org",
-    "gitlab.com",
-];
-
+#[cfg(test)]
+use super::verification::CITYLOOM;
+use super::verification::{Environment, VerificationService};
 /// The repository of the images' tags.
 const REPO: &str = "kiln-warm";
 /// How many images are kept.
@@ -64,20 +49,8 @@ pub(crate) const OUTPUT_BASE: &str = "/home/station/ob";
 /// Where the hubs' labels are written for `--target_pattern_file`: root's folder, which the restricted user only reads.
 const LABELS_DIR: &str = "/opt/kiln/labels";
 
-/// The wasm type-check's targets and the browser build's, as CityLoom's `scripts/ci/bazel.sh` and `scripts/build.sh`
-/// name them (`gate.py` has the first too).
-const WASM_TARGETS: [&str; 4] = [
-    "//crates/cityloom_editor:web",
-    "//crates/cityloom_report_pdf:web",
-    "//crates/cycling/cityloom_cyclemodel:web",
-    "//crates/transit/cityloom_transitmodel:web",
-];
-const BINDGEN: [&str; 2] = ["//crates/cityloom_editor:bindgen", "//crates/cityloom_report_pdf:bindgen"];
-const PROGRAMS: [&str; 2] = ["//crates/cityloom_api:cityloom_api", "//crates/streets/cityloom_streetmodel_builder:cityloom_streetmodel_builder"];
-const WASM_PLATFORM: &str = "--platforms=//bazel/triples:wasm";
-
 const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
-/// One download step: `bazel fetch`, an analysis, `npm ci`.
+/// One download step: `bazel fetch`, an analysis.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(1800);
 /// One configuration's compile (the slowest took 12 minutes on 4 CPUs).
 const BUILD_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -96,41 +69,10 @@ pub trait ImageStore {
     fn remove_image(&self, tag: &str) -> Result<(), SandboxError>;
 }
 
-/// What a job takes its warm image from.
-pub(crate) trait WarmImages: std::fmt::Debug {
-    /// The commit of main that `head` (with `None`, the HEAD of `workspace`) forked from, as `main` (the main checkout)
-    /// has main: the base of the job's fetch, and the commit its image is of.
-    fn base_of(&self, main: &Path, workspace: &Path, head: Option<&str>) -> Result<String, String>;
-    /// The tag of the warm image of `base`, built first when there is none (`ensure`).
-    fn image(&self, sandbox: &dyn Sandbox, main: &Path, base: &str, cpus: u32, memory: &str, uid: u32) -> Result<String, String>;
-    fn exists(&self, tag: &str) -> bool;
-}
-
-/// Creates `spec`'s sandbox from the warm image of `base`, which `spec.image` is set to. An image that another job's
-/// pruning removed between `ensure` and the create is made again, once.
-pub(crate) fn create_warm(sandbox: &dyn Sandbox, warm: &dyn WarmImages, main: &Path, base: &str, uid: u32, spec: &mut SandboxSpec) -> Result<(), Stop> {
-    let mut again = true;
-    loop {
-        let tag = warm
-            .image(sandbox, main, base, spec.cpus, &spec.memory, uid)
-            .map_err(|why| if why == Stop::Interrupted.to_string() { Stop::Interrupted } else { Stop::Failed(why) })?;
-        spec.image = Some(tag.clone());
-        let Err(e) = sandbox.create(spec) else { return Ok(()) };
-        // A failed create may still have left something behind.
-        let _ = sandbox.remove(&spec.name);
-        if e == SandboxError::Interrupted {
-            return Err(Stop::Interrupted);
-        }
-        if !again || warm.exists(&tag) {
-            return Err(Stop::Failed(format!("the sandbox could not be created: {}", describe(&e))));
-        }
-        again = false;
-    }
-}
-
-/// The real `WarmImages`: the main checkout's git, and Docker's images.
+/// The real `VerificationService`: the main checkout's git, and Docker's images.
 #[derive(Debug)]
 pub(crate) struct MainWarm<I> {
+    environment: Environment,
     images: I,
     /// The toolchain image (`[sandbox].image`).
     toolchain: String,
@@ -143,17 +85,23 @@ pub(crate) struct MainWarm<I> {
 impl MainWarm<DockerCli<Process>> {
     pub(crate) fn from_config(cfg: &Config) -> Result<Self, String> {
         let state_dir = cfg.db_path.parent().ok_or("db_path is in no folder")?.to_path_buf();
-        Ok(Self::on_docker(sandbox_config(cfg)?.image.clone(), format!("origin/{}", cfg.github_base), state_dir))
+        let environment = Environment::load(&cfg.factory_dir, &cfg.repo)?;
+        let toolchain = sandbox_config(cfg)?.image.clone();
+        Ok(MainWarm { environment, images: DockerCli(Process), toolchain, main_ref: format!("origin/{}", cfg.github_base), state_dir })
     }
 
+    #[cfg(test)]
     pub(crate) fn on_docker(toolchain: String, main_ref: String, state_dir: PathBuf) -> Self {
-        MainWarm { images: DockerCli(Process), toolchain, main_ref, state_dir }
+        MainWarm { environment: CITYLOOM.clone(), images: DockerCli(Process), toolchain, main_ref, state_dir }
     }
 }
 
 const SHELL: RealShell = RealShell { interrupted };
 
-impl<I: ImageStore + std::fmt::Debug> WarmImages for MainWarm<I> {
+impl<I: ImageStore + std::fmt::Debug> VerificationService for MainWarm<I> {
+    fn environment(&self) -> &Environment {
+        &self.environment
+    }
     fn base_of(&self, main: &Path, workspace: &Path, head: Option<&str>) -> Result<String, String> {
         let host = |repo: &Path| GitHost { shell: &SHELL, repo: repo.to_path_buf() };
         let head = match head {
@@ -163,13 +111,14 @@ impl<I: ImageStore + std::fmt::Debug> WarmImages for MainWarm<I> {
         host(main).merge_base(&self.main_ref, &head).map_err(|e| format!("where {head} left {} cannot be found: {e}", self.main_ref))
     }
 
-    fn image(&self, sandbox: &dyn Sandbox, main: &Path, base: &str, cpus: u32, memory: &str, uid: u32) -> Result<String, String> {
+    fn build(&self, sandbox: &dyn Sandbox, main: &Path, base: &str, cpus: u32, memory: &str, uid: u32) -> Result<String, String> {
         let git = GitHost { shell: &SHELL, repo: main.to_path_buf() };
         let job = WarmJob {
+            environment: &self.environment,
             git: &git,
             rev: base,
             main_ref: &self.main_ref,
-            toolchain: &self.toolchain,
+            toolchain: self.environment.image.as_deref().unwrap_or(&self.toolchain),
             cpus,
             memory,
             uid,
@@ -191,6 +140,7 @@ pub(crate) const WARM_BUILD_TIME: Duration = Duration::from_secs(2 * 3600);
 
 /// What a warm image is made from and with.
 pub struct WarmJob<'a> {
+    pub environment: &'a Environment,
     /// The main checkout.
     pub git: &'a GitHost<'a>,
     /// The commit of main: a job's base.
@@ -209,19 +159,20 @@ pub struct WarmJob<'a> {
     pub interrupted: &'a dyn Fn() -> bool,
 }
 
-/// The key of the image of `rev`: a hash of the git object of each of `KEY_PATHS` there, the toolchain image and every
+/// The key of the image of `rev`: a hash of the git object of each declared cache input there, the toolchain image and every
 /// command of the build (`recipe`, which holds the uid). A path the commit lacks is an error.
-pub fn image_key(git: &GitHost, rev: &str, toolchain_image_id: &str, uid: u32) -> Result<String, String> {
-    key_with(git, rev, toolchain_image_id, &recipe(uid))
+pub fn image_key(profile: &Environment, git: &GitHost, rev: &str, toolchain_image_id: &str, uid: u32) -> Result<String, String> {
+    key_with(profile, git, rev, toolchain_image_id, &recipe(profile, uid))
 }
 
-fn key_with(git: &GitHost, rev: &str, toolchain_image_id: &str, recipe: &[Vec<String>]) -> Result<String, String> {
+fn key_with(profile: &Environment, git: &GitHost, rev: &str, toolchain_image_id: &str, recipe: &[Vec<String>]) -> Result<String, String> {
     let commit = git.rev_parse(&format!("{rev}^{{commit}}")).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
     // What the build does with them, so that a Kiln that builds differently does not take an old image.
-    hash.update(format!("{toolchain_image_id}\n{recipe:?}\n"));
-    for path in KEY_PATHS {
-        let object = git.rev_parse(&format!("{commit}:{path}")).map_err(|e| format!("{path} of {commit} cannot be read: {e}"))?;
+    hash.update(format!("{:?}\n{:?}\n{toolchain_image_id}\n{recipe:?}\n", profile.repo, profile.registries));
+    for path in &profile.cache_inputs {
+        let object =
+            git.rev_parse(&format!("{commit}:{path}")).map_err(|e| format!("verification cache input unavailable: {path} of {commit} cannot be read: {e}"))?;
         hash.update(format!("{path} {object}\n"));
     }
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
@@ -237,7 +188,7 @@ pub fn ensure(sandbox: &dyn Sandbox, images: &dyn ImageStore, job: &WarmJob) -> 
         return Err(format!("{commit} is not a commit of main ({}): no warm image is made or used for it", job.main_ref));
     }
     let toolchain = images.id(job.toolchain).map_err(|e| format!("the toolchain image {}: {}", job.toolchain, describe(&e)))?;
-    let key = image_key(job.git, &commit, &toolchain, job.uid)?;
+    let key = image_key(job.environment, job.git, &commit, &toolchain, job.uid)?;
     let tag = format!("{REPO}:{key}");
     if use_existing(images, job, &tag)? {
         return Ok(tag);
@@ -360,21 +311,6 @@ impl Drop for Destroy<'_> {
     }
 }
 
-/// The compiles, each configuration the gates use, without the network.
-fn builds() -> Vec<Vec<String>> {
-    let tests = ["//crates/...", "//bazel:all"];
-    let build = |flags: &[&str], targets: &[&str]| argv(&[&["bazel", "build", "--nofetch"], flags, targets].concat());
-    vec![
-        build(&["--config=erase"], &tests),
-        build(&["--config=ci", "--config=erase"], &tests),
-        // Without `--config=erase`, as the gate and CI type-check.
-        build(&["--config=ci", WASM_PLATFORM], &WASM_TARGETS),
-        build(&["--config=rustfmt"], &["//..."]),
-        build(&["--config=release-wasm"], &BINDGEN),
-        build(&["--config=erase"], &PROGRAMS),
-    ]
-}
-
 /// `must`, telling on standard error what the command said when it failed: a failed warm build is not otherwise seen.
 fn run(
     sandbox: &dyn Sandbox,
@@ -409,19 +345,6 @@ fn hub_label(hub: &str, label: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b)))
 }
 
-const HUBS: [&str; 3] = ["crates", "crates_web", "crates_server"];
-
-/// `bazel fetch` and the analyses of the other configurations.
-fn configuration_fetches() -> Vec<Vec<String>> {
-    let bazel = |args: &[&str]| argv(&[&["bazel"], args].concat());
-    vec![
-        bazel(&["fetch", "//...", "@crates//...", "@crates_web//...", "@crates_server//..."]),
-        bazel(&["build", "--nobuild", "--config=rustfmt", "//..."]),
-        bazel(&[&["build", "--nobuild", WASM_PLATFORM][..], &WASM_TARGETS].concat()),
-        bazel(&[&["build", "--nobuild", "--config=release-wasm"][..], &BINDGEN].concat()),
-    ]
-}
-
 fn hub_query(hub: &str) -> Vec<String> {
     argv(&["bazel", "query", &format!("kind(alias, @{hub}//:all)")])
 }
@@ -431,8 +354,8 @@ fn labels_folder() -> Vec<String> {
 }
 
 /// The two label files (`host`, then `web` for the wasm platform) and the analysis of each.
-fn hub_analyses() -> [(String, Vec<String>); 2] {
-    [("host", None), ("web", Some(WASM_PLATFORM))].map(|(file, platform)| {
+fn hub_analyses(platform: &str) -> [(String, Vec<String>); 2] {
+    [("host", None), ("web", Some(platform))].map(|(file, platform)| {
         let path = format!("{LABELS_DIR}/{file}");
         let mut command = argv(&["bazel", "build", "--nobuild"]);
         command.extend(platform.map(str::to_string));
@@ -446,7 +369,8 @@ fn hub_analyses() -> [(String, Vec<String>); 2] {
 /// are tagged `manual`), so each configuration and every hub target is then analysed (`--nobuild`). `env` carries the
 /// proxy, unless the user's bazelrc does. It runs the tree's repository rules: a job's tree must have been checked.
 /// `time` says how long the next command may run, or why none may.
-pub(crate) fn bazel_fetch(
+pub(crate) fn fetch_recipe(
+    profile: &Environment,
     sandbox: &dyn Sandbox,
     name: &str,
     uid: u32,
@@ -455,10 +379,11 @@ pub(crate) fn bazel_fetch(
     time: &dyn Fn() -> Result<Duration, Stop>,
 ) -> Result<(), Stop> {
     let bazel = |command: &[String]| run(sandbox, name, ExecUser::Uid(uid), env, tree, command, time()?);
-    for command in configuration_fetches() {
-        bazel(&command)?;
+    for command in &profile.fetch {
+        bazel(command)?;
     }
 
+    let Some(config) = &profile.checked_bazel else { return Ok(()) };
     let labels = |hub: &str| -> Result<String, Stop> {
         let listed = bazel(&hub_query(hub))?;
         let mut checked = String::new();
@@ -474,10 +399,10 @@ pub(crate) fn bazel_fetch(
         }
         Ok(checked)
     };
-    let [crates, crates_web, crates_server] = HUBS;
+    let [crates, crates_web, crates_server] = &config.hubs;
     let (host, web, server) = (labels(crates)?, labels(crates_web)?, labels(crates_server)?);
     must(sandbox, name, ExecUser::Root, &[], None, &labels_folder(), SETUP_TIMEOUT)?;
-    for ((path, command), text) in hub_analyses().into_iter().zip([host + &server, web]) {
+    for ((path, command), text) in hub_analyses(&config.web_platform).into_iter().zip([host + &server, web]) {
         sandbox.put_file(name, &path, text.as_bytes()).map_err(|e| Stop::Failed(format!("the hubs' labels could not be written: {}", describe(&e))))?;
         bazel(&command)?;
     }
@@ -507,10 +432,6 @@ fn write_bazelrc() -> Vec<String> {
     argv(&["sh", "-c", &format!("echo 'startup --output_base={OUTPUT_BASE}' > {HOME}/.bazelrc")])
 }
 
-fn npm_fetches() -> Vec<Vec<String>> {
-    [FETCH_TREE.to_string(), format!("{FETCH_TREE}/tests/e2e")].iter().map(|tree| argv(&["npm", "ci", "--ignore-scripts", "--prefix", tree])).collect()
-}
-
 /// After the compiles. The server's files are committed; a running one's would be stale in every sandbox.
 fn shutdown() -> Vec<String> {
     argv(&["bazel", "shutdown"])
@@ -523,24 +444,30 @@ fn remove_tree() -> Vec<String> {
 
 /// Every command of a warm build, what differs from job to job as placeholders: what the image's key covers. A command
 /// the build runs belongs here (a test holds them together).
-fn recipe(uid: u32) -> Vec<Vec<String>> {
+fn recipe(profile: &Environment, uid: u32) -> Vec<Vec<String>> {
     let repo = Path::new("<repo>");
     let mut commands = setup(repo, false, "<commit>", uid);
     commands.extend(setup(repo, true, "<commit>", uid));
-    commands.push(write_bazelrc());
-    commands.extend(npm_fetches());
-    commands.extend(configuration_fetches());
-    commands.extend(HUBS.map(hub_query));
-    commands.push(labels_folder());
-    commands.extend(hub_analyses().map(|(_, command)| command));
-    commands.extend(builds());
-    commands.extend([shutdown(), remove_tree()]);
+    if profile.checked_bazel.is_some() {
+        commands.push(write_bazelrc());
+    }
+    commands.extend(profile.fetch.clone());
+    if let Some(config) = &profile.checked_bazel {
+        commands.extend(config.hubs.iter().map(|h| hub_query(h)));
+        commands.push(labels_folder());
+        commands.extend(hub_analyses(&config.web_platform).map(|(_, command)| command));
+    }
+    commands.extend(profile.build.clone());
+    if profile.checked_bazel.is_some() {
+        commands.push(shutdown());
+    }
+    commands.push(remove_tree());
     commands
 }
 
 /// Everything between the sandbox's creation and its commit.
 fn warm(sandbox: &dyn Sandbox, job: &WarmJob, commit: &str, name: &str) -> Result<(), Stop> {
-    let open = Network::Registries(REGISTRIES.iter().map(|h| h.to_string()).collect());
+    let open = job.environment.network();
     let failed = |what: &str, e: SandboxError| Stop::Failed(format!("{what}: {}", describe(&e)));
     sandbox.set_network(name, &open).map_err(|e| failed("the registries could not be allowed", e))?;
 
@@ -548,21 +475,20 @@ fn warm(sandbox: &dyn Sandbox, job: &WarmJob, commit: &str, name: &str) -> Resul
     for command in setup(&job.git.repo, worktree_common_dir(&job.git.repo).is_some(), commit, uid) {
         run(sandbox, name, ExecUser::Root, &[], "/", &command, SETUP_TIMEOUT)?;
     }
-    run(sandbox, name, user, &[], "/", &write_bazelrc(), SETUP_TIMEOUT)?;
-
-    let env = fetch_env();
-    for command in npm_fetches() {
-        run(sandbox, name, user, &env, "/", &command, FETCH_TIMEOUT)?;
+    if job.environment.checked_bazel.is_some() {
+        run(sandbox, name, user, &[], "/", &write_bazelrc(), SETUP_TIMEOUT)?;
     }
-    bazel_fetch(sandbox, name, uid, &env, FETCH_TREE, &|| Ok(FETCH_TIMEOUT))?;
+    fetch_recipe(job.environment, sandbox, name, uid, &fetch_env(), FETCH_TREE, &|| Ok(FETCH_TIMEOUT))?;
 
     // No network from here on. If this cannot be shown, nothing is compiled.
     sandbox.set_network(name, &Network::None).map_err(|e| failed("the network could not be closed", e))?;
     let env = base_env();
-    for command in builds() {
-        run(sandbox, name, user, &env, FETCH_TREE, &command, BUILD_TIMEOUT)?;
+    for command in &job.environment.build {
+        run(sandbox, name, user, &env, FETCH_TREE, command, BUILD_TIMEOUT)?;
     }
-    run(sandbox, name, user, &env, FETCH_TREE, &shutdown(), SETUP_TIMEOUT)?;
+    if job.environment.checked_bazel.is_some() {
+        run(sandbox, name, user, &env, FETCH_TREE, &shutdown(), SETUP_TIMEOUT)?;
+    }
     run(sandbox, name, ExecUser::Root, &[], "/", &remove_tree(), SETUP_TIMEOUT)?;
     Ok(())
 }
@@ -575,7 +501,7 @@ fn build(sandbox: &dyn Sandbox, images: &dyn ImageStore, job: &WarmJob, commit: 
         source_repo: job.git.repo.clone(),
         cpus: job.cpus,
         memory: job.memory.to_string(),
-        network: Network::Registries(REGISTRIES.iter().map(|h| h.to_string()).collect()),
+        network: job.environment.network(),
         read_only_mounts: vec![],
         // By id: the image the key was made of, whatever the tag names by now.
         image: Some(toolchain.to_string()),
@@ -625,9 +551,9 @@ mod tests {
         fn new() -> Main {
             let main = Main { dir: tempfile::tempdir().unwrap() };
             main.git(&["init", "-q", "-b", "main"]);
-            for path in KEY_PATHS {
+            for path in CITYLOOM.cache_inputs.iter().map(String::as_str) {
                 // `bazel` and `third_party` are folders: a file inside stands for them.
-                let file = if matches!(*path, "bazel" | "third_party") { format!("{path}/a") } else { path.to_string() };
+                let file = if matches!(path, "bazel" | "third_party") { format!("{path}/a") } else { path.to_string() };
                 main.write(&file, "one");
             }
             main.write("src/lib.rs", "one");
@@ -665,13 +591,14 @@ mod tests {
         }
 
         fn key(&self) -> String {
-            image_key(&self.host(), "HEAD", "sha256:t", 2001).unwrap()
+            image_key(&CITYLOOM, &self.host(), "HEAD", "sha256:t", 2001).unwrap()
         }
     }
 
     /// The sandbox and the image store, with one log of what both were asked.
     #[derive(Default, Debug)]
     struct Fake {
+        expected_image: Option<&'static str>,
         log: Mutex<Vec<String>>,
         /// The tags that exist.
         tags: Mutex<Vec<String>>,
@@ -790,7 +717,7 @@ mod tests {
 
     impl ImageStore for Fake {
         fn id(&self, image: &str) -> Result<String, SandboxError> {
-            assert_eq!(image, "kiln-toolchain:3");
+            assert_eq!(image, self.expected_image.unwrap_or("kiln-toolchain:3"));
             Ok("sha256:t".into())
         }
         fn exists(&self, tag: &str) -> Result<bool, SandboxError> {
@@ -822,8 +749,18 @@ mod tests {
     fn run(fake: &Fake, main: &Main, state: &Path, interrupted: &dyn Fn() -> bool) -> Result<String, String> {
         let host = main.host();
         let rev = main.head();
-        let job =
-            WarmJob { git: &host, rev: &rev, toolchain: "kiln-toolchain:3", main_ref: "main", cpus: 4, memory: "8g", uid: 2001, state_dir: state, interrupted };
+        let job = WarmJob {
+            environment: &CITYLOOM,
+            git: &host,
+            rev: &rev,
+            toolchain: "kiln-toolchain:3",
+            main_ref: "main",
+            cpus: 4,
+            memory: "8g",
+            uid: 2001,
+            state_dir: state,
+            interrupted,
+        };
         ensure(fake, fake, &job)
     }
 
@@ -832,18 +769,48 @@ mod tests {
     }
 
     #[test]
+    fn products_build_offline_and_do_not_share_cached_images() {
+        let (main, state, fake) = (Main::new(), tempfile::tempdir().unwrap(), Fake { expected_image: Some("toolchain:1"), ..Fake::default() });
+        let mut service = main_warm(&fake, state.path());
+        let factory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            factory.path().join("verification.toml"),
+            r#"
+            image="toolchain:1"
+            cache_inputs=["src/lib.rs"]
+            registries=["packages.example.com"]
+            fetch=[["download","--locked"]]
+            build=[["compile","--offline"]]
+            test=["test"]
+            verify=["verify"]
+        "#,
+        )
+        .unwrap();
+        service.environment = Environment::load(factory.path(), "other/repo").unwrap();
+        let build = |service: &MainWarm<&Fake>| service.build(&fake, main.dir.path(), &main.head(), 4, "8g", 2001).unwrap();
+        let first = build(&service);
+        assert!(fake.position("download --locked") < fake.position("net None"));
+        assert!(fake.position("net None") < fake.position("compile --offline"));
+        assert!(!fake.log().iter().any(|s| s.contains("bazel")));
+        service.environment.verify = vec!["other-check".into()];
+        assert_eq!(first, build(&service));
+        service.environment.repo = "another/repo".into();
+        assert_ne!(first, build(&service));
+    }
+
+    #[test]
     fn the_key_changes_with_each_key_path_and_the_toolchain_image() {
         let main = Main::new();
         let mut seen = vec![main.key()];
-        for path in KEY_PATHS {
-            let file = if matches!(*path, "bazel" | "third_party") { format!("{path}/new") } else { path.to_string() };
+        for path in CITYLOOM.cache_inputs.iter().map(String::as_str) {
+            let file = if matches!(path, "bazel" | "third_party") { format!("{path}/new") } else { path.to_string() };
             main.write(&file, "two");
             main.commit();
             let key = main.key();
             assert!(!seen.contains(&key), "{path}");
             seen.push(key);
         }
-        assert_ne!(image_key(&main.host(), "HEAD", "sha256:other", 2001).unwrap(), main.key());
+        assert_ne!(image_key(&CITYLOOM, &main.host(), "HEAD", "sha256:other", 2001).unwrap(), main.key());
         assert!(main.key().len() == 64 && main.key().bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
@@ -861,7 +828,7 @@ mod tests {
         let main = Main::new();
         main.git(&["rm", "-q", ".bazelversion"]);
         main.commit();
-        assert!(image_key(&main.host(), "HEAD", "sha256:t", 2001).is_err());
+        assert!(image_key(&CITYLOOM, &main.host(), "HEAD", "sha256:t", 2001).is_err());
     }
 
     #[test]
@@ -880,7 +847,7 @@ mod tests {
         assert_eq!(tag, format!("kiln-warm:{}", main.key()));
         let log = fake.log();
         assert!(log[0].starts_with(&format!("create kiln-warm-{}-", &main.key()[..16])), "{}", log[0]);
-        assert_eq!(log[1], format!("net Registries {}", REGISTRIES.join(",")));
+        assert_eq!(log[1], format!("net Registries {}", CITYLOOM.registries.join(",")));
         let closed = fake.position("net None");
         let commit = fake.position("commit ");
         assert_eq!(commit, log.len() - 2, "{log:#?}");
@@ -890,17 +857,14 @@ mod tests {
         assert!(fake.position(&format!("git -C {FETCH_TREE} checkout --quiet --detach {sha}")) < closed);
         assert!(fake.position("useradd -u 2001") < closed);
         assert!(fake.position(&format!("startup --output_base={OUTPUT_BASE}")) < closed);
-        for tree in [FETCH_TREE.to_string(), format!("{FETCH_TREE}/tests/e2e")] {
-            assert!(fake.position(&format!("npm ci --ignore-scripts --prefix {tree}")) < closed);
-        }
-
+        assert!(!log.iter().any(|line| line.contains("npm ci")));
         // The spike's fetch, in its order, all with the network open and as the restricted user through the proxy.
-        let wasm = WASM_TARGETS.join(" ");
+        let wasm = "//crates/editor/cityloom_editor:web //crates/reporting/formats/pdf:web //crates/cycling/cityloom_cyclemodel:web //crates/transit/cityloom_transitmodel:web";
         let fetch = [
             "bazel fetch //... @crates//... @crates_web//... @crates_server//...".to_string(),
             "bazel build --nobuild --config=rustfmt //...".to_string(),
             format!("bazel build --nobuild --platforms=//bazel/triples:wasm {wasm}"),
-            format!("bazel build --nobuild --config=release-wasm {}", BINDGEN.join(" ")),
+            "bazel build --nobuild --config=erase --//bazel:site_quick //tests/e2e:ui //tests/e2e:integration".to_string(),
             "bazel query kind(alias, @crates//:all)".to_string(),
             "bazel query kind(alias, @crates_web//:all)".to_string(),
             "bazel query kind(alias, @crates_server//:all)".to_string(),
@@ -920,9 +884,7 @@ mod tests {
             "bazel build --nofetch --config=ci --config=erase //crates/... //bazel:all".to_string(),
             format!("bazel build --nofetch --config=ci --platforms=//bazel/triples:wasm {wasm}"),
             "bazel build --nofetch --config=rustfmt //...".to_string(),
-            format!("bazel build --nofetch --config=release-wasm {}", BINDGEN.join(" ")),
-            "bazel build --nofetch --config=erase //crates/cityloom_api:cityloom_api //crates/streets/cityloom_streetmodel_builder:cityloom_streetmodel_builder"
-                .to_string(),
+            "bazel build --nofetch --config=erase --//bazel:site_quick //tests/e2e:ui //tests/e2e:integration".to_string(),
             "bazel shutdown".to_string(),
         ]
         .iter()
@@ -936,14 +898,13 @@ mod tests {
 
     #[test]
     fn a_failing_step_commits_nothing_and_removes_the_sandbox() {
-        let steps: [(&str, Result<i32, SandboxError>); 7] = [
+        let steps: [(&str, Result<i32, SandboxError>); 6] = [
             ("git -C", Ok(128)),
-            ("npm ci", Ok(1)),
             ("bazel fetch", Ok(1)),
             ("bazel query", Ok(7)),
             ("--target_pattern_file", Ok(1)),
             ("--nofetch --config=ci", Ok(1)),
-            ("--nofetch --config=release-wasm", Err(SandboxError::TimedOut)),
+            ("--nofetch --config=erase --//bazel:site_quick", Err(SandboxError::TimedOut)),
         ];
         for (part, answer) in steps {
             let (main, state) = (Main::new(), tempfile::tempdir().unwrap());
@@ -1058,6 +1019,7 @@ mod tests {
         // The first is used again, so the second is now the older one.
         let host = main.host();
         let job = WarmJob {
+            environment: &CITYLOOM,
             git: &host,
             rev: &old_rev,
             toolchain: "kiln-toolchain:3",
@@ -1097,13 +1059,13 @@ mod tests {
     fn the_key_changes_with_the_uid_and_with_any_command_of_the_build() {
         let main = Main::new();
         let host = main.host();
-        assert_ne!(image_key(&host, "HEAD", "sha256:t", 2002).unwrap(), main.key());
-        let commands = recipe(2001);
-        assert_eq!(key_with(&host, "HEAD", "sha256:t", &commands).unwrap(), main.key());
+        assert_ne!(image_key(&CITYLOOM, &host, "HEAD", "sha256:t", 2002).unwrap(), main.key());
+        let commands = recipe(&CITYLOOM, 2001);
+        assert_eq!(key_with(&CITYLOOM, &host, "HEAD", "sha256:t", &commands).unwrap(), main.key());
         for at in 0..commands.len() {
             let mut changed = commands.clone();
             changed[at].push("--more".into());
-            assert_ne!(key_with(&host, "HEAD", "sha256:t", &changed).unwrap(), main.key(), "{:?}", commands[at]);
+            assert_ne!(key_with(&CITYLOOM, &host, "HEAD", "sha256:t", &changed).unwrap(), main.key(), "{:?}", commands[at]);
         }
     }
 
@@ -1112,7 +1074,7 @@ mod tests {
         let (main, state, fake) = (Main::new(), tempfile::tempdir().unwrap(), Fake::default());
         warm(&fake, &main, state.path()).unwrap();
         let (sha, repo) = (main.head(), main.dir.path().to_string_lossy().into_owned());
-        let hashed: Vec<String> = recipe(2001).iter().map(|c| c.join(" ")).collect();
+        let hashed: Vec<String> = recipe(&CITYLOOM, 2001).iter().map(|c| c.join(" ")).collect();
         let ran: Vec<String> = fake
             .log()
             .iter()
@@ -1135,7 +1097,7 @@ mod tests {
     }
 
     fn main_warm<'a>(fake: &'a Fake, state: &Path) -> MainWarm<&'a Fake> {
-        MainWarm { images: fake, toolchain: "kiln-toolchain:3".into(), main_ref: "main".into(), state_dir: state.to_path_buf() }
+        MainWarm { environment: CITYLOOM.clone(), images: fake, toolchain: "kiln-toolchain:3".into(), main_ref: "main".into(), state_dir: state.to_path_buf() }
     }
 
     #[test]
@@ -1165,13 +1127,13 @@ mod tests {
     fn a_jobs_image_is_ensured_for_its_base_on_the_configured_main() {
         let (main, state, fake) = (Main::new(), tempfile::tempdir().unwrap(), Fake::default());
         let warm = main_warm(&fake, state.path());
-        let tag = warm.image(&fake, main.dir.path(), &main.head(), 4, "8g", 2001).unwrap();
+        let tag = warm.build(&fake, main.dir.path(), &main.head(), 4, "8g", 2001).unwrap();
         assert_eq!(tag, format!("kiln-warm:{}", main.key()));
         assert!(warm.exists(&tag) && !warm.exists("kiln-warm:other"));
         main.git(&["checkout", "-q", "-b", "work"]);
         main.write("src/lib.rs", "two");
         main.commit();
-        assert!(warm.image(&fake, main.dir.path(), &main.head(), 4, "8g", 2001).unwrap_err().contains("not a commit of main"));
+        assert!(warm.build(&fake, main.dir.path(), &main.head(), 4, "8g", 2001).unwrap_err().contains("not a commit of main"));
     }
 
     #[test]
@@ -1181,11 +1143,13 @@ mod tests {
         let case = |name: &str| script.split_once(&format!("  {name})\n")).unwrap().1.split_once(";;").unwrap().0.to_string();
         let wasm = case("wasm");
         let listed = wasm.split_once("targets=(//").unwrap().1.split_once(')').unwrap().0;
-        assert_eq!(format!("//{listed}").split_whitespace().collect::<Vec<_>>(), WASM_TARGETS);
+        let targets = |i: usize| CITYLOOM.build[i].iter().filter(|s| s.starts_with("//")).map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(format!("//{listed}").split_whitespace().collect::<Vec<_>>(), targets(2));
         let browser = case("browser");
-        for target in BINDGEN.iter().chain(&PROGRAMS) {
-            assert!(browser.split_whitespace().any(|w| w == *target), "{target}");
+        for target in targets(4) {
+            assert!(browser.split_whitespace().any(|w| w == target), "{target}");
         }
+        image_key(&CITYLOOM, &GitHost { shell: &SHELL, repo: root.to_path_buf() }, "HEAD", "test", 2001).unwrap();
     }
 
     #[test]
@@ -1193,13 +1157,13 @@ mod tests {
         const DATA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/policy/data.json"));
         let data: serde_json::Value = serde_json::from_str(DATA).unwrap();
         let mut policy: Vec<&str> = ["warm_image_hosts", "registries"].iter().flat_map(|k| data[k].as_array().unwrap()).map(|v| v.as_str().unwrap()).collect();
-        let mut ours = REGISTRIES.to_vec();
+        let mut ours = CITYLOOM.registries.iter().map(String::as_str).collect::<Vec<_>>();
         policy.sort_unstable();
         policy.dedup();
         ours.sort_unstable();
         assert_eq!(ours, policy);
         // The proof asks for the first one: a warm-only host, so a policy without the warm list is told at once.
-        assert!(data["warm_image_hosts"].as_array().unwrap().iter().any(|h| h == REGISTRIES[0]));
-        assert!(!data["registries"].as_array().unwrap().iter().any(|h| h == REGISTRIES[0]));
+        assert!(data["warm_image_hosts"].as_array().unwrap().iter().any(|h| h == CITYLOOM.registries[0].as_str()));
+        assert!(!data["registries"].as_array().unwrap().iter().any(|h| h == CITYLOOM.registries[0].as_str()));
     }
 }

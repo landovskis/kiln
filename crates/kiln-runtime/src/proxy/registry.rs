@@ -59,6 +59,8 @@ impl From<CallerWire> for Caller {
 
 #[derive(Serialize, Deserialize)]
 struct RegistrationWire {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    registries: Vec<String>,
     container: String,
     addresses: Vec<IpAddr>,
     caller: CallerWire,
@@ -69,21 +71,28 @@ struct RegistrationWire {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "RegistrationWire", into = "RegistrationWire")]
 pub(crate) struct Registration {
+    pub registries: Vec<String>,
     pub container: String,
     pub addresses: Vec<IpAddr>,
     pub caller: Caller,
     pub state: State,
 }
 
+impl Registration {
+    pub fn allows_host(&self, host: &str) -> bool {
+        self.state != State::Registries || self.registries.iter().any(|h| h.eq_ignore_ascii_case(host))
+    }
+}
+
 impl From<RegistrationWire> for Registration {
     fn from(w: RegistrationWire) -> Registration {
-        Registration { container: w.container, addresses: w.addresses, caller: w.caller.into(), state: w.state }
+        Registration { registries: w.registries, container: w.container, addresses: w.addresses, caller: w.caller.into(), state: w.state }
     }
 }
 
 impl From<Registration> for RegistrationWire {
     fn from(r: Registration) -> RegistrationWire {
-        RegistrationWire { container: r.container, addresses: r.addresses, caller: (&r.caller).into(), state: r.state }
+        RegistrationWire { registries: r.registries, container: r.container, addresses: r.addresses, caller: (&r.caller).into(), state: r.state }
     }
 }
 
@@ -122,10 +131,11 @@ impl Registry {
     }
 
     /// False when the container is not registered.
-    pub fn set_state(&self, container: &str, s: State) -> bool {
+    pub fn set_state(&self, container: &str, s: State, registries: &[String]) -> bool {
         match self.lock().get_mut(container) {
             Some(r) => {
                 r.state = s;
+                r.registries = registries.to_vec();
                 true
             }
             None => false,
@@ -141,9 +151,9 @@ impl Registry {
         only_at(&self.lock(), ip).cloned()
     }
 
-    /// Whether `ip` is (still) `container`'s and its state (still) `state`.
-    pub fn is(&self, ip: IpAddr, container: &str, state: State) -> bool {
-        only_at(&self.lock(), ip).is_some_and(|r| r.container == container && r.state == state)
+    /// A narrower product host list also closes an existing tunnel.
+    pub fn tunnel_allowed(&self, ip: IpAddr, previous: &Registration, host: &str) -> bool {
+        only_at(&self.lock(), ip).is_some_and(|r| r.container == previous.container && r.state == previous.state && r.allows_host(host))
     }
 
     pub fn all(&self) -> Vec<Registration> {
@@ -158,7 +168,7 @@ mod tests {
     use super::*;
 
     fn reg(container: &str, ip: &str, state: State) -> Registration {
-        Registration { container: container.into(), addresses: vec![ip.parse().unwrap()], caller: Caller::gate("WI-12", "red"), state }
+        Registration { registries: vec![], container: container.into(), addresses: vec![ip.parse().unwrap()], caller: Caller::gate("WI-12", "red"), state }
     }
 
     #[test]
@@ -169,9 +179,9 @@ mod tests {
         let found = registry.by_address("172.20.0.6".parse().unwrap()).unwrap();
         assert_eq!(found.container, "kiln-station-y");
         assert_eq!(found.state, State::Provider);
-        assert!(registry.set_state("kiln-station-y", State::None));
+        assert!(registry.set_state("kiln-station-y", State::None, &[]));
         assert_eq!(registry.by_address("172.20.0.6".parse().unwrap()).unwrap().state, State::None);
-        assert!(!registry.set_state("kiln-nobody", State::None));
+        assert!(!registry.set_state("kiln-nobody", State::None, &[]));
     }
 
     #[test]

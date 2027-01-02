@@ -41,7 +41,7 @@ deploy loops read them unchanged.
   open it never works in the branch's tree. The sandbox starts from the warm image of the commit of `origin/<base>` that the
   branch forked from. `check_fetch.py` (from `factory_dir`) writes `/work/fetch`: that commit, with the branch's crate
   specs and lock files checked and written anew. Kiln runs `bazel mod deps` there, verifies the tree, fetches, verifies it
-  again and shuts Bazel down; only then does `npm ci --ignore-scripts` run on the branch's own files. All of this has 30
+  again and shuts Bazel down. Bazel resolves the JavaScript dependencies from `pnpm-lock.yaml`. The fetch has 30
   minutes. A branch the checker refuses fails the gate with its `FAIL fetch:` line (a forgotten repin is one), and a station
   does not start on it: the implement loop hands such an issue to a person, with the line. Afterwards the network is closed,
   Bazel is told to download nothing (`common --nofetch`), and the gate and the product owner get the fetch's
@@ -180,8 +180,31 @@ leaving no sandbox or database behind. And these known gaps:
   sandbox `DATABASE_URL` is given and there is no Docker, so the product owner may return `cannot-judge` until that section
   is adapted (a follow-up: the file is shared with the skill flow and was not changed here). The first live pass may hand
   back or defer every code issue until the provisioning (`provision.sh`: `just`, `git`, `python3` 3.11 or newer, `lsof`,
-  Chromium, the root and `tests/e2e` `npm ci`) is verified live.
-- `capture-app.sh` is only read, not run: it needs the root `node_modules` that the fetch's root `npm ci` now installs, and
-  a static read cannot show it finds everything else.
+  Chromium and the Bazel targets) is verified live.
+- The app capture uses the Bazel server and Playwright binaries and still needs a live sandbox check.
 - Heavy steps: the model stations (test-writer, implementer, reviewer, product owner) and their builds are not counted
   against `heavy_limit`; only the gate sandboxes and the app capture are, so a station can run beside five heavy steps.
+
+## Product verification
+
+Each repository supplies `verification.toml` in its trusted `factory_dir`. Kiln reads the profile outside the
+worktree. Use the Cityloom profile in `crates/kiln-runtime/factory/cityloom` as an example.
+
+- `image` selects an installed toolchain image. The default is `[sandbox].image`. A factory-relative
+  `provision_script` overrides the operator's gate provisioning script. Kiln runs that script as root inside the
+  job sandbox with the argument `gate` or `app`. Keep it independent of branch code.
+- `cache_inputs` lists required files or directories at the branch's mainline base. Kiln keys the warm image by
+  repository, registry list, Git objects, toolchain image ID, restricted user and build commands.
+- `fetch` and `build` are arrays of argument arrays. Use empty arrays for preinstalled dependencies.
+  Kiln runs them as the restricted user in a temporary checkout of the base. Fetch runs under the proxy's
+  registry policy, with `registries` naming the product hosts. An empty list disables network access.
+  The build runs offline. Only caches and tools outside the temporary checkout survive in the image.
+- `test` and `verify` are command prefixes expressed as argument arrays. Kiln appends the gate step
+  (`red` or `tests` for `test`, `green` for `verify`), `--main`, `--repo`, `--base` and the step's other
+  arguments. The program runs offline in `/work/repo` with the factory mounted read-only at `/opt/kiln/factory`.
+  Return a first-line verdict of `PASS` (exit 0), `FAIL` (1) or `REFUSED` (2).
+- Cityloom's optional `[checked_bazel]` section enables the checked dependency tree, crate hub analyses and
+  `--lockfile`. Its hubs are ordered host, web, server. Other products can omit this section to skip all
+  Bazel setup. Only checked Bazel jobs repeat the fetch against a tree prepared by the trusted checker.
+
+The profile governs sandbox verification. Host integration and documentation jobs have separate commands.

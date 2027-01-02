@@ -501,9 +501,9 @@ fn image_pin(tool: &str) -> String {
     must(&["run", "--rm", "--network", "none", &toolchain_image(), "cat", &format!("/opt/kiln/{tool}-version")]).trim().to_string()
 }
 
-/// The part of `tests/e2e/package-lock.json` that pins Playwright.
+/// The part of `pnpm-lock.yaml` that pins Playwright.
 fn playwright_lock(version: &str) -> String {
-    format!("{{\n  \"packages\": {{\n    \"node_modules/playwright-core\": {{\n      \"version\": \"{version}\"\n    }}\n  }}\n}}\n")
+    format!("packages:\n  playwright-core@{version}:\n")
 }
 
 #[test]
@@ -514,7 +514,7 @@ fn provisioning_refuses_another_bazel_than_mains_and_needs_no_cargo_file() {
     std::fs::create_dir_all(main.join("tests/e2e")).unwrap();
     std::fs::create_dir(&tiles).unwrap();
     std::fs::write(main.join("MODULE.bazel"), "").unwrap();
-    std::fs::write(main.join("tests/e2e/package-lock.json"), playwright_lock(&image_pin("playwright"))).unwrap();
+    std::fs::write(main.join("pnpm-lock.yaml"), playwright_lock(&image_pin("playwright"))).unwrap();
     let provision = |bazel: &str| {
         std::fs::write(main.join(".bazelversion"), format!("{bazel}\n")).unwrap();
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/provision.sh");

@@ -64,16 +64,21 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
 `kiln-opa`, `kiln-postgres`) and keeps them running. No sandbox holds a model credential: a station's Claude gets
 `http://kiln-proxy:3129` as its base URL and a placeholder for the key, and the proxy puts the real key in.
 
-1. Build the toolchain image every sandbox runs, from the served repository's main checkout (it reads Bazel's version
-   in `.bazelversion` and Playwright's in `tests/e2e/package-lock.json`). It holds Bazel, the C toolchain, `just`, Node,
+1. Build the Cityloom toolchain image, from the served repository's main checkout (it reads Bazel's version
+   in `.bazelversion` and Playwright's in `pnpm-lock.yaml`). It holds Bazel, the C toolchain, `just`, Node,
    Chromium and Claude Code; Bazel fetches compilers and crates itself. Kiln pins the sha256 of each Bazel release it
-   installs (today 9.4.0, on arm64 only), so another version or another architecture stops the build until its hash is in
-   the `Dockerfile`. Build the image again after the `Dockerfile` or one of those versions changes; until then, a sandbox
+   installs (today 9.4.0 on amd64 and arm64), so another version or another architecture stops the build until its hash is in
+   the `Dockerfile`. Cityloom requires Linux amd64 for Chromium and the crate hubs. On Apple silicon enable
+   amd64 emulation in Docker. Build the image again after the `Dockerfile` or one of those versions changes; until then, a sandbox
    refuses to start. `[sandbox] image` names the tag (default `kiln-toolchain:3`):
 
    ```
    crates/kiln-runtime/sandbox/build-image.sh /path/to/cityloom kiln-toolchain:3
    ```
+
+   Install `verification.toml` beside each repository's `config.json` in its trusted `factory_dir`.
+   Kiln refuses sandbox verification if the file is missing or malformed. See the
+   [verification profile](../guide/loops/implement.md#product-verification) for the command contract.
 
    Gates and the code flow's stations run from a warm image (`kiln-warm:<key>`) that Kiln builds on top of it from a commit
    of the served repository's main, with that commit's dependencies already downloaded (about 20 GB each; the two last used

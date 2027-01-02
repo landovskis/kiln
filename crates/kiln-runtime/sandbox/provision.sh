@@ -46,7 +46,7 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "provision.sh: must run as root" >&2
     exit 77
 fi
-for path in "$MAIN_MOUNT/MODULE.bazel" "$MAIN_MOUNT/.bazelversion" "$MAIN_MOUNT/tests/e2e/package-lock.json" "$TILES_MOUNT" "$WORKSPACE_DIR"; do
+for path in "$MAIN_MOUNT/MODULE.bazel" "$MAIN_MOUNT/.bazelversion" "$MAIN_MOUNT/pnpm-lock.yaml" "$TILES_MOUNT" "$WORKSPACE_DIR"; do
     if [ ! -e "$path" ]; then
         echo "provision.sh: missing $path" >&2
         exit 66
@@ -117,13 +117,13 @@ if [ "$(cat /opt/kiln/bazel-version 2>/dev/null)" != "$BAZEL_VERSION" ]; then
     exit 69
 fi
 # A Playwright starts only its own build of the browser: with another in the image, every browser test fails.
-PLAYWRIGHT_VERSION="$(awk '/^ *"node_modules\/playwright-core": \{$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' "$MAIN_MOUNT/tests/e2e/package-lock.json")"
+PLAYWRIGHT_VERSION="$(awk '/^  playwright-core@[0-9]+[.][0-9]+[.][0-9]+:$/ {sub(/^  playwright-core@/, ""); sub(/:$/, ""); print; exit}' "$MAIN_MOUNT/pnpm-lock.yaml")"
 if [ -z "$PLAYWRIGHT_VERSION" ]; then
-    echo "provision.sh: no Playwright version in $MAIN_MOUNT/tests/e2e/package-lock.json" >&2
+    echo "provision.sh: no Playwright version in $MAIN_MOUNT/pnpm-lock.yaml" >&2
     exit 65
 fi
 if [ "$(cat /opt/kiln/playwright-version 2>/dev/null)" != "$PLAYWRIGHT_VERSION" ]; then
-    echo "provision.sh: the image's browser is not the one of Playwright $PLAYWRIGHT_VERSION that tests/e2e/package-lock.json pins; build the image again (build-image.sh)" >&2
+    echo "provision.sh: the image's browser is not the one of Playwright $PLAYWRIGHT_VERSION that pnpm-lock.yaml pins; build the image again (build-image.sh)" >&2
     exit 69
 fi
 log "trusted inputs: the tiles (gate.py runs in place from $FACTORY_MOUNT, next to the scripts it imports)"

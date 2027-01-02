@@ -127,8 +127,13 @@ pub(crate) fn wrapper(cmd: &Cmd, exit: &Path) -> Cmd {
     wrapped
 }
 
-fn valid_issue(issue: &str) -> bool {
-    issue.strip_prefix("CLM-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+pub(crate) fn valid_issue(issue: &str) -> bool {
+    issue.split_once('-').is_some_and(|(key, n)| {
+        key.starts_with(|c: char| c.is_ascii_uppercase())
+            && key.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 fn valid_step(step: &str) -> bool {
