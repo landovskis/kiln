@@ -385,7 +385,8 @@ mod tests {
         let (shared, _dir) = testing::shared("127.0.0.0/8");
         let ports = testing::start(shared.clone(), 8).0;
         let connect = b"CONNECT registry.example.test:443 HTTP/1.1\r\n\r\n";
-        let r = registration("kiln-gate-x", "127.0.0.1", State::Registries);
+        let mut r = registration("kiln-gate-x", "127.0.0.1", State::Registries);
+        r.registries.push("registry.example.test".into());
 
         // Unregistered: refused before the policy is asked.
         assert_eq!(testing::status_of(&testing::exchange(ports.tunnel, connect)), "HTTP/1.1 403 Forbidden");
@@ -395,7 +396,9 @@ mod tests {
         assert_eq!(testing::status_of(&testing::exchange(ports.tunnel, connect)), "HTTP/1.1 502 Bad Gateway");
 
         for (state, tunnel) in [("None", "HTTP/1.1 403 Forbidden"), ("Provider", "HTTP/1.1 403 Forbidden"), ("Registries", "HTTP/1.1 502 Bad Gateway")] {
-            let answer = testing::exchange(ports.admin, put("/containers/kiln-gate-x/state", Some(&bearer()), &format!(r#"{{"state":"{state}"}}"#)).as_bytes());
+            let hosts = if state == "Registries" { r.registries.as_slice() } else { &[] };
+            let body = serde_json::json!({"state": state, "registries":hosts}).to_string();
+            let answer = testing::exchange(ports.admin, put("/containers/kiln-gate-x/state", Some(&bearer()), &body).as_bytes());
             assert_eq!(testing::status_of(&answer), "HTTP/1.1 204 No Content", "{answer}");
             assert_eq!(testing::status_of(&testing::exchange(ports.tunnel, connect)), tunnel, "{state}");
         }
