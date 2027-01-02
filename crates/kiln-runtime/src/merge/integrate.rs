@@ -884,16 +884,6 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
             ));
         }
     };
-    let mut npm = Cmd::new("npm", &["ci"], SETUP_TIMEOUT);
-    npm.env_remove = no_secrets();
-    npm.cwd = Some(w.join("tests/e2e"));
-    let npm = env.run_noted(&label, &npm);
-    if env.signalled() {
-        return Err(signalled());
-    }
-    if npm.status != Some(0) {
-        return Err(stop("step 5.1", format!("npm ci failed (status {:?}): {}", npm.status, shown(&npm.stderr))));
-    }
 
     // 5.2 What the branch holds.
     let range = format!("{}..HEAD", b.start);
@@ -929,7 +919,7 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
             break;
         }
     }
-    let format_out = env.run_noted(&label, &recipe(&["format-check"]));
+    let format_out = env.run_noted(&label, &recipe(&["check-format"]));
     if env.signalled() {
         return Err(signalled());
     }
@@ -939,7 +929,7 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
     let _ = write_private(&env.scratch.join("test.log"), &test_log);
     let _ = write_private(&env.scratch.join("format.log"), &format_log);
     if format_out.status != Some(0) {
-        failed.push(("just format-check".to_string(), format_out.status, format_log.clone()));
+        failed.push(("just check-format".to_string(), format_out.status, format_log.clone()));
     }
 
     // 5.4 A failure of either: RED when a log shows a real failure, a STOP otherwise.
@@ -2950,7 +2940,7 @@ mod tests {
         let w = format!("git -C {W} ");
         Some(match l {
             "just db" => ok("export DATABASE_URL=postgres://u:p@127.0.0.1:55432/d\n"),
-            "npm ci" | "just test-host --config=ci" | "just test-wasm --config=ci" | "just format-check" => ok(""),
+            "just test-host --config=ci" | "just test-wasm --config=ci" | "just check-format" => ok(""),
             "python3 /f/scripts/app_token.py" => ok(&format!("{TOKEN}\n")),
             "git -C /m rev-parse origin/main" => ok(&format!("{START}\n")),
             l if l == format!("{w}log --first-parent --format=%P | %s {START}..HEAD") => {
@@ -3140,9 +3130,9 @@ mod tests {
         assert!(red.state_left.contains("kept") && red.state_left.contains("nothing was pushed"), "{}", red.state_left);
         assert!(!r.has("git -C /w/integration push"));
         // The format check runs too, and a finding of it alone is RED.
-        let r = setup(batch(Some("0.38.0"))).over(|l| (l == "just format-check").then(|| status(1, "Diff in /w/x.rs:10:\n", ""))).go(test_and_push);
+        let r = setup(batch(Some("0.38.0"))).over(|l| (l == "just check-format").then(|| status(1, "Diff in /w/x.rs:10:\n", ""))).go(test_and_push);
         let Err(Progress::Red(red)) = &r.result else { panic!("{:?}", r.result) };
-        assert!(red.what.contains("Diff in /w/x.rs:10:") && red.what.contains("just format-check"), "{}", red.what);
+        assert!(red.what.contains("Diff in /w/x.rs:10:") && red.what.contains("just check-format"), "{}", red.what);
     }
 
     #[test]
@@ -3150,7 +3140,7 @@ mod tests {
         let r = setup(batch(Some("0.38.0")))
             .over(|l| match l {
                 "just test-host --config=ci" => Some(status(1, "setup\nconnection refused\nno space left on device\n", "")),
-                "just format-check" => Some(status(127, "", "just: command not found: cargo-fmt")),
+                "just check-format" => Some(status(127, "", "just: command not found: cargo-fmt")),
                 _ => None,
             })
             .go(test_and_push);
@@ -3175,7 +3165,7 @@ mod tests {
     fn merge_runs_the_bazel_recipes() {
         let r = setup(batch(Some("0.38.0"))).go(test_and_push);
         assert_eq!(r.result, Ok(Tip(TIP.to_string())));
-        for recipe in ["just test-host --config=ci", "just test-wasm --config=ci", "just format-check"] {
+        for recipe in ["just test-host --config=ci", "just test-wasm --config=ci", "just check-format"] {
             let cmd = r.cmd(recipe);
             assert_eq!(cmd.timeout, Duration::from_secs(180 * 60), "{recipe}");
             assert_eq!(cmd.cwd.as_deref(), Some(Path::new(W)), "{recipe}");
@@ -3185,12 +3175,11 @@ mod tests {
             assert!(r.cmd(tests).env.contains(&("DATABASE_URL".to_string(), "postgres://u:p@127.0.0.1:55432/d".to_string())), "{tests}");
         }
         assert_eq!(r.cmd("just db").cwd.as_deref(), Some(Path::new("/m")));
-        assert_eq!(r.cmd("npm ci").cwd.as_deref(), Some(Path::new("/w/integration/tests/e2e")));
+
         assert!(
-            r.index("just db") < r.index("npm ci")
-                && r.index("npm ci") < r.index("git -C /w/integration log")
+            r.index("just db") < r.index("git -C /w/integration log")
                 && r.index("just test-host") < r.index("just test-wasm")
-                && r.index("just test-wasm") < r.index("just format-check")
+                && r.index("just test-wasm") < r.index("just check-format")
         );
     }
 
@@ -3200,7 +3189,7 @@ mod tests {
             .over(|l| (l == "just test-host --config=ci").then(|| status(1, "test result: FAILED. 0 passed; 1 failed\n", "")))
             .go(test_and_push);
         assert!(matches!(&r.result, Err(Progress::Red(red)) if red.what.contains("just test-host")), "{:?}", r.result);
-        assert!(!r.has("just test-wasm") && r.has("just format-check"));
+        assert!(!r.has("just test-wasm") && r.has("just check-format"));
         // The type-check of the wasm-only code is a failure of its own.
         let r = setup(batch(Some("0.38.0")))
             .over(|l| (l == "just test-wasm --config=ci").then(|| status(1, "error[E0308]: mismatched types\n", "")))
@@ -3230,7 +3219,7 @@ mod tests {
 
     /// The notes and the commands they are around, leaving every other command out.
     fn noted(events: &Rc<RefCell<Vec<String>>>) -> Vec<String> {
-        let long = ["run just db", "run npm ci", "run just test-host --config=ci", "run just test-wasm --config=ci", "run just format-check"];
+        let long = ["run just db", "run just test-host --config=ci", "run just test-wasm --config=ci", "run just check-format"];
         events.borrow().iter().filter(|e| !e.starts_with("run ") || long.contains(&e.as_str())).cloned().collect()
     }
 
@@ -3246,20 +3235,19 @@ mod tests {
         let configured = 180 * 60;
         let all = [
             around("just db", 900),
-            around("npm ci", 900),
             around("just test-host --config=ci", configured),
             around("just test-wasm --config=ci", configured),
-            around("just format-check", configured),
+            around("just check-format", configured),
         ];
         assert_eq!(noted(&events), all.concat());
     }
 
     #[test]
     fn a_long_command_that_fails_or_is_cut_off_still_ends_its_note() {
-        let failing = setup(batch(Some("0.38.0"))).over(|l| (l == "npm ci").then(|| status(1, "", "ERESOLVE")));
+        let failing = setup(batch(Some("0.38.0"))).over(|l| (l == "just db").then(|| status(1, "", "database unavailable")));
         let events = failing.events.clone();
         assert!(failing.go(test_and_push).result.is_err());
-        assert_eq!(noted(&events), [around("just db", 900), around("npm ci", 900)].concat());
+        assert_eq!(noted(&events), around("just db", 900));
 
         let signalled = signalled_at(setup(batch(Some("0.38.0"))), "just db");
         let events = signalled.events.clone();
@@ -3319,7 +3307,7 @@ mod tests {
     fn the_setup_and_test_commands_run_without_the_tokens_of_the_factory() {
         let r = setup(batch(Some("0.38.0"))).go(test_and_push);
         assert_eq!(r.result, Ok(Tip(TIP.to_string())));
-        for line in ["just db", "npm ci", "just test-host --config=ci", "just test-wasm --config=ci", "just format-check"] {
+        for line in ["just db", "just test-host --config=ci", "just test-wasm --config=ci", "just check-format"] {
             let removed = &r.cmd(line).env_remove;
             for name in ["GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "MCP_SENTINEL_TOKEN_NAME"] {
                 assert!(removed.contains(&name.to_string()), "{line} keeps {name}");
@@ -3387,7 +3375,7 @@ mod tests {
         for a in &pushes[0].args {
             assert!(!a.contains("force") && a != "-f" && !a.starts_with('+') && !a.contains("main"), "{a}");
         }
-        assert!(r.index("just test-wasm") < r.index("git -C /w/integration push") && r.index("just format-check") < r.index("git -C /w/integration push"));
+        assert!(r.index("just test-wasm") < r.index("git -C /w/integration push") && r.index("just check-format") < r.index("git -C /w/integration push"));
     }
 
     // 5.7 to 5.9
@@ -4053,7 +4041,7 @@ mod tests {
         assert!(why.contains("stopped by signal, nothing merged") && why.contains("nothing was pushed"), "{why}");
         assert!(!r.calls.iter().any(|c| c.contains(" push ") || c.starts_with("gh pr ")), "{:?}", r.calls);
         // A signal that arrives while the setup runs, or just before the push, stops it the same way.
-        for at in ["just db", "npm ci", "just format-check"] {
+        for at in ["just db", "just check-format"] {
             let r = signalled_at(setup(batch(Some("0.38.0"))), at).go(test_and_push);
             assert!(matches!(&r.result, Err(Progress::Idle { .. })), "{at}: {:?}", r.result);
             assert!(!r.calls.iter().any(|c| c.contains(" push ")), "{at}: {:?}", r.calls);
