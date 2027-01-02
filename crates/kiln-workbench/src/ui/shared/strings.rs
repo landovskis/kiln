@@ -48,6 +48,7 @@ catalogue! {
     STALLED_MANY = "stalled_many": "{count} issues stalled", "{count} tickets bloqués";
     NO_FAILURES = "no_failures": "No unresolved station failures in active work", "Aucun échec de poste non résolu dans les travaux en cours";
     STATION_SUCCESS = "station_success": "{station} succeeded at {time}", "{station} a réussi à {time}";
+    UNTITLED_WORK_ITEM = "untitled_work_item": "Untitled work item", "Élément de travail sans titre";
     STALLED = "stalled": "Stalled", "Bloqué";
     STALL_REASON = "stall_reason": "Why stalled? {reason}", "Pourquoi ce blocage? {reason}";
     NO_REASON = "no_reason": "Kiln recorded no failure details.", "Kiln n’a enregistré aucun détail sur l’échec.";

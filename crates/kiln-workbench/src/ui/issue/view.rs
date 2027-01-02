@@ -65,24 +65,15 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
     let stalled_phase = vm.stalled && vm.phases.iter().any(|phase| phase.step == crate::ui::issue::vm::Step::Here);
     let status_tone = if vm.stalled { kiln_ui::StatusTone::Stopped } else { kiln_ui::StatusTone::Neutral };
     let failure_tone = if vm.stalled { kiln_ui::NoticeTone::Error } else { kiln_ui::NoticeTone::Warning };
-    // With no title the key is the heading and is not said again.
-    let (heading, key_line) = match vm.title {
-        Some(title) => (title, Some(vm.key)),
-        None => (vm.key, None),
-    };
-    let key_line = key_line.map(|key| view! { <span class="mono key">{show(&key)}</span> });
+    let heading = vm.title.as_deref().unwrap_or(strings::UNTITLED_WORK_ITEM.en);
     let attempts = vm.attempts.len();
     let runs = vm.runs.len();
     view! {
         <div class="work-item">
-            <div class="work-meta">
-                <a class="issue-link title" href=vm.project_href>{show(&vm.project)}</a>
-                {key_line}
-                {(!stalled_phase && !vm.state.eq_ignore_ascii_case("In Progress")).then(|| view! {
-                    <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
-                })}
-            </div>
-            <h1 id="issue-title" class="title">{show(&heading)}</h1>
+            <h1 id="issue-title" class="title">{show(heading)}</h1>
+            {(!stalled_phase && !vm.state.eq_ignore_ascii_case("In Progress")).then(|| view! {
+                <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
+            })}
             <PhaseStrip steps=vm.phases aside=vm.aside stalled=stalled_phase />
             {vm.last_failure.map(|text| view! { <kiln_ui::Notice tone=failure_tone>{show(&text)}</kiln_ui::Notice> })}
             {vm.running.map(|task| view! { <p class="work-active">{show(&task)}</p> })}
@@ -451,23 +442,24 @@ mod tests {
     }
 
     #[test]
-    fn the_header_shows_title_key_project_link_state_chip_and_freshness() {
+    fn the_header_omits_the_project_and_key() {
         let h = render(&sample::issue());
         let text = said(&h);
-        for want in ["Widen the street editor", "CLM-904", "cityloom", "implementing", "Last recorded 2024-02-29 13:52 UTC"] {
+        for want in ["Widen the street editor", "implementing", "Last recorded 2024-02-29 13:52 UTC"] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        assert!(hrefs(&h).contains(&"#/pipeline/Cityloom"), "{h}");
+        assert!(!text.contains("CLM-904") && !text.to_lowercase().contains("cityloom"));
+        assert!(!hrefs(&h).contains(&"#/pipeline/Cityloom"), "{h}");
         assert!(tags(&h, "span").iter().any(|t| attr(t, "class").is_some_and(|c| c == "status-tag")), "{h}");
     }
 
     #[test]
-    fn an_untitled_issue_shows_its_key_once_and_an_unknown_state_says_so() {
+    fn an_untitled_issue_has_a_generic_heading() {
         let mut i = sample::issue();
         i.title = None;
         i.state = None;
         let text = said(&render(&i));
-        assert_eq!(text.matches("CLM-904").count(), 1, "{text}");
+        assert!(text.contains("Untitled work item") && !text.contains("CLM-904"), "{text}");
         assert!(text.contains("unknown"));
     }
 

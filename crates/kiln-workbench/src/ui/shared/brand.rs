@@ -10,8 +10,7 @@ const APP_CSS: &str = "
 :where(:root[data-brand='kiln']) .card p { margin: revert; color: revert; }
 .token-form .form-field { width: 100%; }
 .work-item { min-width: 0; overflow-wrap: anywhere; }
-.work-meta, .work-section, .work-log > summary { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
-.work-meta .key { color: var(--muted); }
+.work-section, .work-log > summary { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
 .work-item #issue-title { margin: var(--space-3) 0; font-size: clamp(1.45rem, 3vw, 2rem); line-height: 1.2; max-width: 44ch; }
 :root[data-brand='kiln'] .work-item .phases { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); align-items: stretch; gap: var(--space-1); padding: 0; margin: var(--space-4) 0; }
 :root[data-brand='kiln'] .work-item .phases .phase { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-1); text-align: center; border: 0; border-radius: 0; border-top: 3px solid var(--line); background: transparent; padding: 0.55rem 0; font-size: clamp(.75rem,2vw,.9rem); }
@@ -45,7 +44,6 @@ const APP_CSS: &str = "
   .work-facts > div { padding: 0; border: 0; }
   .work-facts dd span { display: inline-block; margin-left: var(--space-2); }
   .work-item .phases .status-tag { font-size: .7rem; padding-inline: .2rem; }
-  .work-meta { gap: var(--space-2); }
 }
 ";
 

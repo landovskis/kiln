@@ -12,7 +12,6 @@ use crate::ui::shared::feed::{Feed, UNREACHABLE};
 use crate::ui::shared::router::{Route, encode};
 use crate::ui::shared::runs::{PHASES, RunLineVm, column_heading, owner};
 use crate::ui::shared::strings;
-use crate::ui::shared::text::project_label;
 use crate::ui::shared::time::utc_text;
 
 pub const NO_SUCH_ISSUE: &str = "No issue is called that.";
@@ -59,12 +58,7 @@ pub struct IssueVm {
     pub success: Option<(String, String)>,
     pub failures: usize,
     pub last_failure: Option<String>,
-    pub key: String,
-    /// `None` when the issue has no title: the key is then shown once, as the heading.
     pub title: Option<String>,
-    pub project: String,
-    /// `#/pipeline/<project>`.
-    pub project_href: String,
     /// The state word, or "unknown".
     pub state: String,
     pub freshness: Freshness,
@@ -225,10 +219,7 @@ impl IssueVm {
                 let reason = crate::ui::shared::runs::failure_reason(&a.station, &a.detail);
                 strings::LAST_FAILURE.fill_all(&[("time", &utc_text(a.ended_at)), ("station", crate::display_name(&a.station)), ("reason", &reason)])
             }),
-            key: issue.key.clone(),
             title: issue.title.clone(),
-            project: project_label(&issue.product, &issue.project),
-            project_href: Route::Pipeline(issue.product.clone()).href(),
             state: if issue.stalled { strings::STALLED.en.into() } else { issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()) },
             freshness: freshness(&issue.fresh),
             phases: phase_strip(&columns),
@@ -456,10 +447,9 @@ mod tests {
     }
 
     #[test]
-    fn the_header_has_key_title_project_link_and_state() {
+    fn the_header_has_title_and_state() {
         let vm = ready(&sample::issue());
-        assert_eq!((vm.key.as_str(), vm.title.as_deref(), vm.project.as_str()), ("CLM-904", Some("Widen the street editor"), "Cityloom · cityloom"));
-        assert_eq!(vm.project_href, "#/pipeline/Cityloom");
+        assert_eq!(vm.title.as_deref(), Some("Widen the street editor"));
         assert_eq!(vm.state, "implementing");
         let mut i = sample::issue();
         i.state = None;
@@ -819,11 +809,5 @@ mod tests {
             .warning,
             Some(AGED_WARNING)
         );
-    }
-
-    #[test]
-    fn the_project_link_opens_its_product_s_board() {
-        let vm = IssueVm::from_api(&crate::ui::issue::sample::issue());
-        assert_eq!((vm.project.as_str(), vm.project_href.as_str()), ("Cityloom · cityloom", "#/pipeline/Cityloom"));
     }
 }
