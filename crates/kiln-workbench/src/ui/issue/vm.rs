@@ -10,7 +10,7 @@ use crate::ui::shared::api::{Api, ApiFailure};
 use crate::ui::shared::banner::{Freshness, freshness};
 use crate::ui::shared::feed::{Feed, UNREACHABLE};
 use crate::ui::shared::router::{Route, encode};
-use crate::ui::shared::runs::{PHASES, RunLineVm, column_heading, owner};
+use crate::ui::shared::runs::{PHASES, column_heading, owner};
 use crate::ui::shared::strings;
 use crate::ui::shared::time::date_hhmm;
 
@@ -63,8 +63,6 @@ pub struct IssueVm {
     pub phases: Vec<PhaseStep>,
     /// "Handed back to a person." while it waits for one.
     pub aside: Option<&'static str>,
-    /// Its loop runs, newest first.
-    pub runs: Vec<RunLineVm>,
     /// "2024-02-29 13:52 - Build loop - to build", newest first (local time).
     pub history: Vec<PastEvent>,
     pub attempts: Vec<AttemptRow>,
@@ -117,7 +115,7 @@ impl Step {
 
 /// The strip for an issue whose places, newest first, fall in `columns`: a done issue has every phase past; any
 /// other is at the newest phase its places reached.
-fn phase_strip(columns: &[Column], runs: &[&RunSummary], now: i64) -> Vec<PhaseStep> {
+fn phase_strip(columns: &[Column], runs: &[RunSummary], now: i64) -> Vec<PhaseStep> {
     let done = columns.first() == Some(&Column::Done);
     let here = columns.iter().find_map(|c| PHASES.iter().position(|p| p == c));
     PHASES
@@ -130,10 +128,11 @@ fn phase_strip(columns: &[Column], runs: &[&RunSummary], now: i64) -> Vec<PhaseS
                 Some(h) if i == h => Step::Here,
                 _ => Step::Ahead,
             };
-            // Runs are newest first. Repeated placements are observations, not completion times.
+            // Repeated placements are observations, not completion times.
             let completion = if step == Step::Past {
                 runs.iter()
-                    .find(|run| Column::of_phase(&run.phase) == Some(phase) && run.end == RunEnd::Finished)
+                    .filter(|run| run.end == RunEnd::Finished && Column::of_phase(&run.phase) == Some(phase))
+                    .max_by_key(|run| run.at)
                     .filter(|run| run.at <= now)
                     .map(|run| Completion { at: run.at, minutes: now.saturating_sub(run.at) / 60 })
             } else {
@@ -226,8 +225,6 @@ impl IssueVm {
         let mut places: Vec<_> = issue.place_history.iter().collect();
         places.sort_by_key(|p| std::cmp::Reverse(p.at));
         let columns: Vec<_> = places.iter().map(|p| p.place.column()).collect();
-        let mut runs: Vec<_> = issue.runs.iter().collect();
-        runs.sort_by_key(|r| std::cmp::Reverse((r.at, r.id)));
         let mut attempts: Vec<_> = issue.attempts.iter().collect();
         attempts.sort_by_key(|a| a.ended_at);
         IssueVm {
@@ -240,9 +237,8 @@ impl IssueVm {
             title: issue.title.clone(),
             state: if issue.stalled { strings::STALLED.en.into() } else { issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()) },
             freshness: freshness(&issue.fresh),
-            phases: phase_strip(&columns, &runs, now),
+            phases: phase_strip(&columns, &issue.runs, now),
             aside: (columns.first() == Some(&Column::HandedBack)).then_some(HANDED_BACK),
-            runs: runs.into_iter().map(RunLineVm::from_api).collect(),
             history: places.iter().map(|p| PastEvent { at: p.at, what: format!("{} - {}", owner(p.owner), p.place.phrase()) }).collect(),
             attempts: attempts
                 .into_iter()
@@ -542,16 +538,6 @@ mod tests {
         for (minutes, expected) in [(0, "Just now"), (59, "59m ago"), (60, "1h ago"), (1440, "1d ago")] {
             assert_eq!(Completion { at: 0, minutes }.label(), expected);
         }
-    }
-
-    #[test]
-    fn runs_are_newest_first_and_link_to_their_run() {
-        let vm = ready(&sample::issue());
-        let lines: Vec<_> = vm.runs.iter().map(|r| (r.text.as_str(), r.href.as_str())).collect();
-        assert_eq!(lines, [("Build run: blocked at review: reviewed not passed (two findings)", "#/run/8"), ("Intake run: finished", "#/run/5")]);
-        let mut i = sample::issue();
-        i.runs.clear();
-        assert!(ready(&i).runs.is_empty());
     }
 
     #[test]

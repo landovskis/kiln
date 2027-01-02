@@ -13,13 +13,11 @@ use crate::ui::issue::vm::{
     StateCell, hidden_access, issue_path, page, panel, submit,
 };
 use crate::ui::shared::browser::{BrowserApi, use_feed};
-use crate::ui::shared::runs::RunLineVm;
 use crate::ui::shared::strings;
 use crate::ui::shared::text::show;
-use crate::ui::shared::widgets::{Empty, FreshnessLine, Notice, RunLine, Waiting, Warning};
+use crate::ui::shared::widgets::{Empty, FreshnessLine, Notice, Waiting, Warning};
 
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
-const NO_RUNS: &str = "No runs recorded yet.";
 const NO_HISTORY: &str = "No place history yet.";
 const NO_DEPLOY: &str = "No deploy actions yet.";
 const NO_ATTEMPTS: &str = "No attempts recorded.";
@@ -66,7 +64,6 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
     let status_tone = if vm.stalled { kiln_ui::StatusTone::Stopped } else { kiln_ui::StatusTone::Neutral };
     let failure_tone = if vm.stalled { kiln_ui::NoticeTone::Error } else { kiln_ui::NoticeTone::Warning };
     let heading = vm.title.as_deref().unwrap_or(strings::UNTITLED_WORK_ITEM.en);
-    let runs = vm.runs.len();
     view! {
         <div class="work-item">
             <h1 id="issue-title" class="title">{show(heading)}</h1>
@@ -82,8 +79,6 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
                 <span class="muted">"Newest first · Times are local."</span>
             </div>
             <AttemptsTable rows=vm.attempts />
-            <div class="work-section"><h2>"Runs"</h2><span class="mono muted">{runs}</span></div>
-            <RunList runs=vm.runs />
             <WorkLog id="places".to_string()>
                 <summary>"Place history"<span class="mono muted">{vm.history.len()}</span></summary>
                 <PlaceHistory items=vm.history />
@@ -176,19 +171,6 @@ fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>, stalled: bool)
         </ol>
         {aside}
     }
-}
-
-#[component]
-fn RunList(runs: Vec<RunLineVm>) -> impl IntoView {
-    if runs.is_empty() {
-        return view! { <Empty text=NO_RUNS /> }.into_any();
-    }
-    view! {
-        <ul class="stack">
-            {runs.into_iter().map(|run| view! { <li class="detail"><RunLine run=run /></li> }).collect_view()}
-        </ul>
-    }
-    .into_any()
 }
 
 #[component]
@@ -397,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn latest_failure_explains_sandbox_creation_before_runs_and_clears_on_success() {
+    fn latest_failure_explains_sandbox_creation_before_attempts_and_clears_on_success() {
         let mut i = sample::issue();
         i.stalled = true;
         i.stalled_attempt = Some(i.attempts.len() - 1);
@@ -414,7 +396,7 @@ mod tests {
         assert!(phase.contains("Build") && phase.contains("Stalled"), "{phase}");
         assert!(!text.contains("Linear") && !text.contains("In Progress"));
         let why = "Kiln could not create the sandbox for the test writer.";
-        assert!(text.find(why).unwrap() < text.find("Runs").unwrap());
+        assert!(text.find(why).unwrap() < text.find("Attempts").unwrap());
         assert!(text.contains("The underlying error was not recorded."));
         i.attempts.last_mut().unwrap().detail.push_str(" · warm image build · npm ci exited 1");
         let text = said(&render(&i));
@@ -599,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_marks_the_current_phase_and_the_runs_link_to_theirs() {
+    fn the_strip_shows_completion_times_without_a_runs_list() {
         let h = render(&sample::issue());
         let steps = tags(&h, "li");
         let current: Vec<_> = steps.iter().filter(|t| attr(t, "aria-current") == Some("step")).collect();
@@ -609,12 +591,10 @@ mod tests {
         let text = said(&h);
         assert!(text.contains("Intake46m agoPlanBuildIntegrateDeploy"), "{text}");
         assert!(h.contains("Completed 2024-02-29 13:06"), "{h}");
-        assert!(text.contains("Build run: blocked at review: reviewed not passed (two findings)"), "{text}");
-        let runs: Vec<_> = hrefs(&h).into_iter().filter(|h| h.starts_with("#/run/")).collect();
-        assert_eq!(runs, ["#/run/8", "#/run/5"]);
+        assert!(!text.contains("Runs") && !hrefs(&h).iter().any(|href| href.starts_with("#/run/")));
         let mut i = sample::issue();
         i.runs.clear();
-        assert!(said(&render(&i)).contains("No runs recorded yet."));
+        assert!(!said(&render(&i)).contains(" ago"));
     }
 
     #[test]
