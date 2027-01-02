@@ -49,7 +49,6 @@ catalogue! {
     NO_FAILURES = "no_failures": "No unresolved station failures in active work", "Aucun échec de poste non résolu dans les travaux en cours";
     STATION_SUCCESS = "station_success": "{station} succeeded at {time}", "{station} a réussi à {time}";
     STALLED = "stalled": "Stalled", "Bloqué";
-    LINEAR_STATE = "linear_state": "Linear · {state}", "Linear · {state}";
     STALL_REASON = "stall_reason": "Why stalled? {reason}", "Pourquoi ce blocage? {reason}";
     NO_REASON = "no_reason": "Kiln recorded no failure details.", "Kiln n’a enregistré aucun détail sur l’échec.";
     SANDBOX_CREATE = "sandbox_create": "Kiln could not create the sandbox for {station}.", "Kiln n’a pas pu créer le bac à sable pour {station}.";

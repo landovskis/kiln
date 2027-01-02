@@ -6,7 +6,7 @@ use super::freshness;
 use crate::server::reader::ReadError;
 use crate::server::router::App;
 
-const RECORDS_NOTE: &str = "Linear records and logs are not stored; only places, runs, attempts and deploy actions are shown here.";
+const RECORDS_NOTE: &str = "Kiln does not store tracker records or logs. This history covers places, runs, attempts and deploy actions.";
 
 /// A station row's outcome. Anything unrecognised is a failure, never "no result".
 pub(crate) fn outcome(text: &str) -> AttemptOutcome {
@@ -161,7 +161,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         assert_eq!(
             issue(&app(&dir), "CLM-1").records_note,
-            "Linear records and logs are not stored; only places, runs, attempts and deploy actions are shown here."
+            "Kiln does not store tracker records or logs. This history covers places, runs, attempts and deploy actions."
         );
     }
 

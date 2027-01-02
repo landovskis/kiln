@@ -77,8 +77,9 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
             <div class="work-meta">
                 <a class="issue-link title" href=vm.project_href>{show(&vm.project)}</a>
                 {key_line}
-                <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
-                {vm.linear_state.map(|state| view! { <span class="muted">{show(&state)}</span> })}
+                {(!vm.state.eq_ignore_ascii_case("In Progress")).then(|| view! {
+                    <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
+                })}
             </div>
             <h1 id="issue-title" class="title">{show(&heading)}</h1>
             <PhaseStrip steps=vm.phases aside=vm.aside />
@@ -426,7 +427,8 @@ mod tests {
         let h = render(&i);
         assert!(h.contains("status-tag--stopped") && h.contains("notice--error"));
         let text = said(&h);
-        assert!(text.contains("Stalled") && text.contains("Linear · In Progress"));
+        assert!(text.contains("Stalled"));
+        assert!(!text.contains("Linear") && !text.contains("In Progress"));
         let why = "Kiln could not create the sandbox for the test writer.";
         assert!(text.find(why).unwrap() < text.find("Runs").unwrap());
         assert!(text.contains("The underlying error was not recorded."));
@@ -437,7 +439,9 @@ mod tests {
         i.stalled = false;
         i.stalled_attempt = None;
         i.attempts.last_mut().unwrap().outcome = kiln_api::AttemptOutcome::Succeeded;
-        assert!(!said(&render(&i)).contains("Last attempt failed"));
+        let text = said(&render(&i));
+        assert!(!text.contains("Last attempt failed"));
+        assert!(!text.contains("In Progress"));
     }
 
     #[test]

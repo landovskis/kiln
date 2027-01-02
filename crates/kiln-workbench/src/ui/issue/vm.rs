@@ -54,7 +54,6 @@ pub enum IssueState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct IssueVm {
     pub stalled: bool,
-    pub linear_state: Option<String>,
     pub running: Option<String>,
     pub latest: Option<(String, String)>,
     pub success: Option<(String, String)>,
@@ -231,7 +230,6 @@ impl IssueVm {
             project: project_label(&issue.product, &issue.project),
             project_href: Route::Pipeline(issue.product.clone()).href(),
             state: if issue.stalled { strings::STALLED.en.into() } else { issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()) },
-            linear_state: issue.state.as_ref().filter(|_| issue.stalled).map(|state| strings::LINEAR_STATE.fill("state", state)),
             freshness: freshness(&issue.fresh),
             phases: phase_strip(&columns),
             aside: (columns.first() == Some(&Column::HandedBack)).then_some(HANDED_BACK),
