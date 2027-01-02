@@ -341,6 +341,19 @@ mod tests {
     }
 
     #[test]
+    fn the_heartbeat_advances_between_sweeps() {
+        let (_d, path, s) = open();
+        let clock = FakeClock::new(1000);
+        let r = Running::start(&path, &[LoopKind::Merge], clock.clone());
+        let beat = || s.get_daemon_meta("heartbeat_at").unwrap();
+        wait_until("initial heartbeat", || beat().as_deref() == Some("1000"));
+        clock.advance(15);
+        wait_until("next heartbeat", || beat().as_deref() == Some("1015"));
+        assert_eq!(s.last_sweep(LoopKind::Merge, UNIT).unwrap(), Some(1000));
+        r.stop();
+    }
+
+    #[test]
     fn a_wake_from_sleep_triggers_an_immediate_sweep() {
         let (_d, path, s) = open();
         let clock = FakeClock::new(1000);

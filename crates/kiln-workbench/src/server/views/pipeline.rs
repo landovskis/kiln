@@ -19,8 +19,7 @@ pub fn pipeline(app: &App, product: Option<&str>) -> Result<Option<Pipeline>, Re
     // The newest row per issue is found across every repository; the filter is on the project it names.
     let rows = app.reader.latest_decisions(&catalog.repos())?;
     let running = super::running_tasks(app, &repos)?;
-    let active: Vec<_> = rows.iter().filter(|r| super::in_flight(r)).map(|r| r.identifier.as_str()).collect();
-    let attempts = app.reader.active_attempts(&repos, &active)?;
+    let attempts = super::active_history(app, &repos, &rows)?;
     let mut last_runs = app.reader.latest_run_per_item(&repos)?;
     let mut columns = Vec::new();
     for column in COLUMNS {
@@ -35,7 +34,7 @@ pub fn pipeline(app: &App, product: Option<&str>) -> Result<Option<Pipeline>, Re
             continue;
         };
         let column = row.place.column();
-        let latest = attempts.iter().find(|a| a.issue == row.identifier && a.repo == row.repo);
+        let latest = attempts.get(&row.identifier).and_then(|history| history.iter().find(|a| a.repo == row.repo));
         let card = IssueCard {
             stalled: super::stalled(&row, entry.paused, &running, latest),
             product: entry.product.clone(),

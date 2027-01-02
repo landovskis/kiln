@@ -34,8 +34,9 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
     let place_history = history.iter().map(|r| PlacePoint { at: r.at, place: r.place.clone(), owner: r.owner }).collect();
     let repos = repos.as_slice();
     let attempts = app.reader.attempts(repos, key)?;
-    let last = attempts.iter().filter(|a| a.repo == latest.repo).max_by_key(|a| (a.ended_at, a.id));
-    let stalled = super::stalled(&latest, entry.is_some_and(|e| e.paused), &super::running_tasks(app, repos)?, last);
+    let mut tasks = super::running_tasks(app, repos)?;
+    let last = attempts.iter().enumerate().filter(|(_, a)| a.repo == latest.repo).max_by_key(|(_, a)| (a.ended_at, a.id));
+    let stalled_attempt = last.filter(|(_, a)| super::stalled(&latest, entry.is_some_and(|e| e.paused), &tasks, Some(a))).map(|(index, _)| index);
     let attempts = attempts
         .into_iter()
         .map(|a| Attempt {
@@ -50,7 +51,9 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
         .collect();
     let deploy_actions = app.reader.deploy_actions(repos, key)?.into_iter().map(|d| DeployStep { at: d.at, action: d.action, detail: d.detail }).collect();
     Ok(Some(Issue {
-        stalled,
+        stalled: stalled_attempt.is_some(),
+        stalled_attempt,
+        running: tasks.remove(key),
         fresh: freshness(app, &catalog, repos),
         key: key.to_string(),
         project,

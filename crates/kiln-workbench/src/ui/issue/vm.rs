@@ -209,7 +209,7 @@ impl IssueVm {
         runs.sort_by_key(|r| std::cmp::Reverse((r.at, r.id)));
         IssueVm {
             stalled: issue.stalled,
-            last_failure: issue.attempts.iter().max_by_key(|a| a.ended_at).filter(|a| a.outcome == AttemptOutcome::Failed).map(|a| {
+            last_failure: issue.stalled_attempt.and_then(|index| issue.attempts.get(index)).map(|a| {
                 let reason = crate::ui::shared::runs::failure_reason(&a.station, &a.detail);
                 strings::LAST_FAILURE.fill_all(&[("time", &utc_text(a.ended_at)), ("station", crate::display_name(&a.station)), ("reason", &reason)])
             }),

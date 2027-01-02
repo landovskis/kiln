@@ -345,6 +345,7 @@ mod tests {
     fn latest_failure_explains_sandbox_creation_before_runs_and_clears_on_success() {
         let mut i = sample::issue();
         i.stalled = true;
+        i.stalled_attempt = Some(i.attempts.len() - 1);
         i.state = Some("In Progress".into());
         let latest = i.attempts.last_mut().unwrap();
         latest.station = "testwriter".into();
@@ -362,6 +363,7 @@ mod tests {
         assert!(text.contains(&format!("{why} warm image build · npm ci exited 1")));
         assert!(!text.contains("underlying error"));
         i.stalled = false;
+        i.stalled_attempt = None;
         i.attempts.last_mut().unwrap().outcome = kiln_api::AttemptOutcome::Succeeded;
         assert!(!said(&render(&i)).contains("Last attempt failed"));
     }

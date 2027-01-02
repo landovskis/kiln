@@ -37,6 +37,18 @@ pub(crate) fn in_flight(row: &DecisionRow) -> bool {
     row.owner != Owner::None && !matches!(row.place, PlaceName::Closed | PlaceName::WaitingForPerson)
 }
 
+/// Index once per poll. Keep each issue's product history in descending completion order.
+fn active_history(app: &App, repos: &[String], rows: &[DecisionRow]) -> Result<BTreeMap<String, Vec<crate::server::reader::AttemptRow>>, ReadError> {
+    let active: Vec<_> = rows.iter().filter(|r| in_flight(r)).map(|r| r.identifier.as_str()).collect();
+    let mut history = BTreeMap::new();
+    if !active.is_empty() {
+        for attempt in app.reader.active_attempts(repos, &active)? {
+            history.entry(attempt.issue.clone()).or_insert_with(Vec::new).push(attempt);
+        }
+    }
+    Ok(history)
+}
+
 /// A running retry takes precedence over a previous station failure.
 fn running_tasks(app: &App, repos: &[String]) -> Result<BTreeMap<String, String>, ReadError> {
     let now = app.now();

@@ -18,11 +18,10 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let repos = catalog.repos();
     let rows = app.reader.latest_decisions(&repos)?;
     let running = super::running_tasks(app, &repos)?;
-    let active: Vec<_> = rows.iter().filter(|row| in_flight(row)).map(|row| row.identifier.as_str()).collect();
-    let attempts = app.reader.active_attempts(&repos, &active)?;
+    let attempts = super::active_history(app, &repos, &rows)?;
     let meta = app.reader.daemon_meta()?;
     let mut progress = kiln_api::Progress {
-        heartbeat_age_s: meta.heartbeat_at.map(|at| app.now().saturating_sub(at).max(0)),
+        heartbeat_age_s: meta.heartbeat_at.and_then(|at| app.now().checked_sub(at)).filter(|age| *age >= 0),
         stopped_at: meta.stopped_at,
         last_sweep: app.reader.daemon_loops()?.iter().filter_map(|l| l.last_sweep).max(),
         implementation: app.reader.last_implementation()?,
@@ -53,7 +52,8 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
             // The product's limit on work in progress is on what is built: a feature request has none of its own.
             summary.in_flight += u32::from(row.owner != Owner::Feature);
             let task = running.get(&row.identifier).cloned().or_else(|| {
-                let mut history = attempts.iter().filter(|a| a.issue == row.identifier && a.repo == row.repo);
+                let all = attempts.get(&row.identifier)?;
+                let mut history = all.iter().filter(|a| a.repo == row.repo);
                 let latest = history.next()?;
                 if super::stalled(row, summary.paused, &running, Some(latest)) {
                     let failures = 1 + history.clone().take_while(|a| a.station == latest.station && a.outcome == "failed").count();
@@ -62,7 +62,10 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
                         title: row.title.clone(),
                         project: summary.name.clone(),
                         phase: row.place.phrase(),
-                        last_success: history.find(|a| a.outcome == "succeeded").map(|a| (a.station.clone(), a.ended_at)),
+                        last_success: all
+                            .iter()
+                            .find(|a| a.outcome == "succeeded" && catalog.repos_of(&summary.product).contains(&a.repo))
+                            .map(|a| (a.station.clone(), a.ended_at)),
                         station: latest.station.clone(),
                         failures: failures as u32,
                         detail: latest.detail.clone(),
@@ -255,6 +258,30 @@ mod tests {
         put_attempt(&db, "CLM-1", "succeeded", 60);
         check_status(false);
         assert!(body(&app(&dir)).progress.unwrap().stalled.is_empty());
+    }
+
+    #[test]
+    fn a_handoff_keeps_the_planning_milestone_and_uses_the_current_repository_failure() {
+        use crate::server::testdb;
+        let dir = TempDir::new();
+        let db = db(&dir);
+        testdb::catalog_repo(&db, "o/second", false, (5, 5), None);
+        testdb::catalog_project(&db, "o/second", "p1", "Cityloom", "cityloom", false);
+        put(&db, "p1", "CLM-1", "BuildImplement", "implement", 10, None);
+        db.execute("UPDATE decisions SET repo = 'o/second'", []).unwrap();
+        put_attempt(&db, "CLM-1", "succeeded", 20);
+        db.execute(
+            "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at)
+            VALUES ('o/second','CLM-1','testwriter','p','x','failed','blocked',25,30)",
+            [],
+        )
+        .unwrap();
+        put_attempt(&db, "CLM-1", "failed", 30);
+        let app = app(&dir);
+        let p = body(&app).progress.unwrap();
+        assert_eq!(p.stalled[0].last_success, Some(("build".into(), 20)));
+        let (_, i) = get(&app, "/api/issue/CLM-1");
+        assert_eq!(i["attempts"][i["stalled_attempt"].as_u64().unwrap() as usize]["detail"], "blocked");
     }
 
     #[test]

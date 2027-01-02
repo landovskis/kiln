@@ -265,6 +265,7 @@ impl Store {
                 handed_back INTEGER NOT NULL,
                 stopped_on TEXT
             );
+            CREATE INDEX IF NOT EXISTS implement_passes_by_end ON implement_passes(ended_at, id);
             -- One port per issue, for life; no two issues share one.
             CREATE TABLE IF NOT EXISTS ports (
                 issue TEXT PRIMARY KEY,

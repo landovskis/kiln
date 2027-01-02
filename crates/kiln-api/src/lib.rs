@@ -205,6 +205,8 @@ mod tests {
             }],
         });
         round_trips(Issue {
+            stalled_attempt: None,
+            running: None,
             stalled: false,
             fresh: fresh_sample(),
             key: "CLM-4".into(),
