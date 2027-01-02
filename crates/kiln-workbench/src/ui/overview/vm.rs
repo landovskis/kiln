@@ -22,6 +22,7 @@ pub struct OverviewPage {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverviewVm {
+    pub progress: Option<ProgressVm>,
     pub freshness: Freshness,
     /// Issues done lately, newest first.
     pub completed: Vec<CompletedItem>,
@@ -114,6 +115,83 @@ pub struct WaitingItem {
     pub approve_note: Option<&'static str>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgressVm {
+    pub heading: String,
+    pub daemon: String,
+    pub sweep: Option<String>,
+    pub implementation: Option<String>,
+    pub stalled: Vec<FailureItem>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailureItem {
+    pub key: String,
+    pub title: String,
+    pub href: String,
+    pub project: String,
+    pub milestone: String,
+    pub failure: String,
+    pub reason: String,
+}
+
+fn progress_vm(p: &kiln_api::Progress) -> ProgressVm {
+    let daemon = match (p.stopped_at, p.heartbeat_age_s) {
+        (Some(at), _) => strings::DAEMON_STOPPED.fill("time", &utc_text(at)),
+        (_, None) => strings::DAEMON_UNKNOWN.en.into(),
+        (_, Some(age)) if age < 60 => strings::DAEMON_OK.en.into(),
+        (_, Some(age)) => strings::DAEMON_LATE.fill("age", &duration(age)),
+    };
+    ProgressVm {
+        heading: match p.stalled.len() {
+            0 => strings::NO_FAILURES.en.into(),
+            1 => strings::STALLED_ONE.en.into(),
+            n => strings::STALLED_MANY.fill("count", &n.to_string()),
+        },
+        daemon,
+        sweep: p.last_sweep.map(|at| strings::LAST_SWEEP.fill("time", &utc_text(at))),
+        implementation: p.implementation.as_ref().map(|pass| {
+            let mut line = strings::LAST_IMPLEMENTATION.fill_all(&[
+                ("time", &utc_text(pass.ended_at)),
+                ("advanced", &pass.advanced.to_string()),
+                ("back", &pass.handed_back.to_string()),
+            ]);
+            if let Some(reason) = &pass.stopped_on {
+                line.push_str(" · ");
+                line.push_str(reason);
+            }
+            line
+        }),
+        stalled: p
+            .stalled
+            .iter()
+            .map(|row| {
+                let milestone = match &row.last_success {
+                    Some((station, at)) => {
+                        format!("{} · {}", row.phase, strings::STATION_SUCCESS.fill_all(&[("time", &utc_text(*at)), ("station", crate::display_name(station))]))
+                    }
+                    None => row.phase.clone(),
+                };
+                let failure = strings::plural(row.failures, strings::FAILED_ONCE, strings::FAILED_MANY).fill_all(&[
+                    ("count", &row.failures.to_string()),
+                    ("time", &utc_text(row.ended_at)),
+                    ("station", crate::display_name(&row.station)),
+                ]);
+                let reason = crate::ui::shared::runs::failure_reason(&row.station, &row.detail);
+                FailureItem {
+                    key: row.key.clone(),
+                    title: row.title.clone().unwrap_or_else(|| row.key.clone()),
+                    href: Route::Issue(row.key.clone()).href(),
+                    project: row.project.clone(),
+                    milestone,
+                    failure,
+                    reason: strings::STALL_REASON.fill("reason", &reason),
+                }
+            })
+            .collect(),
+    }
+}
+
 /// What the screen shows for the feed's current state.
 pub fn page(feed: &Feed<Overview>) -> OverviewPage {
     OverviewPage { notice: feed.notice(), overview: feed.data().map(|o| OverviewVm::from_api(o).aged(feed.aged())) }
@@ -123,11 +201,15 @@ impl OverviewVm {
     /// The same page, stale when the feed has gone too long without a good poll.
     pub fn aged(mut self, aged: bool) -> OverviewVm {
         self.freshness = self.freshness.aged(aged);
+        if aged && let Some(progress) = &mut self.progress {
+            progress.daemon = strings::DAEMON_STALE.en.into();
+        }
         self
     }
 
     pub fn from_api(overview: &Overview) -> OverviewVm {
         OverviewVm {
+            progress: overview.progress.as_ref().map(progress_vm),
             unlisted: match overview.unlisted_issues {
                 0 => None,
                 1 => Some("1 issue is in a project Kiln does not run.".to_string()),

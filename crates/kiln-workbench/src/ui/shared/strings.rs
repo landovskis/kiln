@@ -36,6 +36,27 @@ macro_rules! catalogue {
 }
 
 catalogue! {
+    DAEMON_STALE = "daemon_stale": "Daemon status out of date", "État du démon périmé";
+    DAEMON_UNKNOWN = "daemon_unknown": "Daemon status unknown · No heartbeat recorded", "État du démon inconnu · Aucun signal enregistré";
+    DAEMON_STOPPED = "daemon_stopped": "Daemon stopped at {time}", "Démon arrêté à {time}";
+    DAEMON_OK = "daemon_ok": "Daemon heartbeat received within the last minute", "Signal du démon reçu dans la dernière minute";
+    DAEMON_LATE = "daemon_late": "No daemon heartbeat for {age}", "Aucun signal du démon depuis {age}";
+    DAEMON_HEALTH = "daemon_health": "Daemon health", "État du démon";
+    LAST_SWEEP = "last_sweep": "Last sweep started at {time}", "Dernier balayage lancé à {time}";
+    LAST_IMPLEMENTATION = "last_implementation": "Implementation ended at {time} · {advanced} advanced · {back} handed back", "Implémentation terminée à {time} · {advanced} en progrès · {back} renvoyés";
+    STALLED_ONE = "stalled_one": "1 issue stalled", "1 ticket bloqué";
+    STALLED_MANY = "stalled_many": "{count} issues stalled", "{count} tickets bloqués";
+    NO_FAILURES = "no_failures": "No unresolved station failures in active work", "Aucun échec de poste non résolu dans les travaux en cours";
+    STATION_SUCCESS = "station_success": "{station} succeeded at {time}", "{station} a réussi à {time}";
+    STALLED = "stalled": "Stalled", "Bloqué";
+    LINEAR_STATE = "linear_state": "Linear · {state}", "Linear · {state}";
+    STALL_REASON = "stall_reason": "Why stalled? {reason}", "Pourquoi ce blocage? {reason}";
+    NO_REASON = "no_reason": "Kiln recorded no failure details.", "Kiln n’a enregistré aucun détail sur l’échec.";
+    SANDBOX_CREATE = "sandbox_create": "Kiln could not create the sandbox for {station}.", "Kiln n’a pas pu créer le bac à sable pour {station}.";
+    NO_CAUSE = "no_cause": "The underlying error was not recorded.", "L’erreur sous-jacente n’a pas été enregistrée.";
+    LAST_FAILURE = "last_failure": "Last attempt failed · {station} · {time} — {reason}", "Dernière tentative échouée · {station} · {time} — {reason}";
+    FAILED_ONCE = "failed_once": "{station} failed at {time}", "Échec de {station} à {time}";
+    FAILED_MANY = "failed_many": "{station} failed {count} times in a row · Last attempt at {time}", "{station} a échoué {count} fois de suite · Dernière tentative à {time}";
     RUNNING_NOW = "running_now": "Running", "En cours";
     RECENTLY_COMPLETED = "recently_completed": "Recently Completed", "Termin\u{e9}s r\u{e9}cemment";
     NEEDS_ATTENTION = "needs_attention": "Needs Attention", "\u{c0} traiter";

@@ -8,6 +8,21 @@ use crate::ui::shared::time::utc_text;
 /// The phases every flow has, in order, as the pipeline's and the issue's strips show them.
 pub const PHASES: [Column; 5] = [Column::Intake, Column::Plan, Column::Build, Column::Merge, Column::Deploy];
 
+/// Keep the safe diagnostic when a newer runner supplied one.
+pub fn failure_reason(station: &str, detail: &str) -> String {
+    use crate::ui::shared::strings;
+    let (step, cause) = detail.split_once(" · ").unwrap_or((detail, ""));
+    match step {
+        "provisioning failed at create" => {
+            let cause = if cause.is_empty() { strings::NO_CAUSE.en } else { cause };
+            let name = if station == "testwriter" { "the test writer" } else { crate::display_name(station) };
+            format!("{} {cause}", strings::SANDBOX_CREATE.fill("station", name))
+        }
+        _ if detail.trim().is_empty() => strings::NO_REASON.en.into(),
+        _ => detail.into(),
+    }
+}
+
 /// A pipeline column's heading.
 pub fn column_heading(column: Column) -> &'static str {
     match column {
