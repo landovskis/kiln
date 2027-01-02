@@ -21,7 +21,7 @@ pub const NOT_RECORDED: &str = "not recorded";
 pub const UNKNOWN_STATE: &str = "unknown";
 pub const NO_RESULT_NOTE: &str = "Not counted as a failed test.";
 pub const HANDED_BACK: &str = "Handed back to a person.";
-pub const ATTEMPT_COLUMNS: [&str; 7] = ["Time", "Station", "Provider", "Model", "Outcome", "Detail", strings::ACTIVITY.en];
+pub const ATTEMPT_COLUMNS: [&str; 7] = ["Finished", "Station", "Provider", "Model", "Outcome", "Detail", strings::ACTIVITY.en];
 
 pub const SHOW_DETAILS: &str = "Show hidden-test details";
 pub const HIDE_DETAILS: &str = "Hide hidden-test details";
@@ -55,6 +55,10 @@ pub enum IssueState {
 pub struct IssueVm {
     pub stalled: bool,
     pub linear_state: Option<String>,
+    pub running: Option<String>,
+    pub latest: Option<(String, String)>,
+    pub success: Option<(String, String)>,
+    pub failures: usize,
     pub last_failure: Option<String>,
     pub key: String,
     /// `None` when the issue has no title: the key is then shown once, as the heading.
@@ -207,7 +211,16 @@ impl IssueVm {
         let columns: Vec<_> = places.iter().map(|p| p.place.column()).collect();
         let mut runs: Vec<_> = issue.runs.iter().collect();
         runs.sort_by_key(|r| std::cmp::Reverse((r.at, r.id)));
+        let mut attempts: Vec<_> = issue.attempts.iter().collect();
+        attempts.sort_by_key(|a| a.ended_at);
+        let latest = attempts.last().map(|a| (format!("{} · {}", crate::display_name(&a.station), outcome(a.outcome)), utc_text(a.ended_at)));
+        let success =
+            attempts.iter().rev().find(|a| a.outcome == AttemptOutcome::Succeeded).map(|a| (crate::display_name(&a.station).to_string(), utc_text(a.ended_at)));
         IssueVm {
+            running: issue.running.clone(),
+            latest,
+            success,
+            failures: attempts.iter().filter(|a| a.outcome == AttemptOutcome::Failed).count(),
             stalled: issue.stalled,
             last_failure: issue.stalled_attempt.and_then(|index| issue.attempts.get(index)).map(|a| {
                 let reason = crate::ui::shared::runs::failure_reason(&a.station, &a.detail);
@@ -224,11 +237,10 @@ impl IssueVm {
             aside: (columns.first() == Some(&Column::HandedBack)).then_some(HANDED_BACK),
             runs: runs.into_iter().map(RunLineVm::from_api).collect(),
             history: places.iter().map(|p| PastEvent { at: p.at, what: format!("{} - {}", owner(p.owner), p.place.phrase()) }).collect(),
-            attempts: issue
-                .attempts
-                .iter()
+            attempts: attempts
+                .into_iter()
                 .map(|a| AttemptRow {
-                    time: utc_text(a.started_at),
+                    time: utc_text(a.ended_at),
                     station: crate::display_name(&a.station).into(),
                     provider: a.provider.clone(),
                     model: a.model.clone().unwrap_or_else(|| NOT_RECORDED.to_string()),
@@ -514,7 +526,7 @@ mod tests {
         let vm = ready(&sample::issue());
         let outcomes: Vec<_> = vm.attempts.iter().map(|a| a.outcome).collect();
         assert_eq!(outcomes, ["Succeeded", "Limit reached", "Login error", "Failed", "No result"]);
-        assert_eq!(vm.attempts[0].time, "2024-02-29 13:40 UTC");
+        assert_eq!(vm.attempts[0].time, "2024-02-29 13:41 UTC");
         assert_eq!(vm.attempts[1].model, "not recorded");
         assert_eq!(vm.attempts[0].model, "sonnet");
         assert!(vm.attempts[..4].iter().all(|a| a.note.is_none()));

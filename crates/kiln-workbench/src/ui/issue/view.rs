@@ -26,6 +26,7 @@ const NO_ATTEMPTS: &str = "No attempts recorded.";
 
 #[component]
 pub fn IssueScreen(key: String) -> impl IntoView {
+    provide_context(StoredValue::new(std::collections::BTreeSet::<String>::new()));
     let feed = use_feed::<Issue>(issue_path(&key));
     let current = Memo::new(move |_| feed.with(page));
     let access = Memo::new(move |_| feed.with(hidden_access));
@@ -68,33 +69,99 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
         Some(title) => (title, Some(vm.key)),
         None => (vm.key, None),
     };
-    let key_line = key_line.map(|key| view! { <p class="mono key">{show(&key)}</p> });
+    let key_line = key_line.map(|key| view! { <span class="mono key">{show(&key)}</span> });
+    let attempts = vm.attempts.len();
+    let runs = vm.runs.len();
     view! {
-        <h1 id="issue-title" class="title">
-            {show(&heading)}
-        </h1>
-        {key_line}
-        <p class="row">
-            <a class="issue-link title" href=vm.project_href>
-                {show(&vm.project)}
-            </a>
-            <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
-            {vm.linear_state.map(|state| view! { <span class="muted">{show(&state)}</span> })}
-        </p>
-        <FreshnessLine freshness=vm.freshness />
-        <PhaseStrip steps=vm.phases aside=vm.aside />
-        {vm.last_failure.map(|text| view! { <kiln_ui::Notice tone=failure_tone>{show(&text)}</kiln_ui::Notice> })}
-        <h2>"Runs"</h2>
-        <RunList runs=vm.runs />
-        <h2>"Place history"</h2>
-        <p class="muted">"Times are UTC."</p>
-        <HistoryList items=vm.history empty=NO_HISTORY />
-        <h2>"Attempts"</h2>
-        <AttemptsTable rows=vm.attempts />
-        <h2>"Deploy actions"</h2>
-        <HistoryList items=vm.deploy empty=NO_DEPLOY />
-        <p class="note">{show(&vm.records_note)}</p>
+        <div class="work-item">
+            <div class="work-meta">
+                <a class="issue-link title" href=vm.project_href>{show(&vm.project)}</a>
+                {key_line}
+                <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
+                {vm.linear_state.map(|state| view! { <span class="muted">{show(&state)}</span> })}
+            </div>
+            <h1 id="issue-title" class="title">{show(&heading)}</h1>
+            <PhaseStrip steps=vm.phases aside=vm.aside />
+            {vm.last_failure.map(|text| view! { <kiln_ui::Notice tone=failure_tone>{show(&text)}</kiln_ui::Notice> })}
+            {vm.running.map(|task| view! { <p class="work-active">{show(&task)}</p> })}
+            <dl class="work-facts">
+                <WorkFact label="Last success" value=vm.success />
+                <WorkFact label="Latest attempt" value=vm.latest />
+                <div>
+                    <dt>"Attempts"</dt>
+                    <dd>{attempts}" total"<span class="mono muted">{vm.failures}" failed"</span></dd>
+                </div>
+            </dl>
+            <FreshnessLine freshness=vm.freshness />
+            <div class="work-section">
+                <h2>"Attempts"</h2>
+                <span class="muted">"Newest first · Times are UTC."</span>
+            </div>
+            <AttemptsTable rows=vm.attempts />
+            <div class="work-section"><h2>"Runs"</h2><span class="mono muted">{runs}</span></div>
+            <RunList runs=vm.runs />
+            <WorkLog id="places".to_string()>
+                <summary>"Place history"<span class="mono muted">{vm.history.len()}</span></summary>
+                <PlaceHistory items=vm.history />
+            </WorkLog>
+            <WorkLog id="deploy".to_string()>
+                <summary>"Deploy actions"<span class="mono muted">{vm.deploy.len()}</span></summary>
+                <HistoryList items=vm.deploy empty=NO_DEPLOY />
+            </WorkLog>
+            <p class="note">{show(&vm.records_note)}</p>
+        </div>
     }
+    .into_any()
+}
+
+#[component]
+fn WorkFact(label: &'static str, value: Option<(String, String)>) -> impl IntoView {
+    let (text, time) = value.unwrap_or_else(|| ("None recorded".into(), String::new()));
+    view! {
+        <div><dt>{label}</dt><dd>{show(&text)}<span class="mono muted">{show(&time)}</span></dd></div>
+    }
+}
+
+/// Remember expanded sections across feed updates, scoped to this issue screen.
+#[component]
+fn WorkLog(id: String, children: Children) -> impl IntoView {
+    let expanded = use_context::<StoredValue<std::collections::BTreeSet<String>>>();
+    let open = expanded.is_some_and(|value| value.with_value(|ids| ids.contains(&id)));
+    let toggle = move |event: web_sys::Event| {
+        if let Some(value) = expanded {
+            let is_open = event_target::<web_sys::Element>(&event).has_attribute("open");
+            value.update_value(|ids| {
+                if is_open {
+                    ids.insert(id.clone());
+                } else {
+                    ids.remove(&id);
+                }
+            });
+        }
+    };
+    view! { <details class="work-log" open=open on:toggle=toggle>{children()}</details> }
+}
+
+/// Keep every timestamp accessible without treating repeated observations as progress.
+#[component]
+fn PlaceHistory(items: Vec<PastEvent>) -> impl IntoView {
+    if items.is_empty() {
+        return view! { <Empty text=NO_HISTORY /> }.into_any();
+    }
+    let groups = items
+        .chunk_by(|a, b| a.what == b.what)
+        .map(|group| {
+            let event = group[0].clone();
+            let repeats = (group.len() > 1).then(|| {
+                let times = group[1..].iter().map(|e| view! { <div class="mono muted">{e.at_text()}</div> }).collect_view();
+                let label = if group.len() == 2 { "1 earlier observation".into() } else { format!("{} earlier observations", group.len() - 1) };
+                let id = format!("place-{}", group.last().unwrap().at);
+                view! { <WorkLog id=id><summary>{label}</summary>{times}</WorkLog> }
+            });
+            view! { <EventItem date=event.at_text() datetime=event.at_machine()>{show(&event.what)}{repeats}</EventItem> }
+        })
+        .collect_view();
+    view! { <EventList>{groups}</EventList> }.into_any()
 }
 
 /// The phases in order; the one the issue is in is `aria-current` and strong, so it is told apart without colour.
@@ -160,7 +227,7 @@ fn AttemptsTable(rows: Vec<AttemptRow>) -> impl IntoView {
             <thead>
                 <tr>{ATTEMPT_COLUMNS.into_iter().map(|name| view! { <th scope="col">{name}</th> }).collect_view()}</tr>
             </thead>
-            <tbody>{rows.into_iter().map(|row| view! { <AttemptRowView row=row /> }).collect_view()}</tbody>
+            <tbody>{rows.into_iter().rev().map(|row| view! { <AttemptRowView row=row /> }).collect_view()}</tbody>
         </DataTable>
     }
     .into_any()
@@ -168,6 +235,11 @@ fn AttemptsTable(rows: Vec<AttemptRow>) -> impl IntoView {
 
 #[component]
 fn AttemptRowView(row: AttemptRow) -> impl IntoView {
+    let tone = match row.outcome {
+        "Succeeded" => kiln_ui::StatusTone::Good,
+        "Failed" | "Login error" => kiln_ui::StatusTone::Stopped,
+        _ => kiln_ui::StatusTone::Warning,
+    };
     let note = row.note.map(|note| view! { " " <span class="note">{note}</span> });
     let activity = row.activity.map(|href| {
         view! {
@@ -182,7 +254,7 @@ fn AttemptRowView(row: AttemptRow) -> impl IntoView {
             <td class="key">{show(&row.station)}</td>
             <td class="key">{show(&row.provider)}</td>
             <td class="key">{show(&row.model)}</td>
-            <td>{row.outcome}</td>
+            <td><StatusTag tone=tone>{row.outcome}</StatusTag></td>
             <td class="detail">{show(&row.detail)} {note}</td>
             <td>{activity}</td>
         </tr>
@@ -390,6 +462,19 @@ mod tests {
     }
 
     #[test]
+    fn repeated_placements_keep_their_timestamps_in_one_disclosure() {
+        let mut issue = sample::issue();
+        let mut repeat = issue.place_history[1].clone();
+        repeat.at += 60;
+        issue.place_history.push(repeat);
+        let text = said(&render(&issue));
+        assert_eq!(text.matches("Build loop - to build").count(), 1);
+        assert!(text.contains("1 earlier observation"));
+        assert!(text.contains("13:41 UTC") && text.contains("13:40 UTC"));
+        assert!(text.find("Latest attempt").unwrap() < text.find("Place history").unwrap());
+    }
+
+    #[test]
     fn place_history_is_a_list_newest_first() {
         let h = render(&sample::issue());
         let items = cells(h.split("Place history").nth(1).unwrap().split("</ol>").next().unwrap(), "li");
@@ -403,14 +488,15 @@ mod tests {
     #[test]
     fn attempts_table_has_time_station_provider_model_outcome() {
         let h = render(&sample::issue());
-        assert_eq!(cells(&h, "th"), ["Time", "Station", "Provider", "Model", "Outcome", "Detail", "Activity"]);
+        assert_eq!(cells(&h, "th"), ["Finished", "Station", "Provider", "Model", "Outcome", "Detail", "Activity"]);
         assert!(tags(&h, "th").iter().all(|t| attr(t, "scope") == Some("col")));
         let body = cells(&h, "td");
         assert_eq!(body.len(), 5 * 7);
-        assert_eq!(&body[..7], ["2024-02-29 13:40 UTC", "implement", "claude", "sonnet", "Succeeded", "built", "Actions"]);
-        assert_eq!(&body[7..13], ["2024-02-29 13:41 UTC", "implement", "codex", "not recorded", "Limit reached", "weekly limit"]);
+        assert_eq!(&body[28..], ["2024-02-29 13:41 UTC", "implement", "claude", "sonnet", "Succeeded", "built", "Actions"]);
+        assert_eq!(&body[21..27], ["2024-02-29 13:42 UTC", "implement", "codex", "not recorded", "Limit reached", "weekly limit"]);
         assert_eq!(body[18], "Login error");
-        assert_eq!(body[25], "Failed");
+        assert_eq!(body[11], "Failed");
+        assert_eq!(body[4], "No result");
     }
 
     #[test]
@@ -421,10 +507,10 @@ mod tests {
         assert_eq!(
             links,
             [
-                "#/agent/CLM-904/implement/1709214000",
-                "#/agent/CLM-904/implement/1709214100",
-                "#/agent/CLM-904/review/1709214200",
                 "#/agent/CLM-904/implement/1709214300",
+                "#/agent/CLM-904/review/1709214200",
+                "#/agent/CLM-904/implement/1709214100",
+                "#/agent/CLM-904/implement/1709214000",
             ]
         );
     }
