@@ -91,6 +91,7 @@ fn schedule(db_path: &Path, loops: &[UnitLoop], cfg: &DaemonConfig, clock: &dyn 
     let mut store: Option<Store> = None;
     let mut started = false;
     let mut prev = clock.now_pair();
+    let mut heartbeat = None;
     while !stop.load(Ordering::SeqCst) {
         let Some(s) = &store else {
             match Store::open(db_path) {
@@ -103,6 +104,12 @@ fn schedule(db_path: &Path, loops: &[UnitLoop], cfg: &DaemonConfig, clock: &dyn 
         let result = if started { tick(s, loops, cfg, now, prev, window) } else { sweep(s, loops, now.0, window, Reason::Start).map(|()| true) };
         match result {
             Ok(swept) => {
+                if heartbeat.is_none_or(|last| now.0.abs_diff(last) >= 15) {
+                    match s.set_daemon_meta("heartbeat_at", &now.0.to_string()) {
+                        Ok(()) => heartbeat = Some(now.0),
+                        Err(e) => eprintln!("kiln: could not record heartbeat: {e}"),
+                    }
+                }
                 started = true;
                 prev = now; // a failed tick leaves it, so the next one still sees the sleep
                 if swept {

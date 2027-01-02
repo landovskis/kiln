@@ -719,14 +719,21 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
     let workers = spawn_workers(db_path.clone(), &loops, runner, cfg.clone(), notify.clone(), stop.clone(), slots.clone(), inflight.clone(), now, mono);
     let watchdog_exit = exit.clone();
     let watchdog =
-        watchdog::spawn_watchdog(db_path, slots.clone(), cfg.deadlines.clone(), now, mono, disarm.clone(), Box::new(move |code| watchdog_exit(code)));
+        watchdog::spawn_watchdog(db_path.clone(), slots.clone(), cfg.deadlines.clone(), now, mono, disarm.clone(), Box::new(move |code| watchdog_exit(code)));
     let drained_inflight = inflight.clone();
     let supervisor_exit = exit;
     let supervisor = shutdown::spawn_supervisor(
         stop.clone(),
         notify.clone(),
         Duration::from_secs(cfg.grace_secs),
-        Box::new(move |code| supervisor_exit(code)),
+        Box::new(move |code| {
+            if code == 0
+                && let Err(e) = Store::open(&db_path).and_then(|s| s.set_daemon_meta("stopped_at", &now().to_string()))
+            {
+                log(&format!("could not record shutdown: {e}"));
+            }
+            supervisor_exit(code)
+        }),
         signals,
         Arc::new(move || drained_inflight.count() == 0),
     );
@@ -935,8 +942,24 @@ mod tests {
         let store = Store::open_read_only(&rig.db()).unwrap();
         assert_eq!(store.get_daemon_meta("pid").unwrap().as_deref(), Some("4242"));
         assert_eq!(store.get_daemon_meta("version").unwrap().as_deref(), Some("9.9.9"));
+        assert!(store.get_daemon_meta("heartbeat_at").unwrap().is_some());
         daemon.stop_and_join();
         assert!(rig.exits.lock().unwrap().is_empty(), "stopping is not an exit");
+    }
+
+    #[test]
+    fn a_drained_shutdown_is_recorded_until_the_next_start() {
+        let rig = Rig::new();
+        let mut opts = rig.opts(&[LoopKind::Merge], Recorder::ok());
+        opts.signals = || 1;
+        let daemon = assemble(opts).unwrap();
+        wait_until("clean exit", || rig.exits.lock().unwrap().contains(&0));
+        daemon.stop_and_join();
+        let store = Store::open(&rig.db()).unwrap();
+        assert!(store.get_daemon_meta("stopped_at").unwrap().is_some());
+        store.record_daemon_start(100, "new", 42).unwrap();
+        assert_eq!(store.get_daemon_meta("stopped_at").unwrap(), None);
+        assert_eq!(store.get_daemon_meta("heartbeat_at").unwrap().as_deref(), Some("100"));
     }
 
     #[test]
