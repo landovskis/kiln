@@ -84,7 +84,42 @@ pub(crate) const FETCH_REFUSED: &str = "REFUSED provisioning: FAIL fetch: ";
 
 /// A refused provisioning: the reason the caller shows (redacted, clipped) and the fixed detail for the attempt row.
 fn refuse(step: &str, why: &str, secrets: &[String]) -> (String, String) {
-    (format!("REFUSED provisioning: {}", clip(why, secrets)), format!("provisioning failed at {step}"))
+    let reason = clip(why, secrets);
+    let mut detail = format!("provisioning failed at {step}");
+    if let Some(cause) = provisioning_cause(&reason) {
+        detail.push_str(" · ");
+        detail.push_str(&cause);
+    }
+    (format!("REFUSED provisioning: {reason}"), detail)
+}
+
+// Attempt rows must never contain arbitrary sandbox output, paths or command arguments.
+// Keep only known program names, numeric exit codes and Kiln's own failure categories.
+fn provisioning_cause(reason: &str) -> Option<String> {
+    let warm = reason.strip_prefix("the warm image was not built: ");
+    let message = warm.unwrap_or(reason);
+    if let Some((command, status)) = message.split_once(" exited ")
+        && let Some(code) = status.split(':').next()?.parse::<i32>().ok()
+        && let Some(program) = command.trim_matches('`').split_whitespace().next()
+        && matches!(program, "npm" | "bazel" | "git" | "bash" | "sh" | "check_fetch.py" | "pnpm" | "chown" | "mkdir" | "cp" | "rm")
+    {
+        let label = if command.starts_with("`npm ci ") { "npm ci" } else { program };
+        let prefix = if warm.is_some() { "warm image build · " } else { "" };
+        return Some(format!("{prefix}{label} exited {code}"));
+    }
+    if warm.is_some() {
+        return Some("warm image build failed".into());
+    }
+    [
+        "the warm build's sandbox could not be created",
+        "the sandbox could not be created",
+        "the warm image could not be committed",
+        "the sandbox's database cannot be reached",
+        "FAIL fetch",
+    ]
+    .into_iter()
+    .find(|label| reason.starts_with(label))
+    .map(str::to_owned)
 }
 
 /// A command that had to succeed did not: Kiln's own interrupt is the interrupted outcome, anything else a refusal.
@@ -1213,4 +1248,13 @@ mod tests {
         let (_, texts) = feed_of(&dir);
         assert!(texts.len() == 1 && !texts[0].contains(&reversed[..16]), "{texts:?}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn attempt_details_keep_the_failure_without_command_arguments_or_output() {
+    let (_, detail) = refuse("create", "the warm image was not built: `npm ci --prefix private` exited 1", &[]);
+    assert_eq!(detail, "provisioning failed at create · warm image build · npm ci exited 1");
+    assert_eq!(refuse("script", "bash exited 66: private", &[]).1, "provisioning failed at script · bash exited 66");
+    assert_eq!(refuse("create", "private", &[]).1, "provisioning failed at create");
 }
