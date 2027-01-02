@@ -7,6 +7,8 @@ use crate::{Fresh, Waiting};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Overview {
     pub fresh: Fresh,
+    #[serde(default)]
+    pub progress: Option<Progress>,
     pub projects: Vec<ProjectSummary>,
     pub limits: Limits,
     pub waiting: Vec<WaitingRow>,
@@ -182,4 +184,35 @@ pub struct AttentionRow {
 pub struct Link {
     pub label: String,
     pub href: String,
+}
+
+/// Scheduler liveness and work outcomes are independent observations.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    pub heartbeat_age_s: Option<i64>,
+    pub stopped_at: Option<i64>,
+    pub last_sweep: Option<i64>,
+    pub implementation: Option<ImplementationPass>,
+    pub stalled: Vec<StalledIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImplementationPass {
+    pub ended_at: i64,
+    pub advanced: u32,
+    pub handed_back: u32,
+    pub stopped_on: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StalledIssue {
+    pub key: String,
+    pub title: Option<String>,
+    pub project: String,
+    pub phase: String,
+    pub last_success: Option<(String, i64)>,
+    pub station: String,
+    pub failures: u32,
+    pub detail: String,
+    pub ended_at: i64,
 }

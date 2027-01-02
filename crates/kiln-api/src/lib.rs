@@ -61,6 +61,7 @@ mod tests {
     #[test]
     fn an_overview_without_unlisted_issues_still_parses_as_zero() {
         let mut v = serde_json::to_value(Overview {
+            progress: None,
             fresh: fresh_sample(),
             projects: vec![],
             limits: limits(),
@@ -101,6 +102,7 @@ mod tests {
     #[test]
     fn an_overview_without_metrics_parses_as_empty() {
         let mut v = serde_json::to_value(Overview {
+            progress: None,
             fresh: fresh_sample(),
             projects: vec![],
             limits: limits(),
@@ -134,6 +136,7 @@ mod tests {
     #[test]
     fn an_overview_without_completed_still_parses_as_empty() {
         let mut v = serde_json::to_value(Overview {
+            progress: None,
             fresh: fresh_sample(),
             projects: vec![],
             limits: limits(),
@@ -153,6 +156,7 @@ mod tests {
     #[test]
     fn every_type_round_trips_through_json() {
         round_trips(Overview {
+            progress: None,
             fresh: fresh_sample(),
             projects: vec![ProjectSummary {
                 product: "Cityloom".into(),
@@ -186,6 +190,7 @@ mod tests {
                 column: Column::Merge,
                 last_run: Some(summary.clone()),
                 cards: vec![IssueCard {
+                    stalled: false,
                     product: "Cityloom".into(),
                     project: "web".into(),
                     key: "CLM-3".into(),
@@ -200,6 +205,7 @@ mod tests {
             }],
         });
         round_trips(Issue {
+            stalled: false,
             fresh: fresh_sample(),
             key: "CLM-4".into(),
             product: "Cityloom".into(),

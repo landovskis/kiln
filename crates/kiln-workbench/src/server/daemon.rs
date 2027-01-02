@@ -9,6 +9,8 @@ use crate::server::reader::{ReadError, Reader};
 /// The daemon's facts about itself, from `daemon_meta`.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct DaemonMeta {
+    pub heartbeat_at: Option<i64>,
+    pub stopped_at: Option<i64>,
     pub started_at: Option<i64>,
     pub pid: Option<String>,
     pub version: Option<String>,
@@ -54,6 +56,8 @@ impl Reader {
             for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
                 let (k, v) = row?;
                 match k.as_str() {
+                    "heartbeat_at" => meta.heartbeat_at = v.parse().ok(),
+                    "stopped_at" => meta.stopped_at = v.parse().ok(),
                     "started_at" => meta.started_at = v.parse().ok(),
                     "pid" => meta.pid = Some(v),
                     "version" => meta.version = Some(v),

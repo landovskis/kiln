@@ -33,9 +33,10 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
     history.retain(|r| repos.contains(&r.repo) && r.project_id == latest.project_id);
     let place_history = history.iter().map(|r| PlacePoint { at: r.at, place: r.place.clone(), owner: r.owner }).collect();
     let repos = repos.as_slice();
-    let attempts = app
-        .reader
-        .attempts(repos, key)?
+    let attempts = app.reader.attempts(repos, key)?;
+    let last = attempts.iter().filter(|a| a.repo == latest.repo).max_by_key(|a| (a.ended_at, a.id));
+    let stalled = super::stalled(&latest, entry.is_some_and(|e| e.paused), &super::running_tasks(app, repos)?, last);
+    let attempts = attempts
         .into_iter()
         .map(|a| Attempt {
             station: a.station,
@@ -49,6 +50,7 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
         .collect();
     let deploy_actions = app.reader.deploy_actions(repos, key)?.into_iter().map(|d| DeployStep { at: d.at, action: d.action, detail: d.detail }).collect();
     Ok(Some(Issue {
+        stalled,
         fresh: freshness(app, &catalog, repos),
         key: key.to_string(),
         project,

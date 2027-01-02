@@ -21,6 +21,7 @@ fn attempt(station: &str, provider: &str, model: Option<&str>, outcome: AttemptO
 /// judging run with no result); one deploy action; two runs, oldest first; hidden tests behind a token.
 pub fn issue() -> Issue {
     Issue {
+        stalled: false,
         fresh: Fresh { as_of: Some(1_709_214_720), stale: false },
         key: "CLM-904".into(),
         project: "cityloom".into(),

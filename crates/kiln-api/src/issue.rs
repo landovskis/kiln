@@ -6,6 +6,8 @@ use crate::{Fresh, Owner, PlaceName, RunSummary};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Issue {
+    #[serde(default)]
+    pub stalled: bool,
     pub fresh: Fresh,
     pub key: String,
     pub project: String,

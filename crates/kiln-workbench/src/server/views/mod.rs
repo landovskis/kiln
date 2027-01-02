@@ -12,6 +12,7 @@ pub mod running;
 
 use chrono::DateTime;
 use kiln_api::{Counted, Fresh, Limits, MergingNote, Owner, PlaceName, ProductLimits, ProjectSummary, Waiting, fresh};
+use std::collections::BTreeMap;
 
 use crate::server::catalog::Catalog;
 use crate::server::reader::{DecisionRow, ReadError};
@@ -34,6 +35,27 @@ pub(crate) fn waiting_detail(what: Waiting) -> &'static str {
 /// An issue being worked on: someone owns it and it is neither closed nor handed back.
 pub(crate) fn in_flight(row: &DecisionRow) -> bool {
     row.owner != Owner::None && !matches!(row.place, PlaceName::Closed | PlaceName::WaitingForPerson)
+}
+
+/// A running retry takes precedence over a previous station failure.
+fn running_tasks(app: &App, repos: &[String]) -> Result<BTreeMap<String, String>, ReadError> {
+    let now = app.now();
+    let mut tasks = BTreeMap::new();
+    for gate in app.reader.running_steps(now)? {
+        tasks.insert(gate.issue, format!("{} gate running", gate.step));
+    }
+    for run in app.reader.running_stations(repos, now)? {
+        tasks.insert(run.issue, format!("{} running", crate::display_name(&run.station)));
+    }
+    Ok(tasks)
+}
+
+fn stalled(row: &DecisionRow, paused: bool, running: &BTreeMap<String, String>, latest: Option<&crate::server::reader::AttemptRow>) -> bool {
+    in_flight(row)
+        && !paused
+        && !running.contains_key(&row.identifier)
+        && kiln_api::waits_for_person(&row.place, row.owner).is_none()
+        && latest.is_some_and(|a| a.outcome == "failed")
 }
 
 /// The limits shown on the overview: each product's counts against its caps.
