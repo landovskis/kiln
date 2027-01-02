@@ -194,7 +194,7 @@ worktree. Use the Cityloom profile in `crates/kiln-runtime/factory/cityloom` as 
   `provision_script` overrides the operator's gate provisioning script. Kiln runs that script as root inside the
   job sandbox with the argument `gate` or `app`. Keep it independent of branch code.
 - `cache_inputs` lists required files or directories at the branch's mainline base. Kiln keys the warm image by
-  repository, profile, Git objects, toolchain image ID, restricted user and build commands.
+  repository, registry list, Git objects, toolchain image ID, restricted user and build commands.
 - `fetch` and `build` are arrays of argument arrays. Use empty arrays for preinstalled dependencies.
   Kiln runs them as the restricted user in a temporary checkout of the base. Fetch runs under the proxy's
   registry policy, with `registries` naming the product hosts. An empty list disables network access.

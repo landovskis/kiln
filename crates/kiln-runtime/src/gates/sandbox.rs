@@ -2023,7 +2023,7 @@ mod tests {
         let lock = ("pnpm-lock.yaml", PACKAGE_LOCK);
         let (status, args, err) = build_image(&[(".bazelversion", "9.4.0\n"), lock]);
         assert_eq!(status, Some(0), "{err}");
-        for part in ["--build-arg BAZEL_VERSION=9.4.0 ", "--build-arg PLAYWRIGHT_VERSION=1.66.1 ", "-t kiln-toolchain:3 "] {
+        for part in ["--platform linux/amd64 ", "--build-arg BAZEL_VERSION=9.4.0 ", "--build-arg PLAYWRIGHT_VERSION=1.66.1 ", "-t kiln-toolchain:3 "] {
             assert!(args.contains(part), "{part} in {args}");
         }
         for files in [vec![lock], vec![(".bazelversion", "latest\n"), lock], vec![(".bazelversion", "9.4.0\n")]] {
@@ -2061,7 +2061,11 @@ mod tests {
         assert!(ok, "{checked}");
         assert!(fetched.contains("/releases/download/9.4.0/bazel-9.4.0-linux-arm64"), "{fetched}");
         assert!(checked.starts_with("5d9b8944bccfe51e6de6926299f3f66a7032d02fd8c946a91caf9f3969ed18f1  "), "{checked}");
-        for (arch, version) in [("amd64", "9.4.0"), ("arm64", "9.5.0"), ("arm64", "")] {
+        let (ok, fetched, checked) = install_bazel("amd64", "9.4.0");
+        assert!(
+            ok && fetched.contains("bazel-9.4.0-linux-x86_64") && checked.starts_with("f7d70d1e2a3d34957b5dfe9c6af5951d86067c3ae0da424bbd8418c01fad7685  ")
+        );
+        for (arch, version) in [("riscv64", "9.4.0"), ("arm64", "9.5.0"), ("arm64", "")] {
             let (ok, fetched, said) = install_bazel(arch, version);
             assert!(!ok && fetched.is_empty() && said.contains("no pinned sha256"), "{arch} {version}: {fetched} {said}");
         }

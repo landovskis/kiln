@@ -42,7 +42,7 @@ impl Environment {
 
     pub fn load(factory: &Path, repo: &str) -> Result<Self, String> {
         let path = factory.join("verification.toml");
-        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        if !path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?.is_file() {
             return Err(format!("{} must be a regular file in the product factory", path.display()));
         }
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

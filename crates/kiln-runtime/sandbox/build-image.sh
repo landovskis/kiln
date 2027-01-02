@@ -29,5 +29,6 @@ case "$playwright" in
         exit 65
         ;;
 esac
-docker build --build-arg "BAZEL_VERSION=$bazel" --build-arg "PLAYWRIGHT_VERSION=$playwright" -t "$tag" "$here"
+# Cityloom pins its Linux Chromium and crate hubs for x86_64.
+docker build --platform linux/amd64 --build-arg "BAZEL_VERSION=$bazel" --build-arg "PLAYWRIGHT_VERSION=$playwright" -t "$tag" "$here"
 echo "built $tag"

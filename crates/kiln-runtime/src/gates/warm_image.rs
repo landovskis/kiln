@@ -86,7 +86,7 @@ impl MainWarm<DockerCli<Process>> {
     pub(crate) fn from_config(cfg: &Config) -> Result<Self, String> {
         let state_dir = cfg.db_path.parent().ok_or("db_path is in no folder")?.to_path_buf();
         let environment = Environment::load(&cfg.factory_dir, &cfg.repo)?;
-        let toolchain = environment.image.clone().unwrap_or(sandbox_config(cfg)?.image.clone());
+        let toolchain = sandbox_config(cfg)?.image.clone();
         Ok(MainWarm { environment, images: DockerCli(Process), toolchain, main_ref: format!("origin/{}", cfg.github_base), state_dir })
     }
 
@@ -118,7 +118,7 @@ impl<I: ImageStore + std::fmt::Debug> VerificationService for MainWarm<I> {
             git: &git,
             rev: base,
             main_ref: &self.main_ref,
-            toolchain: &self.toolchain,
+            toolchain: self.environment.image.as_deref().unwrap_or(&self.toolchain),
             cpus,
             memory,
             uid,
@@ -169,7 +169,7 @@ fn key_with(profile: &Environment, git: &GitHost, rev: &str, toolchain_image_id:
     let commit = git.rev_parse(&format!("{rev}^{{commit}}")).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
     // What the build does with them, so that a Kiln that builds differently does not take an old image.
-    hash.update(format!("{profile:?}\n{toolchain_image_id}\n{recipe:?}\n"));
+    hash.update(format!("{:?}\n{:?}\n{toolchain_image_id}\n{recipe:?}\n", profile.repo, profile.registries));
     for path in &profile.cache_inputs {
         let object =
             git.rev_parse(&format!("{commit}:{path}")).map_err(|e| format!("verification cache input unavailable: {path} of {commit} cannot be read: {e}"))?;
@@ -598,6 +598,7 @@ mod tests {
     /// The sandbox and the image store, with one log of what both were asked.
     #[derive(Default, Debug)]
     struct Fake {
+        expected_image: Option<&'static str>,
         log: Mutex<Vec<String>>,
         /// The tags that exist.
         tags: Mutex<Vec<String>>,
@@ -716,7 +717,7 @@ mod tests {
 
     impl ImageStore for Fake {
         fn id(&self, image: &str) -> Result<String, SandboxError> {
-            assert_eq!(image, "kiln-toolchain:3");
+            assert_eq!(image, self.expected_image.unwrap_or("kiln-toolchain:3"));
             Ok("sha256:t".into())
         }
         fn exists(&self, tag: &str) -> Result<bool, SandboxError> {
@@ -769,7 +770,7 @@ mod tests {
 
     #[test]
     fn products_build_offline_and_do_not_share_cached_images() {
-        let (main, state, fake) = (Main::new(), tempfile::tempdir().unwrap(), Fake::default());
+        let (main, state, fake) = (Main::new(), tempfile::tempdir().unwrap(), Fake { expected_image: Some("toolchain:1"), ..Fake::default() });
         let mut service = main_warm(&fake, state.path());
         let factory = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -791,6 +792,8 @@ mod tests {
         assert!(fake.position("download --locked") < fake.position("net None"));
         assert!(fake.position("net None") < fake.position("compile --offline"));
         assert!(!fake.log().iter().any(|s| s.contains("bazel")));
+        service.environment.verify = vec!["other-check".into()];
+        assert_eq!(first, build(&service));
         service.environment.repo = "another/repo".into();
         assert_ne!(first, build(&service));
     }

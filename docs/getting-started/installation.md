@@ -67,8 +67,9 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
 1. Build the Cityloom toolchain image, from the served repository's main checkout (it reads Bazel's version
    in `.bazelversion` and Playwright's in `pnpm-lock.yaml`). It holds Bazel, the C toolchain, `just`, Node,
    Chromium and Claude Code; Bazel fetches compilers and crates itself. Kiln pins the sha256 of each Bazel release it
-   installs (today 9.4.0, on arm64 only), so another version or another architecture stops the build until its hash is in
-   the `Dockerfile`. Build the image again after the `Dockerfile` or one of those versions changes; until then, a sandbox
+   installs (today 9.4.0 on amd64 and arm64), so another version or another architecture stops the build until its hash is in
+   the `Dockerfile`. Cityloom requires Linux amd64 for Chromium and the crate hubs. On Apple silicon enable
+   amd64 emulation in Docker. Build the image again after the `Dockerfile` or one of those versions changes; until then, a sandbox
    refuses to start. `[sandbox] image` names the tag (default `kiln-toolchain:3`):
 
    ```
