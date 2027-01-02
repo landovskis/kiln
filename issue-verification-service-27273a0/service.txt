@@ -1,0 +1,14 @@
+27273a053739ef2dcbc2d6bcce7a387ee8ec5cf9
+test gates::verification::tests::missing_or_invalid_profiles_do_not_fall_back_to_cityloom ... ok
+test proxy::tunnel::tests::a_policy_allowed_host_absent_from_the_product_list_is_refused ... ok
+test proxy::client::tests::round_trip_against_a_running_server ... ok
+test proxy::admin::tests::state_changes_take_effect_on_the_next_request ... ok
+test gates::sandbox::tests::another_product_uses_its_own_test_and_verify_commands_without_a_bazel_fetch ... ok
+test gates::warm_image::tests::the_built_targets_are_those_of_cityloom_s_scripts ... ok
+test proxy::tunnel::tests::nothing_more_goes_through_an_open_tunnel_once_its_caller_may_not_reach_registries ... ok
+test gates::sandbox::tests::build_image_sh_takes_the_versions_from_the_main_checkout ... ok
+test gates::sandbox::tests::the_dockerfile_installs_only_a_bazel_whose_hash_it_pins ... ok
+test gates::warm_image::tests::products_build_offline_and_do_not_share_cached_images ... ok
+test proxy::tunnel::tests::a_quiet_tunnel_is_closed_soon_after_its_caller_may_not_reach_registries ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 3604 filtered out; finished in 3.22s
+PASS: 35/35
