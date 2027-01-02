@@ -61,6 +61,7 @@ pub struct IssueVm {
     pub freshness: Freshness,
     /// The five phases, each past, where the issue is, or ahead.
     pub phases: Vec<PhaseStep>,
+    pub tasks: Option<super::tasks::Tasks>,
     /// "Handed back to a person." while it waits for one.
     pub aside: Option<&'static str>,
     /// "2024-02-29 13:52 - Build loop - to build", newest first (local time).
@@ -238,6 +239,7 @@ impl IssueVm {
             state: if issue.stalled { strings::STALLED.en.into() } else { issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()) },
             freshness: freshness(&issue.fresh),
             phases: phase_strip(&columns, &issue.runs, now),
+            tasks: places.first().and_then(|p| super::tasks::phase_tasks(issue, &p.place)),
             aside: (columns.first() == Some(&Column::HandedBack)).then_some(HANDED_BACK),
             history: places.iter().map(|p| PastEvent { at: p.at, what: format!("{} - {}", owner(p.owner), p.place.phrase()) }).collect(),
             attempts: attempts

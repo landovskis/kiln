@@ -16,6 +16,15 @@ const APP_CSS: &str = "
 :root[data-brand='kiln'] .work-item .phases .phase { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-1); text-align: center; border: 0; border-radius: 0; border-top: 3px solid var(--line); background: transparent; padding: 0.55rem 0; font-size: clamp(.75rem,2vw,.9rem); }
 :root[data-brand='kiln'] .work-item .phases .past, :root[data-brand='kiln'] .work-item .phases .here { border-color: var(--accent); }
 :root[data-brand='kiln'] .work-item .phases .here { background: var(--surface-2); color: var(--accent); }
+.work-tasks { margin: 0 0 var(--space-4); }
+.task-heading { color: var(--muted); font-size: .75rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.work-tasks ol { display: flex; list-style: none; margin: var(--space-2) 0 0; padding: 0; }
+.work-tasks li { flex: 1; min-width: 0; position: relative; text-align: center; font-size: .8rem; line-height: 1.3; color: var(--muted); }
+.work-tasks li:not(:last-child)::after { content: ''; position: absolute; top: .72rem; left: calc(50% + 1rem); width: calc(100% - 2rem); height: 1px; background: var(--line); }
+.work-tasks li span { display: grid; place-items: center; width: 1.45rem; height: 1.45rem; margin: 0 auto .35rem; border-radius: 50%; border: 1px solid var(--line); font-size: .75rem; font-weight: 600; }
+.work-tasks li[aria-current] { color: var(--accent); font-weight: 650; }
+.work-tasks li.task-stalled { color: var(--danger); }
+.work-tasks li[aria-current] span { border-color: currentColor; background: color-mix(in srgb, currentColor 12%, transparent); }
 .work-active { color: var(--accent); }
 .work-section { margin: var(--space-4) 0 var(--space-2); justify-content: space-between; }
 .work-section h2 { margin: 0; }
@@ -35,6 +44,8 @@ const APP_CSS: &str = "
 .work-log[open] > summary::before { content: '▾'; }
 .work-log > summary span { margin-left: auto; font-weight: 400; }
 @media (max-width: 42rem) {
+  .work-tasks ol { display: grid; grid-template-columns: repeat(auto-fit,minmax(22%,1fr)); row-gap: var(--space-3); }
+  .work-tasks li:nth-child(4n)::after { display: none; }
   .work-item .phases .status-tag { font-size: .7rem; padding-inline: .2rem; }
 }
 ";

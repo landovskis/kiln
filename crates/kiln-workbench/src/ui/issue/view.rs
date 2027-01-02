@@ -71,6 +71,7 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
                 <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
             })}
             <PhaseStrip steps=vm.phases aside=vm.aside stalled=stalled_phase />
+            {vm.tasks.map(|tasks| view! { <TaskStrip tasks=tasks stalled=vm.stalled /> })}
             {vm.last_failure.map(|text| view! { <kiln_ui::Notice tone=failure_tone>{show(&text)}</kiln_ui::Notice> })}
             {vm.running.map(|task| view! { <p class="work-active">{show(&task)}</p> })}
             <FreshnessLine freshness=vm.freshness />
@@ -170,6 +171,32 @@ fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>, stalled: bool)
                 .collect_view()}
         </ol>
         {aside}
+    }
+}
+
+#[component]
+fn TaskStrip(tasks: super::tasks::Tasks, stalled: bool) -> impl IntoView {
+    let label = format!("{} tasks", tasks.phase);
+    let steps = tasks
+        .names
+        .iter()
+        .enumerate()
+        .map(|(index, &name)| {
+            let current = tasks.current == Some(name);
+            let marker = if current && stalled { "!".to_string() } else { (index + 1).to_string() };
+            view! {
+                <li aria-current=current.then_some("step") class:task-stalled=current && stalled>
+                    <span aria-hidden="true">{marker}</span>
+                    {name}
+                </li>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="work-tasks">
+            <div class="task-heading" id="task-heading">{label}</div>
+            <ol aria-labelledby="task-heading">{steps}</ol>
+        </div>
     }
 }
 
@@ -394,6 +421,10 @@ mod tests {
         assert_eq!(text.matches("Stalled").count(), 1);
         let phase = h.split_once("aria-current=\"step\"").unwrap().1.split_once("</li>").unwrap().0;
         assert!(phase.contains("Build") && phase.contains("Stalled"), "{phase}");
+        let tasks = h.split_once("Build tasks").unwrap().1.split_once("</ol>").unwrap().0;
+        let active = tasks.split_once("aria-current=\"step\"").unwrap().1.split_once("</li>").unwrap().0;
+        assert!(active.contains("Write failing tests") && tasks.contains("task-stalled"), "{tasks}");
+        assert!(tasks.contains("Green gate") && tasks.contains("Prepare PR"));
         assert!(!text.contains("Linear") && !text.contains("In Progress"));
         let why = "Kiln could not create the sandbox for the test writer.";
         assert!(text.find(why).unwrap() < text.find("Attempts").unwrap());
@@ -583,7 +614,7 @@ mod tests {
     #[test]
     fn the_strip_shows_completion_times_without_a_runs_list() {
         let h = render(&sample::issue());
-        let steps = tags(&h, "li");
+        let steps = tags(h.split_once("</ol>").unwrap().0, "li");
         let current: Vec<_> = steps.iter().filter(|t| attr(t, "aria-current") == Some("step")).collect();
         assert_eq!(current.len(), 1, "{h}");
         assert_eq!(attr(current[0], "class"), Some("chip phase here"));
