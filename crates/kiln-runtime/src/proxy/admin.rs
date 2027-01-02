@@ -147,6 +147,8 @@ fn route(target: &str) -> Option<Route<'_>> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateBody {
+    #[serde(default)]
+    registries: Vec<String>,
     state: State,
 }
 
@@ -201,8 +203,8 @@ pub(crate) fn serve_admin(mut stream: TcpStream, registry: &Registry, usage: &Us
         }
         (Route::Container(_), _) => not_allowed(stream, "PUT, DELETE"),
         (Route::State(name), "PUT") => {
-            let Some(StateBody { state }) = body::<StateBody>(&mut stream, &head, &buf) else { return };
-            if !registry.set_state(name, state) {
+            let Some(StateBody { state, registries }) = body::<StateBody>(&mut stream, &head, &buf) else { return };
+            if !registry.set_state(name, state, &registries) {
                 return refuse(stream, 404, "Not Found", "no such container is registered");
             }
             eprintln!("kiln-proxy: {name} is now in state {state:?}");
@@ -287,7 +289,7 @@ mod tests {
     }
 
     fn registration(container: &str, ip: &str, state: State) -> Registration {
-        Registration { container: container.into(), addresses: vec![ip.parse().unwrap()], caller: Caller::gate("WI-12", "red"), state }
+        Registration { registries: vec![], container: container.into(), addresses: vec![ip.parse().unwrap()], caller: Caller::gate("WI-12", "red"), state }
     }
 
     fn put(path: &str, auth: Option<&str>, body: &str) -> String {

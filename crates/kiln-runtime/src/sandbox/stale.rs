@@ -124,7 +124,7 @@ mod tests {
         fn register(&self, _: &Registration) -> Result<(), String> {
             unreachable!()
         }
-        fn set_state(&self, _: &str, _: State) -> Result<(), String> {
+        fn set_state(&self, _: &str, _: State, _: &[String]) -> Result<(), String> {
             unreachable!()
         }
         fn unregister(&self, _: &str) -> Result<(), String> {

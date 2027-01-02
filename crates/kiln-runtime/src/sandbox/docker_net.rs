@@ -138,7 +138,7 @@ fn neighbours_probe() -> Vec<String> {
 /// The proxy's admin API as the networks use it; `ProxyClient` in production, a fake in tests.
 pub(crate) trait ProxyAdmin {
     fn register(&self, registration: &Registration) -> Result<(), String>;
-    fn set_state(&self, container: &str, state: State) -> Result<(), String>;
+    fn set_state(&self, container: &str, state: State, registries: &[String]) -> Result<(), String>;
     fn unregister(&self, container: &str) -> Result<(), String>;
     fn list(&self) -> Result<Vec<Registration>, String>;
     fn work_item_tokens(&self, id: &str) -> Result<u64, String>;
@@ -148,8 +148,8 @@ impl<P: ProxyAdmin + ?Sized> ProxyAdmin for &P {
     fn register(&self, registration: &Registration) -> Result<(), String> {
         (**self).register(registration)
     }
-    fn set_state(&self, container: &str, state: State) -> Result<(), String> {
-        (**self).set_state(container, state)
+    fn set_state(&self, container: &str, state: State, registries: &[String]) -> Result<(), String> {
+        (**self).set_state(container, state, registries)
     }
     fn unregister(&self, container: &str) -> Result<(), String> {
         (**self).unregister(container)
@@ -166,8 +166,8 @@ impl ProxyAdmin for ProxyClient {
     fn register(&self, registration: &Registration) -> Result<(), String> {
         ProxyClient::register(self, registration)
     }
-    fn set_state(&self, container: &str, state: State) -> Result<(), String> {
-        ProxyClient::set_state(self, container, state)
+    fn set_state(&self, container: &str, state: State, registries: &[String]) -> Result<(), String> {
+        ProxyClient::set_state(self, container, state, registries)
     }
     fn unregister(&self, container: &str) -> Result<(), String> {
         ProxyClient::unregister(self, container)
@@ -497,7 +497,8 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
     /// Registers the container's current address on its network, in state `None`.
     fn register_address(&self, name: &str, container: &Container) -> Result<(), SandboxError> {
         let ip = container.address.ok_or_else(|| SandboxError::Failed(format!("{name} has no address on {}", container.network)))?;
-        let registration = Registration { container: name.to_string(), addresses: vec![ip], caller: container.caller.clone(), state: State::None };
+        let registration =
+            Registration { registries: vec![], container: name.to_string(), addresses: vec![ip], caller: container.caller.clone(), state: State::None };
         self.proxy.register(&registration).map_err(SandboxError::Failed)
     }
 
@@ -510,7 +511,7 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
             Network::ProviderAndCrates => State::ProviderAndCrates,
         };
         if state == State::None {
-            self.proxy.set_state(name, State::None).map_err(SandboxError::Failed)?;
+            self.proxy.set_state(name, State::None, &[]).map_err(SandboxError::Failed)?;
             if !container.needs_db && container.address.is_some() {
                 self.leave(&container.network, name)?;
             }
@@ -522,13 +523,17 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
             let rejoined = self.container(name)?;
             self.register_address(name, &rejoined)?;
         }
-        self.proxy.set_state(name, state).map_err(SandboxError::Failed)
+        let hosts = match network {
+            Network::Registries(hosts) => hosts.as_slice(),
+            _ => &[],
+        };
+        self.proxy.set_state(name, state, hosts).map_err(SandboxError::Failed)
     }
 
     /// After a failed change or proof: state `None` and, without a database, off the network. What could not be undone.
     fn roll_back(&self, name: &str, container: &Container) -> Vec<String> {
         let mut left = Vec::new();
-        if let Err(e) = self.proxy.set_state(name, State::None) {
+        if let Err(e) = self.proxy.set_state(name, State::None, &[]) {
             left.push(format!("it could not be put back in state None: {e}"));
         }
         if !container.needs_db
@@ -1193,7 +1198,7 @@ mod tests {
             w.registered.insert(r.container.clone(), r.clone());
             Ok(())
         }
-        fn set_state(&self, container: &str, state: State) -> Result<(), String> {
+        fn set_state(&self, container: &str, state: State, registries: &[String]) -> Result<(), String> {
             let mut w = self.0.borrow_mut();
             w.log.push(format!("proxy state {container} {state:?}"));
             if w.refuse_state {
@@ -1205,6 +1210,7 @@ mod tests {
                 Some(r) => {
                     if !ignore {
                         r.state = state;
+                        r.registries = registries.to_vec();
                     }
                     Ok(())
                 }

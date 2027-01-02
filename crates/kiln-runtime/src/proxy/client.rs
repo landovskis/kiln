@@ -43,13 +43,15 @@ impl ProxyClient {
         self.put("register", &path, registration)
     }
 
-    pub fn set_state(&self, container: &str, state: State) -> Result<(), String> {
+    pub fn set_state(&self, container: &str, state: State, registries: &[String]) -> Result<(), String> {
         #[derive(Serialize)]
-        struct Body {
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            registries: &'a [String],
             state: State,
         }
         let path = format!("{}/state", self.container_path(container)?);
-        self.put("set the network state", &path, &Body { state })
+        self.put("set the network state", &path, &Body { state, registries })
     }
 
     pub fn unregister(&self, container: &str) -> Result<(), String> {
@@ -130,6 +132,7 @@ mod tests {
 
     fn registration(container: &str, ip: &str) -> Registration {
         Registration {
+            registries: vec![],
             container: container.into(),
             addresses: vec![ip.parse().unwrap()],
             caller: Caller::station(Some("WI-12"), "implement"),
@@ -151,9 +154,11 @@ mod tests {
         client.register(&b).unwrap();
         assert_eq!(client.list().unwrap(), vec![b.clone(), a.clone()]);
 
-        client.set_state("kiln-station-a", State::Provider).unwrap();
+        client.set_state("kiln-station-a", State::Registries, &["registry.example.test".into()]).unwrap();
+        assert_eq!(shared.registry.by_address("172.20.0.5".parse().unwrap()).unwrap().registries, ["registry.example.test"]);
+        client.set_state("kiln-station-a", State::Provider, &[]).unwrap();
         assert_eq!(shared.registry.by_address("172.20.0.5".parse().unwrap()).unwrap().state, State::Provider);
-        let err = client.set_state("kiln-nobody", State::None).unwrap_err();
+        let err = client.set_state("kiln-nobody", State::None, &[]).unwrap_err();
         assert!(err.contains("404") && err.contains("no such container"), "{err}");
 
         client.unregister("kiln-gate-b").unwrap();

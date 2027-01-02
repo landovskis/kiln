@@ -121,7 +121,7 @@ mod tests {
     use super::*;
 
     fn reg(caller: Caller) -> Registration {
-        Registration { container: "kiln-gate-x".into(), addresses: vec!["172.20.0.5".parse().unwrap()], caller, state: State::Provider }
+        Registration { registries: vec![], container: "kiln-gate-x".into(), addresses: vec!["172.20.0.5".parse().unwrap()], caller, state: State::Provider }
     }
 
     fn counts(r: u64, t: u64) -> Counts {

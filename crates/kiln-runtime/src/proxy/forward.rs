@@ -447,7 +447,7 @@ mod tests {
 
     fn registry_of(caller: Caller, state: State) -> Registry {
         let registry = Registry::new();
-        registry.put(Registration { container: CONTAINER.into(), addresses: vec!["127.0.0.1".parse().unwrap()], caller, state });
+        registry.put(Registration { registries: vec![], container: CONTAINER.into(), addresses: vec!["127.0.0.1".parse().unwrap()], caller, state });
         registry
     }
 
