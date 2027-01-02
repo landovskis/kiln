@@ -104,6 +104,9 @@ fn schedule(db_path: &Path, loops: &[UnitLoop], cfg: &DaemonConfig, clock: &dyn 
         let result = if started { tick(s, loops, cfg, now, prev, window) } else { sweep(s, loops, now.0, window, Reason::Start).map(|()| true) };
         match result {
             Ok(swept) => {
+                if swept {
+                    notify.notify();
+                }
                 if heartbeat.is_none_or(|last| now.0.abs_diff(last) >= 15) {
                     match s.set_daemon_meta("heartbeat_at", &now.0.to_string()) {
                         Ok(()) => heartbeat = Some(now.0),
@@ -112,9 +115,6 @@ fn schedule(db_path: &Path, loops: &[UnitLoop], cfg: &DaemonConfig, clock: &dyn 
                 }
                 started = true;
                 prev = now; // a failed tick leaves it, so the next one still sees the sleep
-                if swept {
-                    notify.notify();
-                }
                 pause(stop, TICK);
             }
             Err(e) => {
@@ -320,7 +320,7 @@ mod tests {
         let r = Running::start(&path, &[LoopKind::Merge, LoopKind::Intake], clock);
         wait_until("the start-up sweep", || s.last_sweep(LoopKind::Intake, UNIT).unwrap().is_some() && s.last_sweep(LoopKind::Merge, UNIT).unwrap().is_some());
         assert_eq!(s.last_sweep(LoopKind::Merge, UNIT).unwrap(), Some(5000));
-        assert!(r.notify.epoch() >= 1, "the workers were told");
+        wait_until("the workers were told", || r.notify.epoch() >= 1);
         r.stop();
         let (_, wake) = s.take_due(LoopKind::Intake, UNIT, 5000).unwrap().unwrap();
         assert_eq!(wake.reason, Reason::Start);
