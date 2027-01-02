@@ -24,7 +24,7 @@ You run the app yourself, built from the head. If any step here fails, the verdi
 3. **Build the head**: `just build` in `<wt>`, always, even when `web/pkg` is there: an older build is invisible to git. What building writes is gitignored.
 4. **The server**, on your port, in the background, its output in a file of the scratch folder. First, nothing listens there (`lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing); a server you did not start is another build, so that is `cannot-judge`, and you do not stop it.
    - Ordinarily: `E2E_PORT=<port> just serve`, in `<wt>`.
-   - For a feature of the account, sync or sharing: the test-provider server. `just db` (it starts the database, if it is not running, and prints its `DATABASE_URL`); `just server` in `<wt>`; then start `target/e2e/cityloom_api` from `<wt>` with the variables of `webServer.env` in `tests/e2e/playwright.config.ts`, with `WEB_ROOT=web`, your port in `E2E_PORT` and `BASE_URL`, the archive's two variables left out, and that `DATABASE_URL`.
+   - For a feature of the account, sync or sharing: the test-provider server. `just db` (it starts the database, if it is not running, and prints its `DATABASE_URL`); `bazel build --config=erase //crates/server/cityloom_api:cityloom_api` in `<wt>`; then start `bazel-bin/crates/server/cityloom_api/cityloom_api` from `<wt>` with the variables of `webServer.env` in `tests/e2e/playwright.config.ts`, with `WEB_ROOT=web`, your port in `E2E_PORT` and `BASE_URL`, the archive's two variables left out, and that `DATABASE_URL`.
 
    Wait until `http://127.0.0.1:<port>/map.html` answers and check that the process you started is the one running and listening.
 

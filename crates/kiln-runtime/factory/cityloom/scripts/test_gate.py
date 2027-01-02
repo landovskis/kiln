@@ -321,6 +321,9 @@ class FakeBazel:
                 return answer
         if cmd[-1].startswith("//tests/e2e:"):
             report = next(a.split("=", 2)[2] for a in cmd if a.startswith("--test_env=PLAYWRIGHT_JSON_OUTPUT_FILE="))
+            if cmd[-1] == "//tests/e2e:e2e" and (repo / "archive.json").exists():
+                Path(report).write_text((repo / "archive.json").read_text(encoding="utf-8"), encoding="utf-8")
+                return 3, "archive failure"
             if cmd[-1] != "//tests/e2e:ui":
                 Path(report).write_text('{"suites":[]}', encoding="utf-8")
                 return 0, ""
@@ -724,6 +727,22 @@ def browser_green(
     red = commit_tests(repo, NEW_FAILING, {spec: "x\n", "playwright.json": json.dumps(at_red)})
     commit_tests(repo, NEW_PASSING, {"crates/x/src/lib.rs": "// done\n", "playwright.json": json.dumps({"list": listed, **head})})
     return gate.Gate(repo.root, runner=bazel).green(base, red)
+
+
+def test_archive_also_keeps_both_reports_and_the_later_failure(repo: Repo, bazel: FakeBazel) -> None:
+    commit_tests(
+        repo,
+        OLD,
+        {
+            "tests/e2e/tiers.json": '{"ui":["a"],"integration":[],"e2e":[],"archive_also":["a"]}',
+            "playwright.json": json.dumps({"run": PASSED}),
+            "archive.json": json.dumps(pw(("archive", "unexpected"))),
+        },
+    )
+    status, report = gate.Gate(repo.root, runner=bazel)._playwright_run(["tests/a.spec.ts"], listing=False)
+    assert [cmd[-1] for cmd in bazel.of("test")] == ["//tests/e2e:ui", "//tests/e2e:e2e"]
+    assert status == 3
+    assert list(gate.playwright_results(report).values()) == ["expected", "unexpected"]
 
 
 def test_green_prints_the_new_browser_test_that_passed(repo: Repo, bazel: FakeBazel) -> None:

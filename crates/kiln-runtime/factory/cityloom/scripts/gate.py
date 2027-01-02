@@ -819,6 +819,8 @@ class Gate:
             if not tier:
                 raise Refused(f"{file} is not in a browser tier")
             selected.setdefault(tier, []).append(file)
+            if tier != "e2e" and spec in tiers.get("archive_also", []):
+                selected.setdefault("e2e", []).append(file)
         if not selected:
             selected = {name: [] for name in ("ui", "integration", "e2e")}
         report = {"suites": [], "errors": []}
