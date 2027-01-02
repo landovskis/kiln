@@ -62,6 +62,7 @@ pub fn IssueView(page: IssuePage) -> AnyView {
 
 #[component]
 fn IssueBody(vm: IssueVm) -> impl IntoView {
+    let stalled_phase = vm.stalled && vm.phases.iter().any(|phase| phase.step == crate::ui::issue::vm::Step::Here);
     let status_tone = if vm.stalled { kiln_ui::StatusTone::Stopped } else { kiln_ui::StatusTone::Neutral };
     let failure_tone = if vm.stalled { kiln_ui::NoticeTone::Error } else { kiln_ui::NoticeTone::Warning };
     // With no title the key is the heading and is not said again.
@@ -77,12 +78,12 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
             <div class="work-meta">
                 <a class="issue-link title" href=vm.project_href>{show(&vm.project)}</a>
                 {key_line}
-                {(!vm.state.eq_ignore_ascii_case("In Progress")).then(|| view! {
+                {(!stalled_phase && !vm.state.eq_ignore_ascii_case("In Progress")).then(|| view! {
                     <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
                 })}
             </div>
             <h1 id="issue-title" class="title">{show(&heading)}</h1>
-            <PhaseStrip steps=vm.phases aside=vm.aside />
+            <PhaseStrip steps=vm.phases aside=vm.aside stalled=stalled_phase />
             {vm.last_failure.map(|text| view! { <kiln_ui::Notice tone=failure_tone>{show(&text)}</kiln_ui::Notice> })}
             {vm.running.map(|task| view! { <p class="work-active">{show(&task)}</p> })}
             <dl class="work-facts">
@@ -167,7 +168,7 @@ fn PlaceHistory(items: Vec<PastEvent>) -> impl IntoView {
 
 /// The phases in order; the one the issue is in is `aria-current` and strong, so it is told apart without colour.
 #[component]
-fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>) -> impl IntoView {
+fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>, stalled: bool) -> impl IntoView {
     let aside = aside.map(|text| view! { <p class="note">{text}</p> });
     view! {
         <ol class="row phases" aria-label="Phases">
@@ -182,6 +183,9 @@ fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>) -> impl IntoVi
                     view! {
                         <li class=step.step.class() aria-current=here>
                             {name}
+                            {(stalled && here.is_some()).then(|| view! {
+                                <StatusTag tone=kiln_ui::StatusTone::Stopped>{strings::STALLED.en}</StatusTag>
+                            })}
                         </li>
                     }
                 })
@@ -427,7 +431,9 @@ mod tests {
         let h = render(&i);
         assert!(h.contains("status-tag--stopped") && h.contains("notice--error"));
         let text = said(&h);
-        assert!(text.contains("Stalled"));
+        assert_eq!(text.matches("Stalled").count(), 1);
+        let phase = h.split_once("aria-current=\"step\"").unwrap().1.split_once("</li>").unwrap().0;
+        assert!(phase.contains("Build") && phase.contains("Stalled"), "{phase}");
         assert!(!text.contains("Linear") && !text.contains("In Progress"));
         let why = "Kiln could not create the sandbox for the test writer.";
         assert!(text.find(why).unwrap() < text.find("Runs").unwrap());
@@ -440,7 +446,7 @@ mod tests {
         i.stalled_attempt = None;
         i.attempts.last_mut().unwrap().outcome = kiln_api::AttemptOutcome::Succeeded;
         let text = said(&render(&i));
-        assert!(!text.contains("Last attempt failed"));
+        assert!(!text.contains("Last attempt failed") && !text.contains("Stalled"));
         assert!(!text.contains("In Progress"));
     }
 
