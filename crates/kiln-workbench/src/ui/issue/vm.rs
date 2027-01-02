@@ -12,7 +12,7 @@ use crate::ui::shared::feed::{Feed, UNREACHABLE};
 use crate::ui::shared::router::{Route, encode};
 use crate::ui::shared::runs::{PHASES, RunLineVm, column_heading, owner};
 use crate::ui::shared::strings;
-use crate::ui::shared::time::utc_text;
+use crate::ui::shared::time::date_hhmm;
 
 pub const NO_SUCH_ISSUE: &str = "No issue is called that.";
 pub const HIDDEN_UNAVAILABLE: &str = "Hidden-test details are not available for this issue.";
@@ -65,7 +65,7 @@ pub struct IssueVm {
     pub aside: Option<&'static str>,
     /// Its loop runs, newest first.
     pub runs: Vec<RunLineVm>,
-    /// "2024-02-29 13:52 UTC - Build loop - to build", newest first (UTC).
+    /// "2024-02-29 13:52 - Build loop - to build", newest first (local time).
     pub history: Vec<PastEvent>,
     pub attempts: Vec<AttemptRow>,
     pub deploy: Vec<PastEvent>,
@@ -125,14 +125,14 @@ pub struct PastEvent {
 }
 
 impl PastEvent {
-    /// "2024-02-29 13:48 UTC".
+    /// "2024-02-29 13:48".
     pub fn at_text(&self) -> String {
-        utc_text(self.at)
+        date_hhmm(self.at)
     }
 
-    /// The same for machines: "2024-02-29T13:48Z".
+    /// The same for machines: "2024-02-29T13:48:00Z".
     pub fn at_machine(&self) -> String {
-        utc_text(self.at).replace(" UTC", "Z").replace(' ', "T")
+        crate::ui::shared::time::machine_time(self.at)
     }
 }
 
@@ -208,7 +208,7 @@ impl IssueVm {
             stalled: issue.stalled,
             last_failure: issue.stalled_attempt.and_then(|index| issue.attempts.get(index)).map(|a| {
                 let reason = crate::ui::shared::runs::failure_reason(&a.station, &a.detail);
-                strings::LAST_FAILURE.fill_all(&[("time", &utc_text(a.ended_at)), ("station", crate::display_name(&a.station)), ("reason", &reason)])
+                strings::LAST_FAILURE.fill_all(&[("time", &date_hhmm(a.ended_at)), ("station", crate::display_name(&a.station)), ("reason", &reason)])
             }),
             title: issue.title.clone(),
             state: if issue.stalled { strings::STALLED.en.into() } else { issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()) },
@@ -220,7 +220,7 @@ impl IssueVm {
             attempts: attempts
                 .into_iter()
                 .map(|a| AttemptRow {
-                    time: utc_text(a.ended_at),
+                    time: date_hhmm(a.ended_at),
                     station: crate::display_name(&a.station).into(),
                     provider: a.provider.clone(),
                     model: a.model.clone().unwrap_or_else(|| NOT_RECORDED.to_string()),
@@ -455,19 +455,15 @@ mod tests {
 
     #[test]
     fn a_past_event_gives_its_time_to_machines_too() {
-        assert_eq!(PastEvent { at: 1_709_214_480, what: String::new() }.at_machine(), "2024-02-29T13:48Z");
+        assert_eq!(PastEvent { at: 1_709_214_480, what: String::new() }.at_machine(), "2024-02-29T13:48:00Z");
     }
 
     #[test]
-    fn the_place_history_is_newest_first_with_utc_time_owner_and_place() {
+    fn the_place_history_is_newest_first_with_local_time_owner_and_place() {
         let vm = ready(&sample::issue());
         assert_eq!(
             said(&vm.history),
-            [
-                "2024-02-29 13:40 UTC - Build loop - to build",
-                "2024-02-29 13:06 UTC - Intake loop - triaged, to plan",
-                "2024-02-29 12:33 UTC - Intake loop - to triage"
-            ]
+            ["2024-02-29 13:40 - Build loop - to build", "2024-02-29 13:06 - Intake loop - triaged, to plan", "2024-02-29 12:33 - Intake loop - to triage"]
         );
     }
 
@@ -505,7 +501,7 @@ mod tests {
         let vm = ready(&sample::issue());
         let outcomes: Vec<_> = vm.attempts.iter().map(|a| a.outcome).collect();
         assert_eq!(outcomes, ["Succeeded", "Limit reached", "Login error", "Failed", "No result"]);
-        assert_eq!(vm.attempts[0].time, "2024-02-29 13:41 UTC");
+        assert_eq!(vm.attempts[0].time, "2024-02-29 13:41");
         assert_eq!(vm.attempts[1].model, "not recorded");
         assert_eq!(vm.attempts[0].model, "sonnet");
         assert!(vm.attempts[..4].iter().all(|a| a.note.is_none()));
@@ -516,10 +512,10 @@ mod tests {
     #[test]
     fn deploy_actions_say_time_action_and_detail() {
         let vm = ready(&sample::issue());
-        assert_eq!(said(&vm.deploy), ["2024-02-29 13:48 UTC - watch - deploy to staging"]);
+        assert_eq!(said(&vm.deploy), ["2024-02-29 13:48 - watch - deploy to staging"]);
         let mut i = sample::issue();
         i.deploy_actions[0].detail.clear();
-        assert_eq!(said(&ready(&i).deploy), ["2024-02-29 13:48 UTC - watch"]);
+        assert_eq!(said(&ready(&i).deploy), ["2024-02-29 13:48 - watch"]);
     }
 
     #[test]

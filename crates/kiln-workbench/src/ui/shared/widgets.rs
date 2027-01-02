@@ -67,9 +67,9 @@ mod tests {
     #[test]
     fn the_freshness_line_shows_the_text_and_only_a_stale_warning() {
         let line =
-            |warning| html(move || view! { <FreshnessLine freshness=Freshness { text: "Last recorded 2024-02-29 13:52 UTC".into(), warning } /> }.into_any());
+            |warning| html(move || view! { <FreshnessLine freshness=Freshness { text: "Last recorded 2024-02-29 13:52".into(), warning } /> }.into_any());
         let fresh = line(None);
-        assert_eq!(said(&fresh), "Last recorded 2024-02-29 13:52 UTC");
+        assert_eq!(said(&fresh), "Last recorded 2024-02-29 13:52");
         assert!(!fresh.contains("notice"), "{fresh}");
         let stale = line(Some(STALE_WARNING));
         assert!(said(&stale).contains(STALE_WARNING));
@@ -79,15 +79,14 @@ mod tests {
     #[test]
     fn a_run_line_links_to_its_run_and_escapes_its_text() {
         use crate::ui::shared::runs::EndTone;
-        let run =
-            RunLineVm { text: "Deploy run: failed at <b>x</b>".into(), at: "2024-02-29 13:52 UTC".into(), tone: EndTone::Stopped, href: "#/run/3".into() };
+        let run = RunLineVm { text: "Deploy run: failed at <b>x</b>".into(), at: "2024-02-29 13:52".into(), tone: EndTone::Stopped, href: "#/run/3".into() };
         let h = html(move || view! { <RunLine run=run /> }.into_any());
         let a = tags(&h, "a");
         assert_eq!(a.len(), 1);
         assert_eq!(attr(a[0], "href"), Some("#/run/3"));
         assert_eq!(attr(a[0], "class"), Some("status-tag status-tag--stopped run-link"));
         assert!(h.contains("&lt;b&gt;x&lt;/b&gt;"), "{h}");
-        assert!(said(&h).contains("2024-02-29 13:52 UTC"));
+        assert!(said(&h).contains("2024-02-29 13:52"));
     }
 
     #[test]

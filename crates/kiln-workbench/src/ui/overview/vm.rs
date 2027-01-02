@@ -7,7 +7,7 @@ use crate::ui::shared::feed::Feed;
 use crate::ui::shared::router::Route;
 use crate::ui::shared::rows::{RowVm, row_vm};
 use crate::ui::shared::strings;
-use crate::ui::shared::time::{duration, utc_text};
+use crate::ui::shared::time::{date_hhmm, duration};
 
 /// Shown on rows that wait for an approval. Plain text: nothing here approves anything.
 pub const APPROVE_ON_GITHUB: &str = "Approve on GitHub";
@@ -45,7 +45,7 @@ pub struct CompletedItem {
     pub title: String,
     pub href: String,
     pub project: String,
-    /// "completed 2024-02-29 13:40 UTC".
+    /// "completed 2024-02-29 13:40".
     pub when: String,
 }
 
@@ -137,7 +137,7 @@ pub struct FailureItem {
 
 fn progress_vm(p: &kiln_api::Progress) -> ProgressVm {
     let daemon = match (p.stopped_at, p.heartbeat_age_s) {
-        (Some(at), _) => strings::DAEMON_STOPPED.fill("time", &utc_text(at)),
+        (Some(at), _) => strings::DAEMON_STOPPED.fill("time", &date_hhmm(at)),
         (_, None) => strings::DAEMON_UNKNOWN.en.into(),
         (_, Some(age)) if age < 60 => strings::DAEMON_OK.en.into(),
         (_, Some(age)) => strings::DAEMON_LATE.fill("age", &duration(age)),
@@ -149,10 +149,10 @@ fn progress_vm(p: &kiln_api::Progress) -> ProgressVm {
             n => strings::STALLED_MANY.fill("count", &n.to_string()),
         },
         daemon,
-        sweep: p.last_sweep.map(|at| strings::LAST_SWEEP.fill("time", &utc_text(at))),
+        sweep: p.last_sweep.map(|at| strings::LAST_SWEEP.fill("time", &date_hhmm(at))),
         implementation: p.implementation.as_ref().map(|pass| {
             let mut line = strings::LAST_IMPLEMENTATION.fill_all(&[
-                ("time", &utc_text(pass.ended_at)),
+                ("time", &date_hhmm(pass.ended_at)),
                 ("advanced", &pass.advanced.to_string()),
                 ("back", &pass.handed_back.to_string()),
             ]);
@@ -168,13 +168,17 @@ fn progress_vm(p: &kiln_api::Progress) -> ProgressVm {
             .map(|row| {
                 let milestone = match &row.last_success {
                     Some((station, at)) => {
-                        format!("{} · {}", row.phase, strings::STATION_SUCCESS.fill_all(&[("time", &utc_text(*at)), ("station", crate::display_name(station))]))
+                        format!(
+                            "{} · {}",
+                            row.phase,
+                            strings::STATION_SUCCESS.fill_all(&[("time", &date_hhmm(*at)), ("station", crate::display_name(station))])
+                        )
                     }
                     None => row.phase.clone(),
                 };
                 let failure = strings::plural(row.failures, strings::FAILED_ONCE, strings::FAILED_MANY).fill_all(&[
                     ("count", &row.failures.to_string()),
-                    ("time", &utc_text(row.ended_at)),
+                    ("time", &date_hhmm(row.ended_at)),
                     ("station", crate::display_name(&row.station)),
                 ]);
                 let reason = crate::ui::shared::runs::failure_reason(&row.station, &row.detail);
@@ -225,7 +229,7 @@ impl OverviewVm {
                     title: row.title.clone().unwrap_or_else(|| row.key.clone()),
                     href: Route::Issue(row.key.clone()).href(),
                     project: row.project.clone(),
-                    when: strings::COMPLETED_AT.fill("time", &utc_text(row.at)),
+                    when: strings::COMPLETED_AT.fill("time", &date_hhmm(row.at)),
                 })
                 .collect(),
             check: overview.check.iter().map(row_vm).collect(),
@@ -267,7 +271,7 @@ mod tests {
     #[test]
     fn overview_vm_shows_freshness_and_waiting() {
         let vm = OverviewVm::from_api(&sample::overview());
-        assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
+        assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52");
         assert_eq!(vm.freshness.warning, None);
         assert_eq!(vm.waiting.len(), 3);
         let first = &vm.waiting[0];
@@ -294,8 +298,8 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("CLM-890", "Done thing", "#/issue/CLM-890", "cityloom", "completed 2024-02-29 13:40 UTC"),
-                ("TOOLS-2", "TOOLS-2", "#/issue/TOOLS-2", "tools", "completed 2024-02-29 12:33 UTC"),
+                ("CLM-890", "Done thing", "#/issue/CLM-890", "cityloom", "completed 2024-02-29 13:40"),
+                ("TOOLS-2", "TOOLS-2", "#/issue/TOOLS-2", "tools", "completed 2024-02-29 12:33"),
             ]
         );
     }
@@ -405,7 +409,7 @@ mod tests {
         feed.apply(block_on(api.get_json("/api/overview")), clock.now_secs() + 5);
         let after = page(&feed);
         assert_eq!(after.overview, before.overview);
-        assert_eq!(after.notice.as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:53 UTC."));
+        assert_eq!(after.notice.as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:53."));
         assert_eq!(*api.asked.borrow(), ["/api/overview", "/api/overview"]);
     }
 

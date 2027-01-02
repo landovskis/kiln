@@ -70,7 +70,7 @@ fn RunBody(vm: RunVm) -> impl IntoView {
         </p>
         <FreshnessLine freshness=vm.freshness />
         <h2>"Tasks"</h2>
-        <p class="muted">"Times are UTC. Each gate is checked before the task's first run and after each run."</p>
+        <p class="muted">"Times are local. Each gate is checked before the task's first run and after each run."</p>
         {tasks}
     }
 }
@@ -112,7 +112,7 @@ mod tests {
             "Deploy run #41",
             "CLM-906",
             "cityloom",
-            "2024-02-29 13:50 UTC",
+            "2024-02-29 13:50",
             "blocked at wait for the deploy: deployed still running (CI pending)",
             "move to deploying",
             "Run 1: ran: moved",

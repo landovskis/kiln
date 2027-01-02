@@ -63,8 +63,21 @@ pub fn page(feed: &Feed<Health>) -> HealthPage {
     HealthPage { notice: feed.notice(), data: feed.data().map(|h| HealthVm::from_api(h).aged(feed.aged())) }
 }
 
-fn utc(at: i64) -> String {
-    format!("{} UTC", date_hhmm(at))
+/// Queue and sweep messages from the health API embed timestamps in prose.
+fn local_note(note: &str) -> String {
+    let mut result = String::with_capacity(note.len());
+    let mut start = 0;
+    for (end, _) in note.match_indices(" UTC") {
+        let Some(pos) = end.checked_sub(16).filter(|&pos| pos >= start) else { continue };
+        let Some(stamp) = note.get(pos..end) else { continue };
+        if let Ok(time) = chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M") {
+            result.push_str(&note[start..pos]);
+            result.push_str(&date_hhmm(time.and_utc().timestamp()));
+            start = end + 4;
+        }
+    }
+    result.push_str(&note[start..]);
+    result
 }
 
 /// The reason the line gave for a section it has no source for: `Some` only when an entry names it.
@@ -104,7 +117,7 @@ impl HealthVm {
             .map(|r| ItemVm {
                 title: r.repo.clone(),
                 chip: r.stale.then(|| "Stale".to_string()),
-                lines: vec![r.recorded_at.map_or_else(|| NEVER_RECORDED.to_string(), |at| format!("Last recorded {}", utc(at)))],
+                lines: vec![r.recorded_at.map_or_else(|| NEVER_RECORDED.to_string(), |at| format!("Last recorded {}", date_hhmm(at)))],
             })
             .collect();
         let providers = health
@@ -114,7 +127,7 @@ impl HealthVm {
                 title: p.name.clone(),
                 chip: Some(p.state.clone()),
                 // A reset time only when the line recorded one.
-                lines: p.until.map(|at| format!("Resets at {}", utc(at))).into_iter().chain((!p.note.is_empty()).then(|| p.note.clone())).collect(),
+                lines: p.until.map(|at| format!("Resets at {}", date_hhmm(at))).into_iter().chain((!p.note.is_empty()).then(|| p.note.clone())).collect(),
             })
             .collect();
         let queue = health
@@ -123,7 +136,7 @@ impl HealthVm {
             .map(|q| ItemVm {
                 title: q.key.clone(),
                 chip: None,
-                lines: [q.project.clone(), format!("Next step: {}", q.next_step)].into_iter().chain((!q.why.is_empty()).then(|| q.why.clone())).collect(),
+                lines: [q.project.clone(), format!("Next step: {}", q.next_step)].into_iter().chain((!q.why.is_empty()).then(|| local_note(&q.why))).collect(),
             })
             .collect();
         let webhooks = health
@@ -132,22 +145,22 @@ impl HealthVm {
             .map(|w| ItemVm {
                 title: w.source.clone(),
                 chip: Some(w.state.clone()),
-                lines: vec![w.last_delivery.map_or_else(|| "No delivery recorded".to_string(), |at| format!("Last delivery {}", utc(at)))],
+                lines: vec![w.last_delivery.map_or_else(|| "No delivery recorded".to_string(), |at| format!("Last delivery {}", date_hhmm(at)))],
             })
             .collect();
         let sweep = health
             .sweep
             .iter()
             .map(|s| ItemVm {
-                title: s.last_at.map_or_else(|| "No sweep time recorded".to_string(), |at| format!("Last sweep {}", utc(at))),
+                title: s.last_at.map_or_else(|| "No sweep time recorded".to_string(), |at| format!("Last sweep {}", date_hhmm(at))),
                 chip: None,
-                lines: (!s.note.is_empty()).then(|| s.note.clone()).into_iter().collect(),
+                lines: (!s.note.is_empty()).then(|| local_note(&s.note)).into_iter().collect(),
             })
             .collect();
         let passes: Vec<ItemVm> = health
             .passes
             .iter()
-            .map(|p| ItemVm { title: crate::display_name(&p.loop_name).into(), chip: None, lines: vec![utc(p.ended_at), p.summary.clone()] })
+            .map(|p| ItemVm { title: crate::display_name(&p.loop_name).into(), chip: None, lines: vec![date_hhmm(p.ended_at), p.summary.clone()] })
             .collect();
         let runs = health
             .judging
@@ -155,7 +168,7 @@ impl HealthVm {
             .map(|r| ItemVm {
                 title: r.key.clone(),
                 chip: None,
-                lines: vec![utc(r.at), r.project.clone(), r.reason.clone(), format!("try {} of {}", r.attempt, r.of)],
+                lines: vec![date_hhmm(r.at), r.project.clone(), r.reason.clone(), format!("try {} of {}", r.attempt, r.of)],
             })
             .collect();
         HealthVm {
@@ -183,6 +196,12 @@ mod tests {
 
     fn panel<'a>(vm: &'a HealthVm, heading: &str) -> &'a PanelVm {
         vm.panels.iter().find(|p| p.heading == heading).unwrap_or_else(|| panic!("{heading}"))
+    }
+
+    #[test]
+    fn health_notes_convert_each_timestamp_and_leave_other_text_alone() {
+        assert_eq!(local_note("due 2024-01-01 00:05 UTC, ended 2024-07-01 08:10 UTC."), "due 2024-01-01 00:05, ended 2024-07-01 08:10.");
+        assert_eq!(local_note("é UTC / no time in UTC"), "é UTC / no time in UTC");
     }
 
     #[test]
@@ -222,7 +241,7 @@ mod tests {
         let vm = HealthVm::from_api(&sample::recorded());
         let PanelBody::Items(items) = &panel(&vm, "Providers").body else { panic!() };
         assert_eq!((items[0].title.as_str(), items[0].chip.as_deref()), ("claude", Some("limited")));
-        assert_eq!(items[0].lines, ["Resets at 2024-02-29 14:52 UTC", "usage limit"]);
+        assert_eq!(items[0].lines, ["Resets at 2024-02-29 14:52", "usage limit"]);
         assert_eq!((items[1].title.as_str(), items[1].chip.as_deref()), ("codex", Some("available")));
         assert!(items[1].lines.is_empty(), "no reset time is invented: {:?}", items[1].lines);
     }
@@ -237,12 +256,12 @@ mod tests {
         assert_eq!(items("Queue")[0].title, "CLM-904");
         assert_eq!(items("Queue")[0].lines, ["cityloom", "Next step: review", "waiting for a slot"]);
         assert_eq!(items("Webhooks")[0].chip.as_deref(), Some("healthy"));
-        assert_eq!(items("Webhooks")[0].lines, ["Last delivery 2024-02-29 13:40 UTC"]);
-        assert_eq!(items("Sweep")[0].title, "Last sweep 2024-02-29 13:23 UTC");
+        assert_eq!(items("Webhooks")[0].lines, ["Last delivery 2024-02-29 13:40"]);
+        assert_eq!(items("Sweep")[0].title, "Last sweep 2024-02-29 13:23");
         assert_eq!(items("Sweep")[0].lines, ["3 stale items"]);
         let passes = items("Intake, plan and integrate passes");
         assert_eq!(passes[0].title, "integrate");
-        assert_eq!(passes[0].lines, ["2024-02-29 13:52 UTC", "Integrate pass: 0 integrated, 0 handed back, 0 errors."]);
+        assert_eq!(passes[0].lines, ["2024-02-29 13:52", "Integrate pass: 0 integrated, 0 handed back, 0 errors."]);
         assert_eq!(passes[1].title, "plan");
         assert_eq!(passes[1].lines[1], "Plan pass: 1 planned, 0 handed back.");
         let mut h = sample::recorded();
@@ -261,7 +280,7 @@ mod tests {
         assert_eq!(vm.judging.runs.len(), 2);
         assert_eq!(vm.judging.runs[0].title, "CLM-904");
         assert_eq!(vm.judging.runs[0].chip, None);
-        assert_eq!(vm.judging.runs[0].lines, ["2024-02-29 13:40 UTC", "cityloom", "the judge timed out", "try 2 of 3"]);
+        assert_eq!(vm.judging.runs[0].lines, ["2024-02-29 13:40", "cityloom", "the judge timed out", "try 2 of 3"]);
         let all = format!("{:?}", vm.judging.runs);
         assert!(!all.to_lowercase().contains("fail"), "{all}");
         assert_eq!(HealthVm::from_api(&sample::unrecorded()).judging.empty, "No judging runs without a result.");

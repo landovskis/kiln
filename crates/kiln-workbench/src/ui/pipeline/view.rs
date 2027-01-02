@@ -310,8 +310,8 @@ mod tests {
         feed.apply(Err(ApiFailure::Unreachable), 1_709_214_725);
         let page = page(&feed);
         let text = said(&html(move || view! { <PipelineView page=page /> }.into_any()));
-        assert!(text.contains("Last recorded 2024-02-29 13:52 UTC"), "{text}");
-        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
+        assert!(text.contains("Last recorded 2024-02-29 13:52"), "{text}");
+        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52."), "{text}");
         assert!(text.contains("Widen the street editor"));
         let mut stale = sample::pipeline();
         stale.fresh.stale = true;

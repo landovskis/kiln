@@ -3,7 +3,7 @@
 use kiln_api::{CheckKind, Column, Owner, RunEnd, RunSummary};
 
 use crate::ui::shared::router::Route;
-use crate::ui::shared::time::utc_text;
+use crate::ui::shared::time::date_hhmm;
 
 /// The phases every flow has, in order, as the pipeline's and the issue's strips show them.
 pub const PHASES: [Column; 5] = [Column::Intake, Column::Plan, Column::Build, Column::Merge, Column::Deploy];
@@ -145,7 +145,7 @@ impl RunLineVm {
     pub fn from_api(run: &RunSummary) -> RunLineVm {
         RunLineVm {
             text: format!("{} run: {}", phase_word(&run.phase), end_text(&run.end)),
-            at: utc_text(run.at),
+            at: date_hhmm(run.at),
             tone: end_tone(&run.end),
             href: Route::Run(run.id).href(),
         }
@@ -190,7 +190,7 @@ mod tests {
     fn a_run_line_names_its_phase_and_links_to_the_run() {
         let line = RunLineVm::from_api(&run(RunEnd::Finished));
         assert_eq!(line.text, "Deploy run: finished");
-        assert_eq!(line.at, "2024-02-29 13:52 UTC");
+        assert_eq!(line.at, "2024-02-29 13:52");
         assert_eq!(line.href, "#/run/12");
         assert_eq!(line.tone, EndTone::Done);
         let odd = RunLineVm::from_api(&RunSummary { phase: "ideate".into(), ..run(RunEnd::Finished) });

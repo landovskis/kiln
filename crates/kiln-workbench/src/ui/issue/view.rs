@@ -79,7 +79,7 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
             <FreshnessLine freshness=vm.freshness />
             <div class="work-section">
                 <h2>"Attempts"</h2>
-                <span class="muted">"Newest first · Times are UTC."</span>
+                <span class="muted">"Newest first · Times are local."</span>
             </div>
             <AttemptsTable rows=vm.attempts />
             <div class="work-section"><h2>"Runs"</h2><span class="mono muted">{runs}</span></div>
@@ -428,7 +428,7 @@ mod tests {
     fn the_header_omits_the_project_and_key() {
         let h = render(&sample::issue());
         let text = said(&h);
-        for want in ["Widen the street editor", "implementing", "Last recorded 2024-02-29 13:52 UTC"] {
+        for want in ["Widen the street editor", "implementing", "Last recorded 2024-02-29 13:52"] {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert!(!text.contains("CLM-904") && !text.to_lowercase().contains("cityloom"));
@@ -455,7 +455,7 @@ mod tests {
         let text = said(&render(&issue));
         assert_eq!(text.matches("Build loop - to build").count(), 1);
         assert!(text.contains("1 earlier observation"));
-        assert!(text.contains("13:41 UTC") && text.contains("13:40 UTC"));
+        assert!(text.contains("13:41") && text.contains("13:40"));
         assert!(text.find("Attempts").unwrap() < text.find("Place history").unwrap());
     }
 
@@ -465,9 +465,9 @@ mod tests {
         let items = cells(h.split("Place history").nth(1).unwrap().split("</ol>").next().unwrap(), "li");
         assert_eq!(
             items,
-            ["2024-02-29 13:40 UTCBuild loop - to build", "2024-02-29 13:06 UTCIntake loop - triaged, to plan", "2024-02-29 12:33 UTCIntake loop - to triage"]
+            ["2024-02-29 13:40Build loop - to build", "2024-02-29 13:06Intake loop - triaged, to plan", "2024-02-29 12:33Intake loop - to triage"]
         );
-        assert!(said(&h).contains("Times are UTC."));
+        assert!(said(&h).contains("Times are local."));
     }
 
     #[test]
@@ -480,8 +480,8 @@ mod tests {
         assert!(tags(&h, "th").iter().all(|t| attr(t, "scope") == Some("col")));
         let body = cells(&h, "td");
         assert_eq!(body.len(), 5 * 7);
-        assert_eq!(&body[28..], ["2024-02-29 13:41 UTC", "implement", "claude", "sonnet", "Succeeded", "built", "Actions"]);
-        assert_eq!(&body[21..27], ["2024-02-29 13:42 UTC", "implement", "codex", "not recorded", "Limit reached", "weekly limit"]);
+        assert_eq!(&body[28..], ["2024-02-29 13:41", "implement", "claude", "sonnet", "Succeeded", "built", "Actions"]);
+        assert_eq!(&body[21..27], ["2024-02-29 13:42", "implement", "codex", "not recorded", "Limit reached", "weekly limit"]);
         assert_eq!(body[18], "Login error");
         assert_eq!(body[11], "Failed");
         assert_eq!(body[4], "No result");
@@ -545,8 +545,8 @@ mod tests {
     fn deploy_actions_are_listed() {
         let h = render(&sample::issue());
         let items = cells(h.split("Deploy actions").nth(1).unwrap().split("</ol>").next().unwrap(), "li");
-        assert_eq!(items, ["2024-02-29 13:48 UTCwatch - deploy to staging"]);
-        assert!(tags(&h, "time").iter().any(|t| attr(t, "datetime") == Some("2024-02-29T13:48Z")), "{h}");
+        assert_eq!(items, ["2024-02-29 13:48watch - deploy to staging"]);
+        assert!(tags(&h, "time").iter().any(|t| attr(t, "datetime") == Some("2024-02-29T13:48:20Z")), "{h}");
         let mut i = sample::issue();
         i.deploy_actions.clear();
         assert!(said(&render(&i)).contains("No deploy actions yet."));
@@ -568,7 +568,7 @@ mod tests {
         feed.apply(Ok(serde_json::to_string(&sample::issue()).unwrap()), 1_709_214_720);
         feed.apply(Err(ApiFailure::Unreachable), 1_709_214_725);
         let text = said(&render_page(&feed));
-        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
+        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52."), "{text}");
         assert!(text.contains("Widen the street editor"));
     }
 

@@ -1,11 +1,32 @@
-//! UTC time text from Unix seconds, and lengths of time. No time zone data: the line records UTC.
+//! Browser-local times from Unix seconds, and lengths of time.
 
-use chrono::DateTime;
+use chrono::{DateTime, FixedOffset};
 
-/// `secs` seconds since 1970-01-01 00:00 UTC in a `strftime` format. Only a time hundreds of thousands of years away
-/// has no date; it is shown as its number.
+/// JavaScript reports minutes west of UTC for the supplied instant, including daylight saving.
+#[cfg(target_arch = "wasm32")]
+fn minutes_west(secs: i64) -> i32 {
+    js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs as f64 * 1000.0)).get_timezone_offset() as i32
+}
+
+// Native rendering is for tests and has no browser timezone.
+#[cfg(not(target_arch = "wasm32"))]
+fn minutes_west(_: i64) -> i32 {
+    0
+}
+
+fn format_at(secs: i64, format: &str, west: i32) -> String {
+    let Some(time) = DateTime::from_timestamp(secs, 0) else { return secs.to_string() };
+    let Some(zone) = FixedOffset::west_opt(west * 60) else { return secs.to_string() };
+    time.with_timezone(&zone).format(format).to_string()
+}
+
 fn formatted(secs: i64, format: &str) -> String {
-    DateTime::from_timestamp(secs, 0).map_or_else(|| secs.to_string(), |t| t.format(format).to_string())
+    format_at(secs, format, minutes_west(secs))
+}
+
+/// HTML datetime values describe the original instant independently of the visible label.
+pub fn machine_time(secs: i64) -> String {
+    format_at(secs, "%Y-%m-%dT%H:%M:%SZ", 0)
 }
 
 /// "13:52".
@@ -18,14 +39,9 @@ pub fn hhmmss(secs: i64) -> String {
     formatted(secs, "%H:%M:%S")
 }
 
-/// "2024-02-29 13:52".
+/// Calendar date and time in the browser's timezone.
 pub fn date_hhmm(secs: i64) -> String {
     formatted(secs, "%Y-%m-%d %H:%M")
-}
-
-/// "2024-02-29 13:52 UTC": the one way any screen shows a moment.
-pub fn utc_text(secs: i64) -> String {
-    format!("{} UTC", date_hhmm(secs))
 }
 
 /// A length of time in words: "6 s", "4 min 12 s", "1 h 03 min". The units read the same in French. A negative one is
@@ -44,9 +60,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_moment_is_shown_with_its_date_and_the_word_utc() {
-        assert_eq!(utc_text(1_709_214_720), "2024-02-29 13:52 UTC");
-        assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
+    fn local_offsets_can_cross_midnight_and_include_partial_hours() {
+        assert_eq!(format_at(0, "%Y-%m-%d %H:%M", 300), "1969-12-31 19:00");
+        assert_eq!(format_at(0, "%H:%M:%S", -345), "05:45:00");
+        assert_eq!(machine_time(1), "1970-01-01T00:00:01Z");
     }
 
     #[test]

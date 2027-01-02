@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn the_pipeline_has_one_column_per_phase_then_the_rest_with_counts() {
         let vm = vm();
-        assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
+        assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52");
         let headings: Vec<_> = vm.columns.iter().map(|c| c.heading).collect();
         assert_eq!(headings, ["Intake", "Plan", "Build", "Integrate", "Deploy", "Handed back", "Done", "Other"]);
         let loops: Vec<_> = vm.columns.iter().map(|c| c.phase_loop).collect();
@@ -325,7 +325,7 @@ mod tests {
         feed.apply(Err(ApiFailure::Busy), 1_709_214_725);
         let after = page(&feed);
         assert_eq!(after.state, before.state);
-        assert_eq!(after.notice.as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."));
+        assert_eq!(after.notice.as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:52."));
         // Even a 404 after data was shown keeps the data.
         feed.apply(Err(ApiFailure::Status(404)), 1_709_214_730);
         assert!(matches!(page(&feed).state, PipelineState::Ready(_)));

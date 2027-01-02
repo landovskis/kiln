@@ -294,7 +294,7 @@ mod tests {
         let mut o = sample::overview();
         o.fresh.stale = true;
         let text = said(&render(&o));
-        assert!(text.contains("Last recorded 2024-02-29 13:52 UTC"));
+        assert!(text.contains("Last recorded 2024-02-29 13:52"));
         assert!(text.contains("Not all of the line has been recorded lately. What you see may be old; Health says which repository."));
         let fresh = said(&render(&sample::overview()));
         assert!(!fresh.contains("may be old"));
@@ -307,7 +307,7 @@ mod tests {
         feed.apply(Err(crate::ui::shared::api::ApiFailure::Busy), 1_709_214_725);
         let page = page(&feed);
         let text = said(&html(move || view! { <OverviewView page=Signal::stored(page)>""</OverviewView> }.into_any()));
-        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
+        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52."), "{text}");
         assert!(text.contains("Widen the street editor"));
     }
 
@@ -452,9 +452,7 @@ mod tests {
         assert!(h.contains("#/issue/CLM-152") && h.contains("#/health") && !h.contains("<img"));
         let text = said(&h);
         assert!(text.find("1 issue stalled").unwrap() < text.find("Recently Completed").unwrap());
-        for phrase in
-            ["Why stalled?", "No heartbeat recorded", "planner succeeded", "testwriter failed 6 times in a row", "Last attempt at 1970-01-01 00:02 UTC"]
-        {
+        for phrase in ["Why stalled?", "No heartbeat recorded", "planner succeeded", "testwriter failed 6 times in a row", "Last attempt at 1970-01-01 00:02"] {
             assert!(text.contains(phrase), "{text}");
         }
         for (age, expected) in [(15, "heartbeat received"), (60, "No daemon heartbeat for 1 min")] {
@@ -462,7 +460,7 @@ mod tests {
             assert!(said(&render(&o)).contains(expected));
         }
         o.progress.as_mut().unwrap().stopped_at = Some(180);
-        assert!(said(&render(&o)).contains("Daemon stopped at 1970-01-01 00:03 UTC"));
+        assert!(said(&render(&o)).contains("Daemon stopped at 1970-01-01 00:03"));
     }
 
     #[test]
@@ -496,7 +494,7 @@ mod tests {
         let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).collect();
         assert_eq!(hrefs, ["#/issue/CLM-890", "#/issue/TOOLS-2", "#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6"]);
         let text = said(&h);
-        for want in ["CLM-890 Done thing", "TOOLS-2 TOOLS-2", "completed 2024-02-29 13:40 UTC", "CLM-904 Widen the street editor", "CLM-901 CLM-901"] {
+        for want in ["CLM-890 Done thing", "TOOLS-2 TOOLS-2", "completed 2024-02-29 13:40", "CLM-904 Widen the street editor", "CLM-901 CLM-901"] {
             assert!(text.contains(want), "{want}: {text}");
         }
     }

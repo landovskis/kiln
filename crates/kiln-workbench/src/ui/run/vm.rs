@@ -7,7 +7,7 @@ use crate::ui::shared::feed::Feed;
 use crate::ui::shared::router::Route;
 use crate::ui::shared::runs::{EndTone, check_text, end_text, end_tone, phase_word};
 use crate::ui::shared::text::project_label;
-use crate::ui::shared::time::utc_text;
+use crate::ui::shared::time::date_hhmm;
 
 pub const NO_SUCH_RUN: &str = "No run has that number.";
 pub const NOTHING_RAN: &str = "No task was reached.";
@@ -119,7 +119,7 @@ impl RunVm {
             item: s.item.clone(),
             item_href: run.project.as_ref().map(|_| Route::Issue(s.item.clone()).href()),
             project: run.project.clone().zip(run.product.clone()).map(|(name, product)| (project_label(&product, &name), Route::Pipeline(product).href())),
-            at: utc_text(s.at),
+            at: date_hhmm(s.at),
             end: end_text(&s.end),
             tone: end_tone(&s.end),
             freshness: freshness(&run.fresh),
@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(vm.title, "Deploy run #41");
         assert_eq!((vm.item.as_str(), vm.item_href.as_deref()), ("CLM-906", Some("#/issue/CLM-906")));
         assert_eq!(vm.project, Some(("Cityloom · cityloom".into(), "#/pipeline/Cityloom".into())));
-        assert_eq!(vm.at, "2024-02-29 13:50 UTC");
+        assert_eq!(vm.at, "2024-02-29 13:50");
         assert_eq!(vm.end, "blocked at wait for the deploy: deployed still running (CI pending)");
         assert_eq!(vm.tone, EndTone::Waiting);
     }

@@ -140,7 +140,7 @@ mod tests {
     fn the_provider_reset_time_is_shown_when_recorded() {
         let h = render(&sample::recorded());
         let text = section(&h, "Providers");
-        for want in ["claude", "limited", "Resets at 2024-02-29 14:52 UTC", "usage limit", "codex", "available"] {
+        for want in ["claude", "limited", "Resets at 2024-02-29 14:52", "usage limit", "codex", "available"] {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert_eq!(text.matches("Resets").count(), 1, "only the provider with a reset time shows one: {text}");
@@ -154,9 +154,9 @@ mod tests {
         let h = render(&sample::recorded());
         for (name, wants) in [
             ("Queue", vec!["CLM-904", "cityloom", "Next step: review", "waiting for a slot"]),
-            ("Webhooks", vec!["github", "healthy", "Last delivery 2024-02-29 13:40 UTC"]),
-            ("Sweep", vec!["Last sweep 2024-02-29 13:23 UTC", "3 stale items"]),
-            ("Intake, plan and integrate passes", vec!["integrate", "plan", "Plan pass: 1 planned", "intake", "2024-02-29 13:52 UTC", "Intake pass: 2 taken"]),
+            ("Webhooks", vec!["github", "healthy", "Last delivery 2024-02-29 13:40"]),
+            ("Sweep", vec!["Last sweep 2024-02-29 13:23", "3 stale items"]),
+            ("Intake, plan and integrate passes", vec!["integrate", "plan", "Plan pass: 1 planned", "intake", "2024-02-29 13:52", "Intake pass: 2 taken"]),
         ] {
             let text = section(&h, name);
             for want in wants {
@@ -170,16 +170,9 @@ mod tests {
     fn judging_runs_with_no_result_are_listed_apart_and_never_counted_as_failed() {
         let h = render(&sample::recorded());
         let text = section(&h, "Judging with no result");
-        for want in [
-            "These are not counted as failed tests.",
-            "CLM-904",
-            "2024-02-29 13:40 UTC",
-            "the judge timed out",
-            "try 2 of 3",
-            "CLM-901",
-            "no answer",
-            "try 1 of 3",
-        ] {
+        for want in
+            ["These are not counted as failed tests.", "CLM-904", "2024-02-29 13:40", "the judge timed out", "try 2 of 3", "CLM-901", "no answer", "try 1 of 3"]
+        {
             assert!(text.contains(want), "{want}: {text}");
         }
         // The one mandated sentence aside, the section never says "failed" and the page has no failed outcome word or count.
@@ -239,7 +232,7 @@ mod tests {
     #[test]
     fn each_repository_says_when_it_was_last_recorded_or_that_it_never_was() {
         let text = section(&render(&sample::recorded()), "Repositories");
-        for want in ["o/r", "Last recorded 2024-02-29 13:52 UTC", "o/site", "Never recorded without errors"] {
+        for want in ["o/r", "Last recorded 2024-02-29 13:52", "o/site", "Never recorded without errors"] {
             assert!(text.contains(want), "{want}: {text}");
         }
     }
