@@ -319,8 +319,12 @@ class FakeBazel:
         for part, answer in self.fails.items():
             if part in " ".join(cmd):
                 return answer
-        if cmd[0] == "npx":
-            return self._playwright(cmd, repo, Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"]))
+        if cmd[-1].startswith("//tests/e2e:"):
+            report = next(a.split("=", 2)[2] for a in cmd if a.startswith("--test_env=PLAYWRIGHT_JSON_OUTPUT_FILE="))
+            if cmd[-1] != "//tests/e2e:ui":
+                Path(report).write_text('{"suites":[]}', encoding="utf-8")
+                return 0, ""
+            return self._playwright(cmd, repo, Path(report))
         if cmd[:2] == ["bazel", "query"]:
             out = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--output_file="))
             Path(out).write_text("".join(f"{label}\n" for label in self._tests(repo)), encoding="utf-8")
@@ -334,7 +338,7 @@ class FakeBazel:
         """What the checked-out commit's `playwright.json` says Playwright lists, or runs and exits with."""
         said = repo / "playwright.json"
         answers = json.loads(said.read_text(encoding="utf-8")) if said.is_file() else {}
-        listing = "--list" in cmd
+        listing = "--test_arg=--list" in cmd
         report.write_text(json.dumps(answers.get("list" if listing else "run", {"suites": []})), encoding="utf-8")
         return (0 if listing else answers.get("code", 0)), ""
 
@@ -402,7 +406,7 @@ def bazel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeBazel:
 
 
 def commit_tests(repo: Repo, tests: dict, files: dict[str, str | None] | None = None) -> str:
-    return repo.commit({"tests.json": json.dumps(tests), **(files or {})})
+    return repo.commit({"tests.json": json.dumps(tests), "tests/e2e/tiers.json": '{"ui":["a"],"integration":[],"e2e":[]}', **(files or {})})
 
 
 def red_report(repo: Repo, bazel: FakeBazel, before: dict, after: dict, files: dict[str, str | None] | None = None) -> gate.Report:
@@ -435,6 +439,7 @@ def test_red_lists_base_and_head_then_runs_head(repo: Repo, bazel: FakeBazel) ->
 
 
 def test_red_runs_the_completeness_check_and_reports_its_failure(repo: Repo, bazel: FakeBazel) -> None:
+    repo.commit({gate.BAZEL_COMPLETE: "pass\n"})
     bazel.fails["bazel_complete.py"] = (1, "crates/x: tests in src/ and no cityloom_unit_test\n")
     report = red_report(repo, bazel, OLD, NEW_FAILING)
     assert report.problems == ["`scripts/ci/bazel_complete.py` fails: crates/x: tests in src/ and no cityloom_unit_test"]
@@ -581,16 +586,17 @@ def test_red_refuses_when_bazel_cannot_run(repo: Repo, bazel: FakeBazel, command
 def test_green_passes_and_runs_what_ci_runs(repo: Repo, bazel: FakeBazel) -> None:
     report, base = green_report(repo, bazel, NEW_FAILING, NEW_PASSING)
     assert report.problems == []
-    listings = [cmd for cmd in bazel.of("test") if "--test_arg=--list" in cmd]
-    run = bazel.of("test")[-1]
+    rust = [cmd for cmd in bazel.of("test") if not cmd[-1].startswith("//tests/e2e:")]
+    listings = [cmd for cmd in rust if "--test_arg=--list" in cmd]
+    run = rust[-1]
     assert len(listings) == 4 and "--test_arg=--list" not in run
     assert {"--config=ci", "--config=erase", "--nocache_test_results"} <= set(run)
     wasm = ["bazel", "build", "--config=ci", "--platforms=//bazel/triples:wasm", *gate.WASM_TARGETS]
     assert bazel.of("build") == [wasm]  # no `--config=erase`, as CI's wasm job has none: it can hide a type error
     assert all("--config=erase" in cmd for cmd in bazel.of("test"))
-    assert ["just", "format-check"] in bazel.calls
+    assert ["just", "check-format"] in bazel.calls
     assert ["scripts/check-version.sh", "--unchanged", base] in bazel.calls
-    assert [cmd for cmd in bazel.calls if cmd[-1] == "scripts/ci/bazel_complete.py"]
+    assert not [cmd for cmd in bazel.calls if cmd[-1] == gate.BAZEL_COMPLETE]
 
 
 @pytest.mark.parametrize(
@@ -611,6 +617,7 @@ def test_green_refuses(repo: Repo, bazel: FakeBazel, at_head: dict, problems: li
 
 def test_green_reports_the_wasm_build_and_the_completeness_check(repo: Repo, bazel: FakeBazel) -> None:
     bazel.fails["bazel build"] = (1, "error[E0425]: cannot find value\n")
+    repo.commit({gate.BAZEL_COMPLETE: "pass\n"})
     bazel.fails["bazel_complete.py"] = (1, "no BUILD.bazel\n")
     assert green_report(repo, bazel, NEW_FAILING, NEW_PASSING)[0].problems == [
         "`scripts/ci/bazel_complete.py` fails: no BUILD.bazel",
@@ -624,7 +631,7 @@ def test_bazel_and_the_recipes_see_the_lockfile_and_the_worktree_is_left_clean(r
     report, _ = green_report(repo, bazel, NEW_FAILING, NEW_PASSING, lockfile=lock)
     assert report.problems == []
     assert {text for _, text in bazel.locks} == {"fetched\n"}
-    assert {"query", "test", "build", "server", "format-check"} <= {cmd[1] for cmd, _ in bazel.locks}
+    assert {"query", "test", "build", "check-format"} <= {cmd[1] for cmd, _ in bazel.locks}
     assert (repo.root / "MODULE.bazel.lock").read_text(encoding="utf-8") == "committed\n"
     assert repo.git("status", "--porcelain") == ""
 
@@ -738,7 +745,7 @@ def test_green_prints_the_new_browser_test_that_passed(repo: Repo, bazel: FakeBa
         ({"run": pw(("works", "skipped"))}, f"Playwright: the test {WORKS} is skipped"),
         ({"run": pw()}, f"Playwright: the test {WORKS} did not run"),
         ({"run": pw(("works", "unexpected")), "code": 1}, f"Playwright: {WORKS} fails"),
-        ({"run": PASSED, "code": 1}, "Playwright: `npx playwright test` exits 1 with no failure named"),
+        ({"run": PASSED, "code": 1}, "Playwright: `bazel test` exits 1 with no failure named"),
     ],
 )
 def test_green_fails_browser_tests_that_did_not_pass(repo: Repo, bazel: FakeBazel, head: dict, problem: str) -> None:
@@ -768,7 +775,7 @@ def test_green_runs_no_spec_the_red_commit_removed(repo: Repo, bazel: FakeBazel)
     red = commit_tests(repo, NEW_FAILING, {SPEC: None})
     commit_tests(repo, NEW_PASSING, {"crates/x/src/lib.rs": "// done\n"})
     assert gate.Gate(repo.root, runner=bazel).green(base, red).problems == []
-    assert not [cmd for cmd in bazel.calls if cmd[0] == "npx"]
+    assert not [cmd for cmd in bazel.calls if cmd[-1].startswith("//tests/e2e:")]
 
 
 def test_green_prints_the_new_rust_test_that_passed(repo: Repo, bazel: FakeBazel) -> None:

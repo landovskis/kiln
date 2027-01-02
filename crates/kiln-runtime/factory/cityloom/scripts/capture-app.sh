@@ -22,14 +22,14 @@ export PATH
 
 # The WebAssembly module and the test-provider server, as CityLoom's browser tests build them, from the already fetched
 # dependencies (the user's bazelrc has `common --nofetch`).
-just build >&2
-just server >&2
+./scripts/build.sh --quick >&2
+bazel build --config=erase //crates/server/cityloom_api:cityloom_api >&2
 
 # The server's keys are fixed test values, not secrets (as tests/e2e/playwright.config.ts has them); DATABASE_URL is the sandbox's own.
 b64() { head -c "$2" /dev/zero | tr '\0' "$1" | base64 | tr -d '\n'; }
 WEB_ROOT=web E2E_PORT="$port" BASE_URL="http://127.0.0.1:$port" FAKE_PROVIDER=1 \
     COOKIE_KEY="$(b64 '\007' 64)" DATA_KEYS="1:$(b64 '\001' 32)" DATA_KEY_CURRENT=1 LOOKUP_KEY="$(b64 '\003' 32)" \
-    target/e2e/cityloom_api >/tmp/server.log 2>&1 &
+    bazel-bin/crates/server/cityloom_api/cityloom_api >/tmp/server.log 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT INT TERM
 
@@ -47,13 +47,12 @@ until curl -fsS -o /dev/null "http://127.0.0.1:$port/map.html" 2>/dev/null; do
     sleep 1
 done
 
-cd tests/e2e
 while [ "$#" -gt 0 ]; do
     lang=$1
     url=$2
     file=$3
     shift 3
-    npx playwright screenshot --full-page --lang "$lang" "$url" "$out/$file" >&2
+    bazel run //tests/e2e:playwright -- screenshot --full-page --lang "$lang" "$url" "$out/$file" >&2
     if [ ! -s "$out/$file" ]; then
         echo "capture-app.sh: no screenshot was made for $url" >&2
         exit 1

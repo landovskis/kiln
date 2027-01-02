@@ -27,7 +27,7 @@ the records and hand-backs to Linear.
   token file. It prints what a live pass would do.
 - The served repository builds with Bazel. A batch's version commit changes `version.bzl` alone, and before the
   integration branch is pushed the pass runs, in the integration worktree, `just test-host --config=ci`, then
-  `just test-wasm --config=ci` if the host's tests passed, then `just format-check`. The trial merge, the release level,
+  `just test-wasm --config=ci` if the host's tests passed, then `just check-format`. The trial merge, the release level,
   the merge and the version are `<factory_dir>/scripts/batch.py`, run in the main checkout; the GitHub App's token is
   `<factory_dir>/scripts/app_token.py`.
 - Only the implement loop prepares a pull request that is behind, red or in conflict: it rebases one that is behind (a
@@ -109,7 +109,7 @@ whether the pull request merged:
   ```
 
 Unproven until the first live pass: `batch.py` run by Kiln; `just db` (Docker) from a launchd or cron environment;
-`npm ci`; the `gh` shapes of `pr checks --json`, `run list` and `api .../reviews`; `gh pr merge` as the person from a
+the `gh` shapes of `pr checks --json`, `run list` and `api .../reviews`; `gh pr merge` as the person from a
 process whose environment holds the App token; `<main checkout>/../worktrees/integration` as the shared worktree path
 with a session that still uses it; under launchd, `gh` reaching its credential (keychain) from the agent's session. The integration-branch design has never been watched live on `main`, and Kiln
 ports it faithfully (a bug in the runbook is ported with it); the **Resume** path for an open batch has never run live.

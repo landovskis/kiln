@@ -33,7 +33,7 @@ says so or it skips there too (only a run shows that, so the specs then run at t
 what it is given, and it does not exit in failure without naming a test. It prints the red commit's new tests that passed,
 which takes a listing at the base too.
 
-Red and green also run `scripts/ci/bazel_complete.py`, which finds tests that no Bazel target runs. Their `bazel test`
+Red and green run `scripts/ci/bazel_complete.py` when the base still has it. Their `bazel test`
 commands pass `--config=erase` and the wasm type-check does not, each as `scripts/ci/bazel.sh` does (`bazel query` knows
 no such config). With `--lockfile <file>` that file is MODULE.bazel.lock while Bazel runs, the `just` recipes too, and
 the commit's is put back after each run.
@@ -118,8 +118,8 @@ from rust_text import code_mask, item_end, test_items  # noqa: E402
 # these to that script.
 BAZEL_TARGETS = ("//crates/...", "//bazel:all")
 WASM_TARGETS = (
-    "//crates/cityloom_editor:web",
-    "//crates/cityloom_report_pdf:web",
+    "//crates/editor/cityloom_editor:web",
+    "//crates/reporting/formats/pdf:web",
     "//crates/cycling/cityloom_cyclemodel:web",
     "//crates/transit/cityloom_transitmodel:web",
 )
@@ -445,7 +445,9 @@ def run(cmd: List[str], cwd: Path, env: Optional[dict] = None) -> Tuple[int, str
     """Runs a command with its stderr in its stdout, so that what says why it failed stays in order."""
     print("$ " + " ".join(cmd), file=sys.stderr, flush=True)
     try:
-        proc = subprocess.run(cmd, cwd=cwd, env=dict(os.environ, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.run(
+            cmd, cwd=cwd, env=dict(os.environ, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
     except FileNotFoundError:
         return 127, f"{cmd[0]}: command not found"  # as a shell answers, which `Gate._tool` refuses
     return proc.returncode, proc.stdout
@@ -595,7 +597,7 @@ class Gate:
         if code == 127 or "with exit code 127" in out:
             raise Refused(
                 f"`{' '.join(cmd)}` could not run a tool ({_last_error(out)}): set the worktree up first "
-                "(`npm ci` at its root and in tests/e2e/, or `just setup`; `just setup-docs` for the documentation site)"
+                "(`just setup`; `just setup-docs` for the documentation site)"
             )
         return code, out
 
@@ -697,8 +699,13 @@ class Gate:
         with tempfile.TemporaryDirectory() as tmp:
             events = Path(tmp) / "events.json"
             code, out = self._bazel(
-                "test", "--keep_going", "--config=erase", "--nocache_test_results", f"--build_event_json_file={events}",
-                *flags, *BAZEL_TARGETS,
+                "test",
+                "--keep_going",
+                "--config=erase",
+                "--nocache_test_results",
+                f"--build_event_json_file={events}",
+                *flags,
+                *BAZEL_TARGETS,
             )
             if code not in (0, 1, 3):  # 1: something does not build; 3: a test fails
                 raise Refused(f"`bazel test` could not run (exit {code}): {_bazel_error(out)}")
@@ -753,8 +760,10 @@ class Gate:
             raise _Unjudged([f"Rust: {why}"]) from None
         return results
 
-    def _completeness(self) -> List[str]:
+    def _completeness(self, base: str) -> List[str]:
         """What `BAZEL_COMPLETE` finds wrong. It reads files alone, and runs before any test can have written one."""
+        if not self.git("ls-tree", "--name-only", base, "--", BAZEL_COMPLETE):
+            return []
         code, out = self._tool([sys.executable, "-I", "-B", BAZEL_COMPLETE], self.repo)
         if code == 0:
             return []
@@ -769,9 +778,7 @@ class Gate:
         broken = {_label_of(name) for name in results if name.endswith(f"::{ITSELF}")}
         results = {name: outcome for name, outcome in results.items() if not name.endswith(f"::{ITSELF}")}
         problems = _targets_gone(labels_before, labels)
-        problems += [
-            f"Rust: {label} fails without naming a test (a timeout, an abort or its own check)" for label in sorted(broken)
-        ]
+        problems += [f"Rust: {label} fails without naming a test (a timeout, an abort or its own check)" for label in sorted(broken)]
         found, new = judge_red({name for name in names_before if _label_of(name) not in broken}, results, "Rust")
         problems += found
         # judge_red takes an old test that is now ignored for one that does not fail.
@@ -803,15 +810,40 @@ class Gate:
         return self._playwright_run(files, listing)[1]
 
     def _playwright_run(self, files: List[str], listing: bool) -> Tuple[int, dict]:
-        """Playwright's exit code and report."""
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "report.json"
-            args = ["npx", "playwright", "test"] + (["--list"] if listing else files) + ["--reporter=json"]
-            env = {"PLAYWRIGHT_JSON_OUTPUT_FILE": str(out), "PLAYWRIGHT_JSON_OUTPUT_NAME": str(out)}
-            code, _ = self._tool(args, self.repo / "tests" / "e2e", env)
-            if not out.exists():
-                raise Refused("Playwright wrote no report: run `just e2e` by hand to see why")
-            return code, json.loads(out.read_text(encoding="utf-8"))
+        """Run Cityloom's Bazel tiers and combine their independent Playwright reports."""
+        tiers = json.loads((self.repo / "tests/e2e/tiers.json").read_text(encoding="utf-8"))
+        selected: Dict[str, List[str]] = {}
+        for file in files:
+            spec = Path(file).name.removesuffix(".spec.ts")
+            tier = next((name for name in ("ui", "integration", "e2e") if spec in tiers[name]), None)
+            if not tier:
+                raise Refused(f"{file} is not in a browser tier")
+            selected.setdefault(tier, []).append(file)
+        if not selected:
+            selected = {name: [] for name in ("ui", "integration", "e2e")}
+        report = {"suites": [], "errors": []}
+        status = 0
+        for tier, specs in selected.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp).resolve() / "report.json"
+                code, log = self._bazel(
+                    "test",
+                    "--config=erase",
+                    "--//bazel:site_quick",
+                    "--nocache_test_results",
+                    f"--sandbox_writable_path={out.parent}",
+                    f"--test_env=PLAYWRIGHT_JSON_OUTPUT_FILE={out}",
+                    "--test_arg=--reporter=json",
+                    *(f"--test_arg={arg}" for arg in (["--list"] if listing else specs)),
+                    f"//tests/e2e:{tier}",
+                )
+                if not out.is_file():
+                    raise Refused(f"Playwright wrote no report for {tier}: {_last_error(log)}")
+                result = json.loads(out.read_text(encoding="utf-8"))
+                for key in report:
+                    report[key].extend(result.get(key, []))
+                status = status or code
+        return status, report
 
     def _playwright_listing_at(self, rev: str) -> dict:
         """The listing of an earlier commit; one that cannot be had is refused, as `_listing_at`'s is."""
@@ -824,17 +856,14 @@ class Gate:
         return report
 
     def _skipped_at(self, rev: str, files: List[str]) -> set:
-        """The tests of `files` that are skipped when run at `rev`. Builds the app there, then HEAD's again."""
+        """The tests of `files` that are skipped when run at `rev`."""
         with self._checked_out(rev):
-            self._prepare_browser()
             results = self._playwright(files, listing=False)
-        self._prepare_browser()
         return {name for name, status in results.items() if status == "skipped"}
 
     def _green_browser(self, base: str, red: str, files: List[str]) -> Tuple[List[str], List[str]]:
         """The problems of the specs `files` at HEAD against what the red commit lists of them, and the red commit's new
         tests that passed."""
-        self._prepare_browser()
         at_red = self._playwright_listing_at(red)
         specs = {file[len("tests/") :] for file in files}
         listed = {name for name in playwright_results(at_red) if spec_of(name) in specs}
@@ -851,22 +880,13 @@ class Gate:
                 skipped -= self._skipped_at(red, files)
             problems += [f"Playwright: the test {name} is skipped" for name in sorted(skipped)]
         if code and not problems:
-            problems.append(f"Playwright: `npx playwright test` exits {code} with no failure named")
+            problems.append(f"Playwright: `bazel test` exits {code} with no failure named")
         return problems, sorted(name for name in new if results.get(name) in _PASSED)
-
-    def _prepare_browser(self) -> None:
-        for recipe in ("build", "server", "e2e-fixtures"):
-            with self._locked():
-                code, out = self._tool(["just", recipe], self.repo)
-            if code != 0:
-                raise Refused(f"`just {recipe}` fails: {_last_error(out)}")
 
     @staticmethod
     def _builds_rust(paths: List[str]) -> bool:
         """Whether a change to `paths` can change what the Rust tests are or do."""
-        return any(
-            p.endswith((".rs", ".bzl")) or Path(p).name == "BUILD.bazel" or p.startswith("third_party/") for p in paths
-        )
+        return any(p.endswith((".rs", ".bzl")) or Path(p).name == "BUILD.bazel" or p.startswith("third_party/") for p in paths)
 
     @staticmethod
     def _specs(paths: List[str]) -> List[str]:
@@ -885,12 +905,8 @@ class Gate:
         # fixtures, the configuration, the packages) can change any spec's outcome; the tiers and the notes cannot,
         # and every new spec is listed in the tiers.
         browser = [p for p in changed if p.startswith("tests/e2e/")]
-        shared = any(
-            not glob("tests/e2e/tests/*.spec.ts", p) and p != "tests/e2e/tiers.json" and not p.endswith(".md") for p in browser
-        )
-        report.problems += self._completeness()
-        if browser:
-            self._prepare_browser()
+        shared = any(not glob("tests/e2e/tests/*.spec.ts", p) and p != "tests/e2e/tiers.json" and not p.endswith(".md") for p in browser)
+        report.problems += self._completeness(base)
 
         # What the base has, listed in the same worktree.
         rust_before = self._listing_at(base) if rust else (set(), set(), set())
@@ -950,7 +966,7 @@ class Gate:
             elif path.endswith(".rs") and self._blocks_at(red, path) != self._blocks_at(head, path):
                 report.problems.append(f"{path}: a #[cfg(test)] block changed since the red commit")
 
-        report.problems += self._completeness()
+        report.problems += self._completeness(base)
         red_changed = self._changed(base, red)
         try:
             found, new = self._green_rust(base if self._builds_rust(red_changed) else None, red)
@@ -963,7 +979,7 @@ class Gate:
             code, out = self._bazel("build", "--config=ci", "--platforms=//bazel/triples:wasm", *WASM_TARGETS)
             if code != 0:
                 report.problems.append("the wasm32 build fails: " + _last_error(out))
-        for cmd in (["just", "format-check"], ["scripts/check-version.sh", "--unchanged", base]):
+        for cmd in (["just", "check-format"], ["scripts/check-version.sh", "--unchanged", base]):
             with self._locked() if cmd[0] == "just" else nullcontext():  # the recipe runs Bazel
                 code, out = self._tool(cmd, self.repo)
             if code != 0:
@@ -1120,9 +1136,7 @@ class Gate:
         problems = []
         first_was, first_now = (sum(1 for _ in takewhile(lambda c: c[1], commits)) for commits in (was, now))
         if first_now != first_was:
-            problems.append(
-                f"the history starts with {first_now} red commits, and started with {first_was} before the rebase"
-            )
+            problems.append(f"the history starts with {first_now} red commits, and started with {first_was} before the rebase")
         for (before, lines_before), (after, lines_after) in zip(reds_was, reds_now):
             name = f"red commit {after[:12]} (was {before[:12]})"
             if lines_after != lines_before:
@@ -1159,8 +1173,18 @@ class Gate:
             return done.stdout.decode("ascii").strip()
 
         cmd = [
-            "git", "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--diff-algorithm=myers",
-            "--minimal", "--no-indent-heuristic", "--unified=0", blob(before), blob(after),
+            "git",
+            "diff",
+            "--text",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--diff-algorithm=myers",
+            "--minimal",
+            "--no-indent-heuristic",
+            "--unified=0",
+            blob(before),
+            blob(after),
         ]
         lines = subprocess.run(cmd, cwd=self.repo, check=True, capture_output=True).stdout.split(b"\n")
         first = next((i for i, line in enumerate(lines) if line.startswith(b"@@")), len(lines))
