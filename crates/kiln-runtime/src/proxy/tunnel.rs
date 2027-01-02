@@ -122,7 +122,7 @@ fn serve(mut stream: TcpStream, registry: &Registry, usage: &Usage, decider: &dy
         return refuse(stream, 403, "Forbidden", &decision.reason);
     }
     if !reg.allows_host(&host) {
-        return refuse(stream, 403, "Forbidden", "host not in registries");
+        return refuse(stream, 403, "Forbidden", "host excluded by product registry list");
     }
     let upstream = match target.resolve(&host, port).and_then(|addrs| connect_any(&addrs, Instant::now() + CONNECT_TIMEOUT)) {
         Ok(upstream) => upstream,
@@ -462,6 +462,7 @@ mod tests {
         assert!(registry.set_state("kiln-gate-x", State::Registries, &["other.example.test".into()]));
         let (answer, usage) = ask(&registry, &Fake::allowing(), &unreachable_target(), format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\n").as_bytes());
         assert_eq!(status_of(&answer), "HTTP/1.1 403 Forbidden");
+        assert!(answer.contains("host excluded by product registry list"));
         assert_eq!(requests(&usage), 0);
     }
 
@@ -715,10 +716,11 @@ mod tests {
     type Withdraw = fn(&Registry);
 
     /// What takes the caller of `registry(Registries)` its way to the registries, each with its name.
-    fn withdrawals() -> [(&'static str, Withdraw); 4] {
+    fn withdrawals() -> [(&'static str, Withdraw); 5] {
         [
             ("put in None", |r| assert!(r.set_state("kiln-gate-x", State::None, &[]))),
             ("put in Provider", |r| assert!(r.set_state("kiln-gate-x", State::Provider, &[]))),
+            ("host removed from product registry list", |r| assert!(r.set_state("kiln-gate-x", State::Registries, &["other.example.test".into()]))),
             ("unregistered", |r| r.remove("kiln-gate-x")),
             ("its address given to another", |r| {
                 let addresses = vec!["127.0.0.1".parse().unwrap()];
