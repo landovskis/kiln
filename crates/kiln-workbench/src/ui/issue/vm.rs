@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use kiln_api::{AttemptOutcome, Column, HiddenTestsAccess, Issue};
+use kiln_api::{AttemptOutcome, Column, HiddenTestsAccess, Issue, RunEnd, RunSummary};
 use serde::Deserialize;
 
 use crate::ui::shared::api::{Api, ApiFailure};
@@ -59,7 +59,7 @@ pub struct IssueVm {
     /// The state word, or "unknown".
     pub state: String,
     pub freshness: Freshness,
-    /// The four phases, each past, where the issue is, or ahead.
+    /// The five phases, each past, where the issue is, or ahead.
     pub phases: Vec<PhaseStep>,
     /// "Handed back to a person." while it waits for one.
     pub aside: Option<&'static str>,
@@ -77,6 +77,24 @@ pub struct IssueVm {
 pub struct PhaseStep {
     pub name: &'static str,
     pub step: Step,
+    pub completion: Option<Completion>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Completion {
+    pub at: i64,
+    pub minutes: i64,
+}
+
+impl Completion {
+    pub fn label(self) -> String {
+        match self.minutes {
+            0 => "Just now".into(),
+            m if m < 60 => format!("{m}m ago"),
+            m if m < 1440 => format!("{}h ago", m / 60),
+            m => format!("{}d ago", m / 1440),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +117,7 @@ impl Step {
 
 /// The strip for an issue whose places, newest first, fall in `columns`: a done issue has every phase past; any
 /// other is at the newest phase its places reached.
-pub fn phase_strip(columns: &[Column]) -> Vec<PhaseStep> {
+fn phase_strip(columns: &[Column], runs: &[&RunSummary], now: i64) -> Vec<PhaseStep> {
     let done = columns.first() == Some(&Column::Done);
     let here = columns.iter().find_map(|c| PHASES.iter().position(|p| p == c));
     PHASES
@@ -112,7 +130,16 @@ pub fn phase_strip(columns: &[Column]) -> Vec<PhaseStep> {
                 Some(h) if i == h => Step::Here,
                 _ => Step::Ahead,
             };
-            PhaseStep { name: column_heading(phase), step }
+            // Runs are newest first. Repeated placements are observations, not completion times.
+            let completion = if step == Step::Past {
+                runs.iter()
+                    .find(|run| Column::of_phase(&run.phase) == Some(phase) && run.end == RunEnd::Finished)
+                    .filter(|run| run.at <= now)
+                    .map(|run| Completion { at: run.at, minutes: now.saturating_sub(run.at) / 60 })
+            } else {
+                None
+            };
+            PhaseStep { name: column_heading(phase), step, completion }
         })
         .collect()
 }
@@ -163,8 +190,8 @@ pub fn hidden_path(key: &str) -> String {
 }
 
 pub fn page(feed: &Feed<Issue>) -> IssuePage {
-    let state = match feed.data() {
-        Some(issue) => IssueState::Ready(Box::new(IssueVm::from_api(issue).aged(feed.aged()))),
+    let state = match feed.data().zip(feed.fetched_at()) {
+        Some((issue, now)) => IssueState::Ready(Box::new(IssueVm::from_api(issue, now).aged(feed.aged()))),
         None if feed.not_found() => IssueState::NotFound { back: Route::Overview.href() },
         None => IssueState::Loading,
     };
@@ -195,7 +222,7 @@ impl IssueVm {
         self
     }
 
-    pub fn from_api(issue: &Issue) -> IssueVm {
+    pub fn from_api(issue: &Issue, now: i64) -> IssueVm {
         let mut places: Vec<_> = issue.place_history.iter().collect();
         places.sort_by_key(|p| std::cmp::Reverse(p.at));
         let columns: Vec<_> = places.iter().map(|p| p.place.column()).collect();
@@ -213,7 +240,7 @@ impl IssueVm {
             title: issue.title.clone(),
             state: if issue.stalled { strings::STALLED.en.into() } else { issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()) },
             freshness: freshness(&issue.fresh),
-            phases: phase_strip(&columns),
+            phases: phase_strip(&columns, &runs, now),
             aside: (columns.first() == Some(&Column::HandedBack)).then_some(HANDED_BACK),
             runs: runs.into_iter().map(RunLineVm::from_api).collect(),
             history: places.iter().map(|p| PastEvent { at: p.at, what: format!("{} - {}", owner(p.owner), p.place.phrase()) }).collect(),
@@ -469,7 +496,7 @@ mod tests {
 
     #[test]
     fn the_strip_shows_where_the_issue_is_among_the_phases() {
-        let steps = |columns: &[Column]| phase_strip(columns).iter().map(|s| s.step).collect::<Vec<_>>();
+        let steps = |columns: &[Column]| phase_strip(columns, &[], 0).iter().map(|s| s.step).collect::<Vec<_>>();
         use Step::{Ahead, Here, Past};
         assert_eq!(steps(&[Column::Build, Column::Intake]), [Past, Past, Here, Ahead, Ahead]);
         assert_eq!(steps(&[Column::Plan, Column::Intake]), [Past, Here, Ahead, Ahead, Ahead]);
@@ -484,6 +511,37 @@ mod tests {
         let mut i = sample::issue();
         i.place_history.push(kiln_api::PlacePoint { at: 1_709_215_000, place: kiln_api::PlaceName::WaitingForPerson, owner: kiln_api::Owner::None });
         assert_eq!(ready(&i).aside, Some("Handed back to a person."));
+    }
+
+    #[test]
+    fn only_completed_phases_show_the_latest_finished_run_and_age_on_refresh() {
+        let mut issue = sample::issue();
+        let now = 1_709_214_800;
+        let mut run = issue.runs[0].clone();
+        run.at = now - 125;
+        issue.runs.push(run.clone());
+        run.phase = "implement".into();
+        issue.runs.push(run.clone());
+        let mut feed = feed_of(&issue);
+        let ages = |feed: &Feed<Issue>| {
+            let IssueState::Ready(vm) = page(feed).state else { panic!() };
+            vm.phases.into_iter().filter_map(|p| p.completion.map(|c| (p.name, c.label()))).collect::<Vec<_>>()
+        };
+        assert_eq!(ages(&feed), [("Intake", "2m ago".to_string())]);
+        feed.apply(Ok(serde_json::to_string(&issue).unwrap()), now + 60);
+        assert_eq!(ages(&feed), [("Intake", "3m ago".to_string())]);
+        issue.place_history.push(kiln_api::PlacePoint { at: now, place: kiln_api::PlaceName::Closed, owner: kiln_api::Owner::None });
+        let vm = ready(&issue);
+        assert_eq!(vm.phases[2].completion.unwrap().at, run.at);
+        assert!(vm.phases[1].completion.is_none());
+        assert!(vm.phases[4].completion.is_none());
+    }
+
+    #[test]
+    fn completion_badges_use_compact_units() {
+        for (minutes, expected) in [(0, "Just now"), (59, "59m ago"), (60, "1h ago"), (1440, "1d ago")] {
+            assert_eq!(Completion { at: 0, minutes }.label(), expected);
+        }
     }
 
     #[test]

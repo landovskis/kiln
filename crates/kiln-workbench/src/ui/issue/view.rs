@@ -157,6 +157,15 @@ fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>, stalled: bool)
                     view! {
                         <li class=step.step.class() aria-current=here>
                             {name}
+                            {step.completion.map(|completion| {
+                                let title = format!("Completed {}", crate::ui::shared::time::date_hhmm(completion.at));
+                                let label = completion.label();
+                                view! {
+                                    <time datetime=crate::ui::shared::time::machine_time(completion.at) title=title>
+                                        <StatusTag tone=kiln_ui::StatusTone::Good>{label}</StatusTag>
+                                    </time>
+                                }
+                            })}
                             {(stalled && here.is_some()).then(|| view! {
                                 <StatusTag tone=kiln_ui::StatusTone::Stopped>{strings::STALLED.en}</StatusTag>
                             })}
@@ -598,7 +607,8 @@ mod tests {
         assert_eq!(attr(current[0], "class"), Some("chip phase here"));
         assert_eq!(tags(&h, "strong").len(), 1, "{h}");
         let text = said(&h);
-        assert!(text.contains("IntakePlanBuildIntegrateDeploy"), "{text}");
+        assert!(text.contains("Intake46m agoPlanBuildIntegrateDeploy"), "{text}");
+        assert!(h.contains("Completed 2024-02-29 13:06"), "{h}");
         assert!(text.contains("Build run: blocked at review: reviewed not passed (two findings)"), "{text}");
         let runs: Vec<_> = hrefs(&h).into_iter().filter(|h| h.starts_with("#/run/")).collect();
         assert_eq!(runs, ["#/run/8", "#/run/5"]);

@@ -54,6 +54,11 @@ impl<T: DeserializeOwned> Feed<T> {
 }
 
 impl<T> Feed<T> {
+    /// Browser time of the latest successful poll, for relative times in that snapshot.
+    pub fn fetched_at(&self) -> Option<i64> {
+        self.fetched_at
+    }
+
     pub fn data(&self) -> Option<&T> {
         self.data.as_ref()
     }
