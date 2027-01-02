@@ -66,7 +66,6 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
     let status_tone = if vm.stalled { kiln_ui::StatusTone::Stopped } else { kiln_ui::StatusTone::Neutral };
     let failure_tone = if vm.stalled { kiln_ui::NoticeTone::Error } else { kiln_ui::NoticeTone::Warning };
     let heading = vm.title.as_deref().unwrap_or(strings::UNTITLED_WORK_ITEM.en);
-    let attempts = vm.attempts.len();
     let runs = vm.runs.len();
     view! {
         <div class="work-item">
@@ -77,14 +76,6 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
             <PhaseStrip steps=vm.phases aside=vm.aside stalled=stalled_phase />
             {vm.last_failure.map(|text| view! { <kiln_ui::Notice tone=failure_tone>{show(&text)}</kiln_ui::Notice> })}
             {vm.running.map(|task| view! { <p class="work-active">{show(&task)}</p> })}
-            <dl class="work-facts">
-                <WorkFact label="Last success" value=vm.success />
-                <WorkFact label="Latest attempt" value=vm.latest />
-                <div>
-                    <dt>"Attempts"</dt>
-                    <dd>{attempts}" total"<span class="mono muted">{vm.failures}" failed"</span></dd>
-                </div>
-            </dl>
             <FreshnessLine freshness=vm.freshness />
             <div class="work-section">
                 <h2>"Attempts"</h2>
@@ -105,14 +96,6 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
         </div>
     }
     .into_any()
-}
-
-#[component]
-fn WorkFact(label: &'static str, value: Option<(String, String)>) -> impl IntoView {
-    let (text, time) = value.unwrap_or_else(|| ("None recorded".into(), String::new()));
-    view! {
-        <div><dt>{label}</dt><dd>{show(&text)}<span class="mono muted">{show(&time)}</span></dd></div>
-    }
 }
 
 /// Remember expanded sections across feed updates, scoped to this issue screen.
@@ -473,7 +456,7 @@ mod tests {
         assert_eq!(text.matches("Build loop - to build").count(), 1);
         assert!(text.contains("1 earlier observation"));
         assert!(text.contains("13:41 UTC") && text.contains("13:40 UTC"));
-        assert!(text.find("Latest attempt").unwrap() < text.find("Place history").unwrap());
+        assert!(text.find("Attempts").unwrap() < text.find("Place history").unwrap());
     }
 
     #[test]
@@ -490,6 +473,9 @@ mod tests {
     #[test]
     fn attempts_table_has_time_station_provider_model_outcome() {
         let h = render(&sample::issue());
+        let text = said(&h);
+        assert!(!text.contains("Last success") && !text.contains("Latest attempt"));
+        assert!(!cells(&h, "dt").iter().any(|label| label == "Attempts"));
         assert_eq!(cells(&h, "th"), ["Finished", "Station", "Provider", "Model", "Outcome", "Detail", "Activity"]);
         assert!(tags(&h, "th").iter().all(|t| attr(t, "scope") == Some("col")));
         let body = cells(&h, "td");

@@ -17,12 +17,6 @@ const APP_CSS: &str = "
 :root[data-brand='kiln'] .work-item .phases .past, :root[data-brand='kiln'] .work-item .phases .here { border-color: var(--accent); }
 :root[data-brand='kiln'] .work-item .phases .here { background: var(--surface-2); color: var(--accent); }
 .work-active { color: var(--accent); }
-.work-facts { display: grid; grid-template-columns: 1fr 1fr .65fr; margin: var(--space-3) 0; padding: var(--space-3) 0; border-block: 1px solid var(--line); }
-.work-facts > div { padding: 0 var(--space-3); border-left: 1px solid var(--line); }
-.work-facts > div:first-child { border: 0; padding-left: 0; }
-.work-facts dt { color: var(--muted); font-size: .9rem; }
-.work-facts dd { margin: .25rem 0 0; font-weight: 600; }
-.work-facts dd span { display: block; margin-top: .25rem; font-size: .8rem; font-weight: 400; }
 .work-section { margin: var(--space-4) 0 var(--space-2); justify-content: space-between; }
 .work-section h2 { margin: 0; }
 .work-item .data-table { border: 1px solid var(--line); border-radius: var(--radius); }
@@ -40,9 +34,6 @@ const APP_CSS: &str = "
 .work-log[open] > summary::before { content: '▾'; }
 .work-log > summary span { margin-left: auto; font-weight: 400; }
 @media (max-width: 42rem) {
-  .work-facts { grid-template-columns: 1fr; gap: var(--space-3); }
-  .work-facts > div { padding: 0; border: 0; }
-  .work-facts dd span { display: inline-block; margin-left: var(--space-2); }
   .work-item .phases .status-tag { font-size: .7rem; padding-inline: .2rem; }
 }
 ";

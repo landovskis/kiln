@@ -54,9 +54,6 @@ pub enum IssueState {
 pub struct IssueVm {
     pub stalled: bool,
     pub running: Option<String>,
-    pub latest: Option<(String, String)>,
-    pub success: Option<(String, String)>,
-    pub failures: usize,
     pub last_failure: Option<String>,
     pub title: Option<String>,
     /// The state word, or "unknown".
@@ -206,14 +203,8 @@ impl IssueVm {
         runs.sort_by_key(|r| std::cmp::Reverse((r.at, r.id)));
         let mut attempts: Vec<_> = issue.attempts.iter().collect();
         attempts.sort_by_key(|a| a.ended_at);
-        let latest = attempts.last().map(|a| (format!("{} · {}", crate::display_name(&a.station), outcome(a.outcome)), utc_text(a.ended_at)));
-        let success =
-            attempts.iter().rev().find(|a| a.outcome == AttemptOutcome::Succeeded).map(|a| (crate::display_name(&a.station).to_string(), utc_text(a.ended_at)));
         IssueVm {
             running: issue.running.clone(),
-            latest,
-            success,
-            failures: attempts.iter().filter(|a| a.outcome == AttemptOutcome::Failed).count(),
             stalled: issue.stalled,
             last_failure: issue.stalled_attempt.and_then(|index| issue.attempts.get(index)).map(|a| {
                 let reason = crate::ui::shared::runs::failure_reason(&a.station, &a.detail);
