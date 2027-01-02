@@ -151,6 +151,7 @@ fn CardView(card: CardVm) -> impl IntoView {
     let run = card.run.map(|run| view! { <p class="detail"><RunLine run=run /></p> });
     view! {
         <li class="card">
+            {card.stalled.then(|| view! { <StatusTag tone=kiln_ui::StatusTone::Stopped>{crate::ui::shared::strings::STALLED.en}</StatusTag> })}
             {title}
             <a class="issue-link mono key" href=card.href>
                 {show(&card.key)}
@@ -184,6 +185,14 @@ mod tests {
 
     fn hrefs(h: &str) -> Vec<&str> {
         tags(h, "a").iter().filter_map(|t| attr(t, "href")).collect()
+    }
+
+    #[test]
+    fn only_stalled_cards_get_the_error_badge() {
+        let mut p = sample::pipeline();
+        p.columns[2].cards[0].stalled = true;
+        let h = render(&p);
+        assert_eq!(h.matches("status-tag--stopped\">Stalled").count(), 1);
     }
 
     #[test]

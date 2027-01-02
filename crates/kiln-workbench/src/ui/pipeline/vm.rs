@@ -62,6 +62,7 @@ pub struct ColumnVm {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardVm {
+    pub stalled: bool,
     pub key: String,
     /// "product · project".
     pub source: String,
@@ -162,6 +163,7 @@ impl CardVm {
             (None, None) => None,
         };
         CardVm {
+            stalled: card.stalled,
             key: card.key.clone(),
             source: project_label(&card.product, &card.project),
             href: Route::Issue(card.key.clone()).href(),

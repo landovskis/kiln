@@ -53,6 +53,9 @@ pub enum IssueState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IssueVm {
+    pub stalled: bool,
+    pub linear_state: Option<String>,
+    pub last_failure: Option<String>,
     pub key: String,
     /// `None` when the issue has no title: the key is then shown once, as the heading.
     pub title: Option<String>,
@@ -205,11 +208,17 @@ impl IssueVm {
         let mut runs: Vec<_> = issue.runs.iter().collect();
         runs.sort_by_key(|r| std::cmp::Reverse((r.at, r.id)));
         IssueVm {
+            stalled: issue.stalled,
+            last_failure: issue.attempts.iter().max_by_key(|a| a.ended_at).filter(|a| a.outcome == AttemptOutcome::Failed).map(|a| {
+                let reason = crate::ui::shared::runs::failure_reason(&a.station, &a.detail);
+                strings::LAST_FAILURE.fill_all(&[("time", &utc_text(a.ended_at)), ("station", crate::display_name(&a.station)), ("reason", &reason)])
+            }),
             key: issue.key.clone(),
             title: issue.title.clone(),
             project: project_label(&issue.product, &issue.project),
             project_href: Route::Pipeline(issue.product.clone()).href(),
-            state: issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()),
+            state: if issue.stalled { strings::STALLED.en.into() } else { issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()) },
+            linear_state: issue.state.as_ref().filter(|_| issue.stalled).map(|state| strings::LINEAR_STATE.fill("state", state)),
             freshness: freshness(&issue.fresh),
             phases: phase_strip(&columns),
             aside: (columns.first() == Some(&Column::HandedBack)).then_some(HANDED_BACK),

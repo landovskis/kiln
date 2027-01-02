@@ -61,6 +61,8 @@ pub fn IssueView(page: IssuePage) -> AnyView {
 
 #[component]
 fn IssueBody(vm: IssueVm) -> impl IntoView {
+    let status_tone = if vm.stalled { kiln_ui::StatusTone::Stopped } else { kiln_ui::StatusTone::Neutral };
+    let failure_tone = if vm.stalled { kiln_ui::NoticeTone::Error } else { kiln_ui::NoticeTone::Warning };
     // With no title the key is the heading and is not said again.
     let (heading, key_line) = match vm.title {
         Some(title) => (title, Some(vm.key)),
@@ -76,10 +78,12 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
             <a class="issue-link title" href=vm.project_href>
                 {show(&vm.project)}
             </a>
-            <StatusTag>{show(&vm.state)}</StatusTag>
+            <StatusTag tone=status_tone>{show(&vm.state)}</StatusTag>
+            {vm.linear_state.map(|state| view! { <span class="muted">{show(&state)}</span> })}
         </p>
         <FreshnessLine freshness=vm.freshness />
         <PhaseStrip steps=vm.phases aside=vm.aside />
+        {vm.last_failure.map(|text| view! { <kiln_ui::Notice tone=failure_tone>{show(&text)}</kiln_ui::Notice> })}
         <h2>"Runs"</h2>
         <RunList runs=vm.runs />
         <h2>"Place history"</h2>
@@ -335,6 +339,31 @@ mod tests {
             let access = Memo::new(move |_| access);
             view! { <HiddenSection key="CLM-904".to_string() access=access /> }.into_any()
         })
+    }
+
+    #[test]
+    fn latest_failure_explains_sandbox_creation_before_runs_and_clears_on_success() {
+        let mut i = sample::issue();
+        i.stalled = true;
+        i.state = Some("In Progress".into());
+        let latest = i.attempts.last_mut().unwrap();
+        latest.station = "testwriter".into();
+        latest.outcome = kiln_api::AttemptOutcome::Failed;
+        latest.detail = "provisioning failed at create".into();
+        let h = render(&i);
+        assert!(h.contains("status-tag--stopped") && h.contains("notice--error"));
+        let text = said(&h);
+        assert!(text.contains("Stalled") && text.contains("Linear · In Progress"));
+        let why = "Kiln could not create the sandbox for the test writer.";
+        assert!(text.find(why).unwrap() < text.find("Runs").unwrap());
+        assert!(text.contains("The underlying error was not recorded."));
+        i.attempts.last_mut().unwrap().detail.push_str(" · warm image build · npm ci exited 1");
+        let text = said(&render(&i));
+        assert!(text.contains(&format!("{why} warm image build · npm ci exited 1")));
+        assert!(!text.contains("underlying error"));
+        i.stalled = false;
+        i.attempts.last_mut().unwrap().outcome = kiln_api::AttemptOutcome::Succeeded;
+        assert!(!said(&render(&i)).contains("Last attempt failed"));
     }
 
     #[test]
