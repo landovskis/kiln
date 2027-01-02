@@ -22,7 +22,7 @@ pub struct HealthPage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HealthVm {
     pub freshness: Freshness,
-    /// Repositories, Providers, Queue, Webhooks, Sweep, Intake, plan and merge passes.
+    /// Repositories, Providers, Queue, Webhooks, Sweep, Intake, plan and integrate passes.
     pub panels: Vec<PanelVm>,
     pub judging: JudgingVm,
 }
@@ -144,8 +144,11 @@ impl HealthVm {
                 lines: (!s.note.is_empty()).then(|| s.note.clone()).into_iter().collect(),
             })
             .collect();
-        let passes: Vec<ItemVm> =
-            health.passes.iter().map(|p| ItemVm { title: p.loop_name.clone(), chip: None, lines: vec![utc(p.ended_at), p.summary.clone()] }).collect();
+        let passes: Vec<ItemVm> = health
+            .passes
+            .iter()
+            .map(|p| ItemVm { title: crate::display_name(&p.loop_name).into(), chip: None, lines: vec![utc(p.ended_at), p.summary.clone()] })
+            .collect();
         let runs = health
             .judging
             .iter()
@@ -164,7 +167,7 @@ impl HealthVm {
                 panel(health, "Webhooks", webhooks, "No webhook deliveries recorded."),
                 panel(health, "Sweep", sweep, "No sweep recorded."),
                 PanelVm {
-                    heading: "Intake, plan and merge passes",
+                    heading: "Intake, plan and integrate passes",
                     body: if passes.is_empty() { PanelBody::Empty("No passes recorded yet.") } else { PanelBody::Items(passes) },
                 },
             ],
@@ -186,11 +189,11 @@ mod tests {
     fn unrecorded_panels_say_not_recorded_yet_with_the_reason() {
         let vm = HealthVm::from_api(&sample::unrecorded());
         let headings: Vec<_> = vm.panels.iter().map(|p| p.heading).collect();
-        assert_eq!(headings, ["Repositories", "Providers", "Queue", "Webhooks", "Sweep", "Intake, plan and merge passes"]);
+        assert_eq!(headings, ["Repositories", "Providers", "Queue", "Webhooks", "Sweep", "Intake, plan and integrate passes"]);
         for name in ["Providers", "Queue", "Webhooks", "Sweep"] {
             assert_eq!(panel(&vm, name).body, PanelBody::Unrecorded { reason: REASON.into() }, "{name}");
         }
-        assert!(matches!(&panel(&vm, "Intake, plan and merge passes").body, PanelBody::Items(items) if items.len() == 3));
+        assert!(matches!(&panel(&vm, "Intake, plan and integrate passes").body, PanelBody::Items(items) if items.len() == 3));
     }
 
     #[test]
@@ -203,7 +206,7 @@ mod tests {
         assert_eq!(panel(&vm, "Providers").body, PanelBody::Empty("No providers recorded."));
         assert_eq!(panel(&vm, "Webhooks").body, PanelBody::Empty("No webhook deliveries recorded."));
         assert_eq!(panel(&vm, "Sweep").body, PanelBody::Empty("No sweep recorded."));
-        assert_eq!(panel(&vm, "Intake, plan and merge passes").body, PanelBody::Empty("No passes recorded yet."));
+        assert_eq!(panel(&vm, "Intake, plan and integrate passes").body, PanelBody::Empty("No passes recorded yet."));
     }
 
     #[test]
@@ -237,9 +240,9 @@ mod tests {
         assert_eq!(items("Webhooks")[0].lines, ["Last delivery 2024-02-29 13:40 UTC"]);
         assert_eq!(items("Sweep")[0].title, "Last sweep 2024-02-29 13:23 UTC");
         assert_eq!(items("Sweep")[0].lines, ["3 stale items"]);
-        let passes = items("Intake, plan and merge passes");
-        assert_eq!(passes[0].title, "merge");
-        assert_eq!(passes[0].lines, ["2024-02-29 13:52 UTC", "Merge pass: 0 merged, 0 handed back, 0 errors."]);
+        let passes = items("Intake, plan and integrate passes");
+        assert_eq!(passes[0].title, "integrate");
+        assert_eq!(passes[0].lines, ["2024-02-29 13:52 UTC", "Integrate pass: 0 integrated, 0 handed back, 0 errors."]);
         assert_eq!(passes[1].title, "plan");
         assert_eq!(passes[1].lines[1], "Plan pass: 1 planned, 0 handed back.");
         let mut h = sample::recorded();

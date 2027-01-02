@@ -84,7 +84,7 @@ pub(crate) fn plan_summary(p: &crate::server::reader::PlanPassRow) -> String {
 }
 
 pub(crate) fn merge_summary(p: &crate::server::reader::MergePassRow) -> String {
-    format!("Merge pass: {} merged, {} handed back, {} errors.", p.merged, p.handed_back, p.errors)
+    format!("Integrate pass: {} integrated, {} handed back, {} errors.", p.merged, p.handed_back, p.errors)
 }
 
 #[cfg(test)]

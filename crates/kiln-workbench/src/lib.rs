@@ -14,6 +14,14 @@ pub mod ui;
 
 use wasm_bindgen::prelude::wasm_bindgen;
 
+/// Workbench labels only. Store keys and activity URLs keep the recorded name.
+fn display_name(name: &str) -> &str {
+    match name {
+        "merge" => "integrate",
+        _ => name,
+    }
+}
+
 /// Starts the page: the only entry point trunk's generated glue calls.
 #[wasm_bindgen(start)]
 pub fn mount() {

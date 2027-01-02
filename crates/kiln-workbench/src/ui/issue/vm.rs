@@ -220,7 +220,7 @@ impl IssueVm {
                 .iter()
                 .map(|a| AttemptRow {
                     time: utc_text(a.started_at),
-                    station: a.station.clone(),
+                    station: crate::display_name(&a.station).into(),
                     provider: a.provider.clone(),
                     model: a.model.clone().unwrap_or_else(|| NOT_RECORDED.to_string()),
                     outcome: outcome(a.outcome),
@@ -482,7 +482,7 @@ mod tests {
         assert_eq!(steps(&[]), [Ahead, Ahead, Ahead, Ahead, Ahead]);
         let vm = ready(&sample::issue());
         let names: Vec<_> = vm.phases.iter().map(|s| s.name).collect();
-        assert_eq!(names, ["Intake", "Plan", "Build", "Merge", "Deploy"]);
+        assert_eq!(names, ["Intake", "Plan", "Build", "Integrate", "Deploy"]);
         assert_eq!(vm.phases[2].step, Here);
         assert_eq!(vm.aside, None);
         let mut i = sample::issue();

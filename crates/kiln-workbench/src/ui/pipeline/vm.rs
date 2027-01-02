@@ -192,9 +192,9 @@ mod tests {
         let vm = vm();
         assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
         let headings: Vec<_> = vm.columns.iter().map(|c| c.heading).collect();
-        assert_eq!(headings, ["Intake", "Plan", "Build", "Merge", "Deploy", "Handed back", "Done", "Other"]);
+        assert_eq!(headings, ["Intake", "Plan", "Build", "Integrate", "Deploy", "Handed back", "Done", "Other"]);
         let loops: Vec<_> = vm.columns.iter().map(|c| c.phase_loop).collect();
-        assert_eq!(loops, [Some("Intake loop"), Some("Plan loop"), Some("Build loop"), Some("Merge loop"), Some("Deploy loop"), None, None, None]);
+        assert_eq!(loops, [Some("Intake loop"), Some("Plan loop"), Some("Build loop"), Some("Integrate loop"), Some("Deploy loop"), None, None, None]);
         let counts: Vec<_> = vm.columns.iter().map(|c| c.count.as_str()).collect();
         assert_eq!(counts, ["1 issue", "1 issue", "3 issues", "1 issue", "1 issue", "1 issue", "0 issues", "0 issues"]);
         let keys: Vec<_> = vm.columns[2].cards.iter().map(|c| c.key.as_str()).collect();
@@ -238,7 +238,7 @@ mod tests {
         let mut line = sample::pipeline();
         line.columns.reverse();
         let headings: Vec<_> = PipelineVm::from_api(&line).columns.iter().map(|c| c.heading).collect();
-        assert_eq!(headings, ["Other", "Done", "Handed back", "Deploy", "Merge", "Build", "Plan", "Intake"]);
+        assert_eq!(headings, ["Other", "Done", "Handed back", "Deploy", "Integrate", "Build", "Plan", "Intake"]);
     }
 
     #[test]
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(vm.columns[5].cards[0].owner, "No owner");
         assert_eq!(vm.columns[0].cards[0].owner, "Intake loop");
         assert_eq!((vm.columns[1].cards[0].owner.as_str(), vm.columns[1].cards[0].place.as_str()), ("Plan loop", "triaged, to plan"));
-        assert_eq!(vm.columns[3].cards[0].owner, "Merge loop");
+        assert_eq!(vm.columns[3].cards[0].owner, "Integrate loop");
         assert_eq!(PlaceName::Closed.phrase(), "closed");
     }
 

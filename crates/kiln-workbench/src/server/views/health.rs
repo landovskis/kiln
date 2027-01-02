@@ -38,7 +38,7 @@ fn sweep(meta: &DaemonMeta, loops: &[LoopRow]) -> SweepState {
             (None, _) => "no run ended yet".to_string(),
         };
         let backoff = l.backoff_until.map(|at| format!("; backing off until {}", utc(at))).unwrap_or_default();
-        parts.push(format!("{} ({}): {run}{backoff}.", l.kind, l.product));
+        parts.push(format!("{} ({}): {run}{backoff}.", crate::display_name(&l.kind), l.product));
     }
     SweepState { last_at: loops.iter().filter_map(|l| l.last_sweep).max(), note: parts.join(" ") }
 }
@@ -67,8 +67,8 @@ fn queue_row(catalog: &Catalog, w: &WakeRow) -> QueueRow {
         key: w.issue.clone().unwrap_or_else(|| "the whole loop".to_string()),
         project,
         next_step: match &w.product {
-            Some(product) => format!("run the {} loop ({product})", w.kind),
-            None => format!("run the {} loop", w.kind),
+            Some(product) => format!("run the {} loop ({product})", crate::display_name(&w.kind)),
+            None => format!("run the {} loop", crate::display_name(&w.kind)),
         },
         why: format!("Woken by {}; {when}.", reason_words(&w.reason)),
     }
@@ -176,7 +176,7 @@ mod tests {
             h.passes.iter().map(|p| (p.loop_name.as_str(), p.ended_at)).collect::<Vec<_>>(),
             vec![("merge", 500), ("plan", 450), ("intake", 400), ("intake", 300)]
         );
-        assert_eq!(h.passes[0].summary, "Merge pass: 0 merged, 0 handed back, 0 errors.");
+        assert_eq!(h.passes[0].summary, "Integrate pass: 0 integrated, 0 handed back, 0 errors.");
         assert_eq!(h.passes[1].summary, "Plan pass: 2 planned, 1 handed back.");
         assert_eq!(h.passes[2].summary, "Intake pass: 1 taken, 1 planned, 0 handed back.", "an older pass that planned says so");
         assert_eq!(h.passes[3].summary, "Intake pass: 0 taken, 0 handed back.", "a pass that planned nothing does not");
@@ -207,7 +207,7 @@ mod tests {
             sweep.note,
             "Daemon started 1970-01-01 02:30 UTC (pid 2239, version 0.1.0). \
              deploy (cityloom): last run ended 1970-01-01 02:38 UTC, ok. \
-             merge (cityloom): last run ended 1970-01-01 02:33 UTC, timeout; backing off until 1970-01-01 02:46 UTC."
+             integrate (cityloom): last run ended 1970-01-01 02:33 UTC, timeout; backing off until 1970-01-01 02:46 UTC."
         );
         let queue: Vec<_> = h.queue.iter().map(|q| (q.key.as_str(), q.project.as_str(), q.next_step.as_str(), q.why.as_str())).collect();
         assert_eq!(
@@ -234,10 +234,10 @@ mod tests {
         let h = body(&app(&dir));
         assert_eq!(
             h.sweep.expect("a sweep").note,
-            "merge (alpha): last run ended 1970-01-01 02:33 UTC, ok. \
-             merge (beta): last run ended 1970-01-01 02:31 UTC, timeout; backing off until 1970-01-01 02:46 UTC."
+            "integrate (alpha): last run ended 1970-01-01 02:33 UTC, ok. \
+             integrate (beta): last run ended 1970-01-01 02:31 UTC, timeout; backing off until 1970-01-01 02:46 UTC."
         );
-        assert_eq!(h.queue[0].next_step, "run the merge loop (beta)");
+        assert_eq!(h.queue[0].next_step, "run the integrate loop (beta)");
     }
 
     #[test]
@@ -251,7 +251,7 @@ mod tests {
         )
         .unwrap();
         let h = body(&app(&dir));
-        assert_eq!(h.queue[0].next_step, "run the merge loop");
+        assert_eq!(h.queue[0].next_step, "run the integrate loop");
     }
 
     #[test]

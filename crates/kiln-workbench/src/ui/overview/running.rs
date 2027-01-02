@@ -55,8 +55,8 @@ fn row(item: &RunningItem) -> RunningRow {
     RunningRow {
         issue: item.issue.clone(),
         name: match item.kind {
-            RunningKind::Gate => strings::GATE_NAME.fill("name", &item.name),
-            RunningKind::Agent | RunningKind::Command => item.name.clone(),
+            RunningKind::Gate => strings::GATE_NAME.fill("name", crate::display_name(&item.name)),
+            RunningKind::Agent | RunningKind::Command => crate::display_name(&item.name).into(),
         },
         started_at: item.started_at,
         href: (item.kind == RunningKind::Agent)

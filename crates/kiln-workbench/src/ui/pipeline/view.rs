@@ -192,7 +192,16 @@ mod tests {
         let headings: Vec<_> = h.split("<h3").skip(1).map(|part| said(&format!("<h3{}", &part[..part.find("</h3>").unwrap()]))).collect();
         assert_eq!(
             headings,
-            ["Intake 1 issue", "Plan 1 issue", "Build 3 issues", "Merge 1 issue", "Deploy 1 issue", "Handed back 1 issue", "Done 0 issues", "Other 0 issues"]
+            [
+                "Intake 1 issue",
+                "Plan 1 issue",
+                "Build 3 issues",
+                "Integrate 1 issue",
+                "Deploy 1 issue",
+                "Handed back 1 issue",
+                "Done 0 issues",
+                "Other 0 issues"
+            ]
         );
         assert_eq!(said(&h).matches("Nothing waiting here.").count(), 2);
     }
@@ -227,7 +236,7 @@ mod tests {
     fn each_phase_names_its_loop_and_its_last_run() {
         let h = render(&sample::pipeline());
         let text = said(&h);
-        for want in ["Intake loop: no run recorded yet", "Build loop: no run recorded yet", "Merge loop: no run recorded yet", "Deploy loop: Deploy run:"] {
+        for want in ["Intake loop: no run recorded yet", "Build loop: no run recorded yet", "Integrate loop: no run recorded yet", "Deploy loop: Deploy run:"] {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert_eq!(text.matches("Handed back loop").count() + text.matches("Done loop").count(), 0, "{text}");

@@ -14,7 +14,7 @@ pub fn column_heading(column: Column) -> &'static str {
         Column::Intake => "Intake",
         Column::Plan => "Plan",
         Column::Build => "Build",
-        Column::Merge => "Merge",
+        Column::Merge => "Integrate",
         Column::Deploy => "Deploy",
         Column::HandedBack => "Handed back",
         Column::Done => "Done",
@@ -28,7 +28,7 @@ pub fn phase_loop(column: Column) -> Option<&'static str> {
         Column::Intake => Some("Intake loop"),
         Column::Plan => Some("Plan loop"),
         Column::Build => Some("Build loop"),
-        Column::Merge => Some("Merge loop"),
+        Column::Merge => Some("Integrate loop"),
         Column::Deploy => Some("Deploy loop"),
         Column::HandedBack | Column::Done | Column::Other => None,
     }
@@ -40,7 +40,7 @@ pub fn owner(owner: Owner) -> &'static str {
         Owner::Intake => "Intake loop",
         Owner::Plan => "Plan loop",
         Owner::Implement => "Build loop",
-        Owner::Merge => "Merge loop",
+        Owner::Merge => "Integrate loop",
         Owner::Deploy => "Deploy loop",
         Owner::Feature => "Feature loop",
         Owner::None => "No owner",
@@ -181,6 +181,7 @@ mod tests {
         let odd = RunLineVm::from_api(&RunSummary { phase: "ideate".into(), ..run(RunEnd::Finished) });
         assert_eq!(odd.text, "ideate run: finished");
         assert_eq!(phase_word("implement"), "Build");
+        assert_eq!(phase_word("merge"), "Integrate");
     }
 
     #[test]

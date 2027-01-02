@@ -94,7 +94,7 @@ fn head(activity: &Activity, started_at: i64) -> ActivityHead {
     }
     ActivityHead {
         issue: activity.issue.clone(),
-        station: activity.station.clone(),
+        station: crate::display_name(&activity.station).into(),
         state: state_word(activity.state),
         started: strings::STARTED.fill("time", &utc_text(started_at)),
         last_action: activity.last_action_age_secs.map(|secs| strings::LAST_ACTION.fill("time", &duration(secs))),

@@ -85,7 +85,7 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
 fn merge_stop_row(stop: &StopRow) -> AttentionRow {
     AttentionRow {
         key: None,
-        title: if stop.repo.is_empty() { "Merging is stopped".into() } else { format!("Merging is stopped in {}", stop.repo) },
+        title: if stop.repo.is_empty() { "Integration is stopped".into() } else { format!("Integration is stopped in {}", stop.repo) },
         detail: format!("Stopped at {}: {}", stop.step, stop.reason),
         link: Link {
             label: r#"Put it right, then close the stop in Kiln's database (docs/guide/loops/merge.md, "Clearing a stop")"#.into(),
@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(check.len(), 1);
         assert_eq!(
             (check[0].key.as_deref(), check[0].title.as_str(), check[0].detail.as_str()),
-            (None, "Merging is stopped", "Stopped at deploy: deploy pending")
+            (None, "Integration is stopped", "Stopped at deploy: deploy pending")
         );
         assert_eq!(
             (check[0].link.label.as_str(), check[0].link.href.as_str()),
@@ -278,7 +278,7 @@ mod tests {
         let o = body(&app(&dir));
         assert_eq!(
             o.check.iter().map(|r| (r.title.as_str(), r.detail.as_str())).collect::<Vec<_>>(),
-            [("Merging is stopped in o/two", "Stopped at deploy: second"), ("Merging is stopped in o/r", "Stopped at deploy: first")]
+            [("Integration is stopped in o/two", "Stopped at deploy: second"), ("Integration is stopped in o/r", "Stopped at deploy: first")]
         );
         assert_eq!(o.limits.merging.map(|m| (m.held, m.reason)), Some((true, "second".to_string())));
     }
